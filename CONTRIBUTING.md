@@ -32,31 +32,31 @@ PYTHONPATH=src python3 -m sid_doctor demo
 
 The items below are concrete, self-contained ideas for contributors (listed here as suggestions rather than pre-opened issues):
 
-1. **Add a second public dataset demo with full provenance**
-   - *Scope:* Add an on-demand, never-bundled public dataset loader (analogous to `src/sid_doctor/clinc150.py`) using a clearly open-licensed dataset (e.g., CC BY / Apache-2.0 / MIT).
+1. **Support `.jsonl` and `.tsv` embedding inputs in `check`**
+   - *Scope:* Extend `src/sid_doctor/data.py` (which currently supports `.json`, `.csv`, and `.npy` embeddings) to load `.jsonl`/`.ndjson` (one JSON object or vector per line) and `.tsv` (tab-delimited) embedding files.
+   - *Acceptance criteria:*
+     - Pure Python 3.10+ stdlib only; preserves existing safety caps (`MAX_ITEMS`, `MAX_DIM`), finite-float validation, `--ids` compatibility/conflict rules, and clean CLI errors.
+     - Unit tests in `tests/test_data.py` and `tests/test_cli.py` cover valid files, edge cases, and malformed inputs.
+     - Exact accepted formats are documented in `examples/README.md` and `DESIGN.md`.
+
+2. **Add a side-by-side diagnostic report diff command or helper**
+   - *Scope:* Compare two `--json` `DiagnosticReport` outputs from `demo`, `check`, or `clinc150` (for example `K=16` vs. `K=32`, standard vs. `--balanced`, or before/after embedding changes) and print a compact delta table in ASCII and Markdown (distinct from `compare`, which compares pre-computed SID files).
+   - *Acceptance criteria:*
+     - Pure stdlib, deterministic output, clear error messages on schema mismatch or missing files.
+     - Unit tests verify metric deltas, grade changes, and CLI exit codes.
+     - Documented with a verified copy-paste example in `examples/README.md`.
+
+3. **Add a second public dataset CLI demo with full provenance**
+   - *Scope:* Expose a second on-demand, never-bundled public dataset demo in `src/sid_doctor/cli.py` (currently only `clinc150` is wired as a CLI demo; `src/sid_doctor/banking77.py` already provides an on-demand CC-BY-4.0 loader used by E3, or a new loader can be added for another clearly open-licensed dataset such as CC BY / Apache-2.0 / MIT).
    - *Acceptance criteria:*
      - Fetches on demand into a gitignored `.cache/<dataset>/` directory; supports `--offline` and `--input PATH`.
      - Verifies file size and computes runtime SHA-256; prints dataset citation, exact source URL, license, and explicit embedding disclosure (e.g., hashed TF-IDF vs. precomputed vectors).
      - Unit tests run 100% offline using fixtures (zero network calls in `unittest`).
 
-2. **Support an additional stdlib-only input format (JSONL or pre-computed SIDs)**
-   - *Scope:* Either extend `src/sid_doctor/data.py` to load `.jsonl` / `.tsv` embeddings, or add a pre-computed Semantic ID ingestion path so users can diagnose IDs produced by an external RQ-VAE without re-running RK-Means.
+4. **Add `--svg` visual export for `audit` (pre-computed SIDs)**
+   - *Scope:* Add a stdlib-only SVG formatter in `src/sid_doctor/report.py` for `AuditReport` and expose `--svg PATH` on `sid-doctor audit` in `src/sid_doctor/cli.py`.
    - *Acceptance criteria:*
-     - Pure Python 3.10+ stdlib only; preserves existing safety caps (`MAX_ITEMS`, `MAX_DIM`) and validation errors.
-     - Unit tests cover valid files, edge cases, and malformed inputs.
-     - Exact accepted format is documented in `examples/README.md` and `DESIGN.md`.
-
-3. **Add `--svg` output support to `demo` and `check`**
-   - *Scope:* Expose `--svg PATH` on `demo` and `check` in `src/sid_doctor/cli.py`, reusing `format_svg` in `src/sid_doctor/report.py`.
-   - *Acceptance criteria:*
-     - Generates valid, self-contained SVG strictly from `DiagnosticReport` values with no external dependencies or fonts required.
-     - Handles synthetic and user-supplied (`json:...` / `csv:...`) sources cleanly without assuming CLINC150 metadata.
-     - Covered by unit tests in `tests/test_cli.py` (and report tests if applicable).
-
-4. **Add a side-by-side diagnostic report diff command or helper**
-   - *Scope:* Compare two `--json` outputs from `sid-doctor` (for example `K=16` vs. `K=32`, or before/after embedding changes) and print a compact delta table in ASCII and Markdown.
-   - *Acceptance criteria:*
-     - Pure stdlib, deterministic output, clear error messages on schema mismatch or missing files.
-     - Unit tests verify metric deltas, grade changes, and CLI exit codes.
-     - Documented with a verified copy-paste example in `examples/README.md`.
+     - Generates valid, self-contained SVG strictly from `AuditReport` values (exact collision rate, catalog coverage, per-level utilization, and inferred-codebook caveat if applicable; no 0–100 health score).
+     - Creates parent directories and matches existing `--svg` CLI conventions without changing default outputs when `--svg` is omitted.
+     - Covered by unit tests verifying XML/SVG parseability and exact metric rendering.
 

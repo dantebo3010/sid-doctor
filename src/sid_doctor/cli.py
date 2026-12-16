@@ -274,6 +274,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write a shareable Markdown report card to PATH (use '-' for stdout).",
     )
     demo.add_argument(
+        "--svg",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help="Write a data-driven SVG diagnostic visual to PATH.",
+    )
+    demo.add_argument(
         "--export-sids",
         type=str,
         default=None,
@@ -375,6 +382,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="PATH",
         help="Write a shareable Markdown report card to PATH (use '-' for stdout).",
+    )
+    check.add_argument(
+        "--svg",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help="Write a data-driven SVG diagnostic visual to PATH.",
     )
     check.add_argument(
         "--export-sids",
@@ -674,6 +688,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 report,
                 as_json=args.json,
                 report_path=args.report,
+                svg_path=args.svg,
                 export_sids_path=args.export_sids,
                 tok_result=tok_result,
             )
@@ -712,6 +727,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 report,
                 as_json=args.json,
                 report_path=args.report,
+                svg_path=args.svg,
                 export_sids_path=args.export_sids,
                 tok_result=tok_result,
             )

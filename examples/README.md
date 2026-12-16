@@ -238,14 +238,15 @@ Measured output highlights (`val`, `3,000` items, `L=3, K=24`, seed `42`):
 
 ## 5. Shareable Markdown Report Card, SVG Visual, and JSON
 
-Generate a Markdown report card or structured JSON from `demo` or `check` (use `--report -` to print Markdown to stdout):
+Generate a Markdown report card, self-contained SVG diagnostic visual, or structured JSON from `demo` or `check` (use `--report -` to print Markdown to stdout):
 
 ```bash
-PYTHONPATH=src python3 -m sid_doctor demo --report /tmp/sid_doctor_demo_report.md
+PYTHONPATH=src python3 -m sid_doctor demo --report /tmp/sid_doctor_demo_report.md --svg /tmp/sid_doctor_demo.svg
+PYTHONPATH=src python3 -m sid_doctor check --items 300 --dim 16 --clusters 10 --levels 3 --codebook-size 12 --seed 42 --svg /tmp/sid_doctor_check.svg
 PYTHONPATH=src python3 -m sid_doctor demo --json
 ```
 
-Generate both a Markdown report card and a self-contained, data-driven SVG summary from `clinc150` (`--svg` is currently available on `clinc150`; requires cached `.cache/clinc150/data_full.json` when using `--offline`):
+Generate both a Markdown report card and a data-driven SVG summary from `clinc150` (requires cached `.cache/clinc150/data_full.json` when using `--offline`):
 
 ```bash
 PYTHONPATH=src python3 -m sid_doctor clinc150 --offline \

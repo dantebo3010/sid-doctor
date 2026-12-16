@@ -7,6 +7,7 @@ import json
 import struct
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -553,6 +554,112 @@ class TestCLI(unittest.TestCase):
                 for sid in rows:
                     counts[sid[lvl]] = counts.get(sid[lvl], 0) + 1
                 self.assertLessEqual(max(counts.values()), 7)  # ceil(25 / 4) == 7
+
+    def test_demo_svg_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            svg_path = Path(tmp) / "nested" / "demo.svg"
+            code, out, err = _run_cli(["demo", "--seed", "42", "--svg", str(svg_path)])
+            self.assertEqual(code, 0)
+            self.assertEqual(err, "")
+            self.assertTrue(svg_path.exists())
+            self.assertIn(f"SVG visual written to: {svg_path}", out)
+
+            svg_text = svg_path.read_text(encoding="utf-8")
+            root = ET.fromstring(svg_text)
+            self.assertEqual(root.tag, "{http://www.w3.org/2000/svg}svg")
+            self.assertIn("sid-doctor | synthetic (300 Items)", svg_text)
+            self.assertIn("L=3 · K=12 (space 1,728)", svg_text)
+            self.assertIn("81.7/100 (Grade B)", svg_text)
+            self.assertIn("10.67% (32/300, max 3)", svg_text)
+            self.assertIn("0.00% invalid", svg_text)
+            self.assertNotIn("on real text vectors", svg_text)
+            self.assertNotIn("data_full.json", svg_text)
+            self.assertNotIn("balanced (greedy)", svg_text)
+
+            bal_svg_path = Path(tmp) / "demo_balanced.svg"
+            code_b, _, err_b = _run_cli(
+                ["demo", "--seed", "42", "--balanced", "--svg", str(bal_svg_path)]
+            )
+            self.assertEqual(code_b, 0)
+            self.assertEqual(err_b, "")
+            bal_svg = bal_svg_path.read_text(encoding="utf-8")
+            self.assertEqual(ET.fromstring(bal_svg).tag, "{http://www.w3.org/2000/svg}svg")
+            self.assertIn("balanced (greedy)", bal_svg)
+
+    def test_check_svg_output_with_fixture(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            emb_path = Path(tmp) / "catalog&1.json"
+            payload = [
+                {"id": f"doc_{i}", "embedding": [float(i % 4), float((i * 3) % 5), float(i) * 0.1]}
+                for i in range(16)
+            ]
+            emb_path.write_text(json.dumps(payload), encoding="utf-8")
+            svg_path = Path(tmp) / "charts" / "check.svg"
+
+            code, out, err = _run_cli(
+                [
+                    "check",
+                    "--input",
+                    str(emb_path),
+                    "--levels",
+                    "2",
+                    "--codebook-size",
+                    "4",
+                    "--samples",
+                    "100",
+                    "--seed",
+                    "42",
+                    "--svg",
+                    str(svg_path),
+                    "--json",
+                ]
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(err, "")
+            self.assertTrue(svg_path.exists())
+
+            data = json.loads(out)
+            svg_text = svg_path.read_text(encoding="utf-8")
+            root = ET.fromstring(svg_text)
+            self.assertEqual(root.tag, "{http://www.w3.org/2000/svg}svg")
+            self.assertIn("json:catalog&amp;1.json (16 Items)", svg_text)
+            self.assertIn(f"{data['health_score']:.1f}/100 (Grade {data['health_grade']})", svg_text)
+            self.assertIn(f"{data['collision_rate'] * 100:.2f}%", svg_text)
+            self.assertIn("0.00% invalid", svg_text)
+            self.assertNotIn("on real text vectors", svg_text)
+            self.assertNotIn("data_full.json", svg_text)
+
+    def test_demo_and_check_without_svg_write_nothing_extra(self) -> None:
+        with mock.patch.object(
+            cli,
+            "format_svg",
+            side_effect=AssertionError("format_svg should not be called when --svg is absent"),
+        ):
+            code_d, out_d, err_d = _run_cli(["demo", "--seed", "42"])
+            self.assertEqual(code_d, 0)
+            self.assertEqual(err_d, "")
+            self.assertNotIn("SVG visual written to:", out_d)
+
+            code_c, out_c, err_c = _run_cli(
+                [
+                    "check",
+                    "--items",
+                    "16",
+                    "--dim",
+                    "4",
+                    "--clusters",
+                    "2",
+                    "--levels",
+                    "2",
+                    "--codebook-size",
+                    "4",
+                    "--seed",
+                    "42",
+                ]
+            )
+            self.assertEqual(code_c, 0)
+            self.assertEqual(err_c, "")
+            self.assertNotIn("SVG visual written to:", out_c)
 
 
 if __name__ == "__main__":

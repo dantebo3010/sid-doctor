@@ -277,14 +277,20 @@ def format_markdown(report: DiagnosticReport) -> str:
 def format_svg(report: DiagnosticReport, title: str | None = None) -> str:
     """Render a self-contained SVG diagnostic visual strictly from report values."""
     meta = report.metadata or {}
+    is_clinc150 = "split" in meta and report.source.startswith("clinc150:")
     if title is None:
-        if "split" in meta and report.source.startswith("clinc150:"):
+        if is_clinc150:
             title = (
                 f"sid-doctor | CLINC150 ({meta['split']}) — "
                 f"{report.n_items:,} Real Utterances ({meta.get('n_intents', '?')} Intents)"
             )
         else:
             title = f"sid-doctor | {report.source} ({report.n_items:,} Items)"
+    panel_subtitle = (
+        "Unsupervised Residual K-Means (RK-Means) on real text vectors"
+        if is_clinc150
+        else "Unsupervised Residual K-Means (RK-Means)"
+    )
 
     subtitle_parts = [
         f"L={report.levels}",
@@ -370,7 +376,7 @@ def format_svg(report: DiagnosticReport, title: str | None = None) -> str:
             "    <!-- Right Panel: Core Codebook & Geometry Metrics -->",
             '    <rect x="451" y="94" width="389" height="222" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>',
             '    <text x="467" y="119" fill="#0f172a" font-size="14" font-weight="700">Codebook &amp; Prefix Diagnostics</text>',
-            '    <text x="467" y="137" fill="#64748b" font-size="11.5">Unsupervised Residual K-Means (RK-Means) on real text vectors</text>',
+            f'    <text x="467" y="137" fill="#64748b" font-size="11.5">{esc(panel_subtitle)}</text>',
             "",
             '    <text x="467" y="166" fill="#475569" font-size="12">Pre-suffix collision rate</text>',
             f'    <text x="824" y="166" text-anchor="end" fill="#0f172a" font-size="12.5" font-weight="700">{report.collision_rate * 100:.2f}% ({report.collision_count}/{report.n_items}, max {report.max_bucket_size})</text>',

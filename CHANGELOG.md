@@ -9,6 +9,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`--svg PATH` output support for `demo` and `check`** (`src/sid_doctor/cli.py`, `src/sid_doctor/report.py`, `tests/test_cli.py`):
+  - Exposed `--svg PATH` on `demo` and `check`, reusing `_emit_output` and `format_svg` (creating parent directories and printing `SVG visual written to: <PATH>` in terminal mode, matching `clinc150`).
+  - Updated `format_svg` so non-CLINC150 sources render a source-neutral panel subtitle (`Unsupervised Residual K-Means (RK-Means)`) instead of assuming CLINC150 real-text metadata; balanced mode continues to be labeled when `--balanced` is used, and default outputs are unchanged when `--svg` is omitted.
+  - Added unit tests in `tests/test_cli.py` verifying XML/SVG parseability, real report values, `--balanced` labeling, and no extra writes when `--svg` is absent; refreshed `README.md`, `examples/README.md`, and `CONTRIBUTING.md`.
 - **Opt-in balanced (capacity-constrained) RK-Means assignment (`balanced=True` / `--balanced`)** (`src/sid_doctor/tokenizer.py`, `src/sid_doctor/diagnostics.py`, `src/sid_doctor/report.py`, `src/sid_doctor/cli.py`, `tests/test_tokenizer.py`, `tests/test_cli.py`, `tests/test_clinc150.py`):
   - Added `balanced: bool = False` to `RKMeansTokenizer` (default off; default path untouched) and `--balanced` flag to `demo`, `check`, and `clinc150`.
   - Uses a deterministic pure-Python **greedy** heuristic (not optimal transport / not Sinkhorn): each Lloyd iteration scores all `n * k` `(item, centroid)` pairs by squared Euclidean distance, sorts by `(sq_dist, item_index, centroid_index)`, and assigns each unassigned item to the closest centroid with count `< ceil(n / k)`. Total capacity `k * ceil(n / k) >= n` guarantees every item is assigned. Per-iteration complexity is `O(n * k * (d + log(n * k)))` time and `O(n * k)` extra memory.
