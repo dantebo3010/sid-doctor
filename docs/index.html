@@ -1,0 +1,840 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Generative Retrieval &amp; Semantic IDs — A First-Principles Visual Guide | sid-doctor</title>
+<meta name="description" content="A colorful, offline, first-principles visual guide to generative retrieval, Semantic IDs, RQ-VAE, prefix-trie constrained decoding, and sid-doctor diagnostics.">
+<style>
+:root {
+  --bg: #f8fafc;
+  --surface: #ffffff;
+  --ink: #0f172a;
+  --muted: #475569;
+  --border: #e2e8f0;
+  --indigo: #4f46e5;
+  --violet: #7c3aed;
+  --rose: #e11d48;
+  --amber: #d97706;
+  --emerald: #059669;
+  --sky: #0284c7;
+  --indigo-soft: #eef2ff;
+  --rose-soft: #fff1f2;
+  --amber-soft: #fffbeb;
+  --emerald-soft: #ecfdf5;
+  --sky-soft: #f0f9ff;
+  --violet-soft: #f5f3ff;
+  --radius: 14px;
+  --shadow: 0 6px 24px rgba(15, 23, 42, 0.06);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body {
+  margin: 0;
+  font-family: var(--sans);
+  background: var(--bg);
+  color: var(--ink);
+  line-height: 1.65;
+  font-size: 16px;
+}
+.skip-link {
+  position: absolute; left: -9999px; top: 8px;
+  background: var(--indigo); color: #fff; padding: 8px 14px; border-radius: 8px; z-index: 99;
+}
+.skip-link:focus { left: 12px; }
+a { color: var(--indigo); text-underline-offset: 3px; }
+a:hover { color: var(--violet); }
+code {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  background: #f1f5f9;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: #312e81;
+}
+.hero {
+  background: linear-gradient(135deg, #312e81 0%, #4f46e5 45%, #0284c7 100%);
+  color: #fff;
+  padding: 52px 20px 44px;
+  border-bottom: 5px solid #f59e0b;
+}
+.wrap { max-width: 980px; margin: 0 auto; }
+.hero .eyebrow {
+  display: inline-block;
+  font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+  background: rgba(255,255,255,0.16); padding: 5px 12px; border-radius: 999px; margin-bottom: 14px;
+}
+.hero h1 { margin: 0 0 12px; font-size: clamp(1.9rem, 4vw, 2.8rem); line-height: 1.15; letter-spacing: -0.02em; }
+.hero p { margin: 0 0 20px; max-width: 720px; font-size: 1.08rem; color: #e0e7ff; }
+.hero-links { display: flex; flex-wrap: wrap; gap: 10px; }
+.btn {
+  display: inline-block; padding: 9px 16px; border-radius: 9px; font-weight: 600;
+  text-decoration: none; font-size: 0.92rem; border: 2px solid transparent; cursor: pointer;
+}
+.btn-primary { background: #fbbf24; color: #0f172a; }
+.btn-primary:hover { background: #f59e0b; color: #0f172a; }
+.btn-ghost { background: rgba(255,255,255,0.12); color: #fff; border-color: rgba(255,255,255,0.35); }
+.btn-ghost:hover { background: rgba(255,255,255,0.22); color: #fff; }
+.toc {
+  position: sticky; top: 0; z-index: 20;
+  background: rgba(255,255,255,0.94); backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border); padding: 10px 20px;
+}
+.toc-list {
+  max-width: 980px; margin: 0 auto; display: flex; flex-wrap: nowrap;
+  overflow-x: auto; gap: 8px; list-style: none; padding: 0;
+}
+.toc-list a {
+  white-space: nowrap; font-size: 0.84rem; font-weight: 600; text-decoration: none;
+  color: var(--muted); padding: 5px 10px; border-radius: 999px; background: #f1f5f9;
+}
+.toc-list a:hover, .toc-list a:focus { background: var(--indigo-soft); color: var(--indigo); }
+main { padding: 28px 20px 64px; }
+section.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 28px;
+  margin-bottom: 26px;
+  border-top: 5px solid var(--accent, var(--indigo));
+}
+.sec-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+.badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 34px; height: 34px; padding: 0 10px; border-radius: 999px;
+  font-weight: 800; font-size: 0.9rem; color: #fff; background: var(--accent, var(--indigo));
+}
+h2 { margin: 0; font-size: clamp(1.3rem, 2.4vw, 1.65rem); line-height: 1.25; }
+h3 { margin: 18px 0 8px; font-size: 1.08rem; color: var(--ink); }
+p { margin: 0 0 12px; }
+ul, ol { margin: 0 0 14px; padding-left: 22px; }
+li { margin-bottom: 6px; }
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 16px; margin: 14px 0; }
+.grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin: 14px 0; }
+.callout {
+  padding: 14px 16px; border-radius: 10px; border-left: 4px solid var(--indigo);
+  background: var(--indigo-soft); margin: 14px 0; font-size: 0.95rem;
+}
+.callout.warn { border-left-color: var(--amber); background: var(--amber-soft); }
+.callout.good { border-left-color: var(--emerald); background: var(--emerald-soft); }
+.callout.bad { border-left-color: var(--rose); background: var(--rose-soft); }
+.callout.info { border-left-color: var(--sky); background: var(--sky-soft); }
+.diagram {
+  background: #f8fafc; border: 1px solid var(--border); border-radius: 12px;
+  padding: 14px; margin: 16px 0; overflow-x: auto;
+}
+.diagram svg { display: block; width: 100%; height: auto; max-width: 860px; margin: 0 auto; }
+.caption { font-size: 0.84rem; color: var(--muted); text-align: center; margin-top: 8px; }
+.tag {
+  display: inline-block; font-size: 0.74rem; font-weight: 700; text-transform: uppercase;
+  letter-spacing: 0.05em; padding: 2px 8px; border-radius: 999px;
+  background: #fef3c7; color: #92400e; vertical-align: middle; margin-left: 6px;
+}
+.tag-real { background: #d1fae5; color: #065f46; }
+.interactive {
+  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  border: 2px solid #c7d2fe; border-radius: 12px; padding: 18px; margin: 18px 0;
+}
+.interactive-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+.ctrl-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin-bottom: 14px; }
+.ctrl label { display: flex; justify-content: space-between; font-size: 0.88rem; font-weight: 600; margin-bottom: 4px; }
+.ctrl input[type="range"] { width: 100%; accent-color: var(--indigo); cursor: pointer; }
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 12px 0; }
+.stat {
+  background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+}
+.stat .k { font-size: 0.78rem; color: var(--muted); font-weight: 600; }
+.stat .v { font-size: 1.25rem; font-weight: 800; font-family: var(--mono); color: var(--ink); }
+.bar-track {
+  height: 18px; border-radius: 999px; background: #fee2e2; overflow: hidden;
+  border: 1px solid #fecaca; margin: 8px 0 4px;
+}
+.bar-fill { height: 100%; background: linear-gradient(90deg, #10b981, #059669); transition: width 0.2s ease; }
+.pill-btn {
+  padding: 6px 12px; border-radius: 8px; border: 1px solid #cbd5e1;
+  background: #fff; color: var(--ink); font-weight: 600; font-size: 0.86rem; cursor: pointer;
+}
+.pill-btn:hover { border-color: var(--indigo); color: var(--indigo); }
+.pill-btn.active { background: var(--indigo); color: #fff; border-color: var(--indigo); }
+.pill-btn:disabled { opacity: 0.35; cursor: not-allowed; background: #f1f5f9; color: #94a3b8; }
+.tok-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.tok-btn {
+  font-family: var(--mono); font-weight: 700; padding: 8px 12px; border-radius: 8px;
+  border: 2px solid #cbd5e1; background: #fff; cursor: pointer; min-width: 68px;
+}
+.tok-btn.valid { border-color: #10b981; background: #ecfdf5; color: #065f46; }
+.tok-btn.invalid-open { border-color: #fb7185; background: #fff1f2; color: #9f1239; }
+.tok-btn.masked { border-color: #e2e8f0; background: #f1f5f9; color: #94a3b8; text-decoration: line-through; cursor: not-allowed; }
+.seq-display {
+  font-family: var(--mono); font-size: 1.05rem; font-weight: 700;
+  padding: 10px 14px; border-radius: 10px; background: #0f172a; color: #e2e8f0;
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+}
+table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 0.92rem; }
+th, td { padding: 9px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+th { background: #f8fafc; font-weight: 700; color: var(--muted); font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.04em; }
+.metric-bar { display: inline-block; height: 10px; border-radius: 999px; vertical-align: middle; margin-left: 6px; }
+footer {
+  background: #0f172a; color: #cbd5e1; padding: 34px 20px; font-size: 0.9rem;
+}
+footer a { color: #93c5fd; }
+footer h3 { color: #fff; margin-top: 0; }
+@media (max-width: 640px) {
+  section.card { padding: 20px 16px; }
+  .hero { padding: 36px 16px 32px; }
+}
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+
+<header class="hero">
+  <div class="wrap">
+    <span class="eyebrow">First-Principles Visual Explainer &middot; Offline Single-File Edition</span>
+    <h1>Generative Retrieval &amp; Semantic IDs</h1>
+    <p>How search and catalog retrieval evolved from inverted indexes and vector search to sequence models that <em>generate</em> document addresses token by token — and how <code>sid-doctor</code> checks whether those discrete IDs are healthy before training.</p>
+    <div class="hero-links">
+      <a class="btn btn-primary" href="#sec-1">Start from Step 1</a>
+      <a class="btn btn-ghost" href="#sec-5">Try the SID Space Explorer</a>
+      <a class="btn btn-ghost" href="#sec-7">Try the Prefix Trie Demo</a>
+      <a class="btn btn-ghost" href="https://github.com/deep1blue/sid-doctor">View sid-doctor on GitHub</a>
+    </div>
+  </div>
+</header>
+
+<nav class="toc" aria-label="Section navigation">
+  <ul class="toc-list">
+    <li><a href="#sec-1">1. Why Retrieval</a></li>
+    <li><a href="#sec-2">2. BM25 &amp; Inverted Index</a></li>
+    <li><a href="#sec-3">3. Embeddings &amp; ANN</a></li>
+    <li><a href="#sec-4">4. The Flip (DSI)</a></li>
+    <li><a href="#sec-5">5. Semantic IDs &amp; RQ-VAE</a></li>
+    <li><a href="#sec-6">6. Decoding &amp; Beam Search</a></li>
+    <li><a href="#sec-7">7. Prefix Trie Decoding</a></li>
+    <li><a href="#sec-8">8. Wins, Failure Modes &amp; GRID</a></li>
+    <li><a href="#sec-9">9. sid-doctor Diagnostics</a></li>
+  </ul>
+</nav>
+
+<main id="main" class="wrap">
+
+<!-- SECTION 1 -->
+<section id="sec-1" class="card" style="--accent: var(--indigo);">
+  <div class="sec-head">
+    <span class="badge">1</span>
+    <h2>Why Retrieval Exists: Too Many Items to Score All</h2>
+  </div>
+  <p>Imagine a library with <strong>10,000,000 books or documents</strong> and a reader asking a question. If you ask a large neural ranker to read every single book against the query, even a fast 1-millisecond scorer would take <strong>nearly 3 hours per query</strong>.</p>
+  <p>Retrieval solves this with a <strong>multi-stage funnel</strong>: a fast first stage narrows millions of items down to a few hundred plausible candidates in milliseconds, so heavier models only inspect the shortlist.</p>
+  <div class="diagram">
+    <svg viewBox="0 0 820 150" role="img" aria-labelledby="svg-funnel-title">
+      <title id="svg-funnel-title">Multi-stage retrieval funnel narrowing 10 million items to 10 results</title>
+      <defs>
+        <linearGradient id="g1" x1="0" x2="1"><stop offset="0%" stop-color="#4f46e5"/><stop offset="100%" stop-color="#7c3aed"/></linearGradient>
+        <linearGradient id="g2" x1="0" x2="1"><stop offset="0%" stop-color="#0284c7"/><stop offset="100%" stop-color="#0ea5e9"/></linearGradient>
+        <linearGradient id="g3" x1="0" x2="1"><stop offset="0%" stop-color="#059669"/><stop offset="100%" stop-color="#10b981"/></linearGradient>
+      </defs>
+      <rect x="12" y="18" width="210" height="114" rx="12" fill="url(#g1)"/>
+      <text x="117" y="56" text-anchor="middle" fill="#fff" font-size="14" font-weight="700">Full Catalog</text>
+      <text x="117" y="80" text-anchor="middle" fill="#e0e7ff" font-size="20" font-weight="800">10,000,000</text>
+      <text x="117" y="106" text-anchor="middle" fill="#c7d2fe" font-size="12">books / docs / items</text>
+      <polygon points="232,75 262,58 262,92" fill="#94a3b8"/>
+      <rect x="272" y="30" width="220" height="90" rx="12" fill="url(#g2)"/>
+      <text x="382" y="60" text-anchor="middle" fill="#fff" font-size="14" font-weight="700">Stage 1: Retrieval</text>
+      <text x="382" y="84" text-anchor="middle" fill="#e0f2fe" font-size="18" font-weight="800">~200 candidates</text>
+      <text x="382" y="105" text-anchor="middle" fill="#bae6fd" font-size="12">milliseconds &middot; recall-focused</text>
+      <polygon points="502,75 532,58 532,92" fill="#94a3b8"/>
+      <rect x="542" y="42" width="260" height="66" rx="12" fill="url(#g3)"/>
+      <text x="672" y="68" text-anchor="middle" fill="#fff" font-size="14" font-weight="700">Stage 2: Reranking &rarr; Top 10</text>
+      <text x="672" y="92" text-anchor="middle" fill="#d1fae5" font-size="12">rich cross-attention &middot; precision-focused</text>
+    </svg>
+    <div class="caption">Stage 1 retrieval exists so expensive rankers never touch 99.998% of the catalog.</div>
+  </div>
+  <div class="callout info"><strong>Core constraint:</strong> Whatever retrieval mechanism you choose must look up relevant items in sub-linear time — without scanning all <code>N</code> items one by one.</div>
+</section>
+
+<!-- SECTION 2 -->
+<section id="sec-2" class="card" style="--accent: var(--amber);">
+  <div class="sec-head">
+    <span class="badge">2</span>
+    <h2>BM25 &amp; the Inverted Index: Exact Words, Posting Lists</h2>
+  </div>
+  <p>Classic search flips the catalog inside out. Instead of asking &ldquo;what words are in Book 42?&rdquo;, an <strong>inverted index</strong> maps each word to a sorted <strong>posting list</strong> of document IDs containing it. Scoring functions like <strong>BM25</strong> weight rare terms higher (IDF) and saturate repeated term frequency (TF) with document-length normalization.</p>
+  <div class="diagram">
+    <svg viewBox="0 0 820 190" role="img" aria-labelledby="svg-inv-title">
+      <title id="svg-inv-title">Inverted index mapping query terms to posting lists and intersecting document IDs</title>
+      <text x="20" y="24" fill="#475569" font-size="13" font-weight="700">QUERY: "orbital mechanics"</text>
+      <rect x="20" y="42" width="130" height="36" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+      <text x="85" y="65" text-anchor="middle" fill="#92400e" font-size="14" font-weight="700">"orbital"</text>
+      <rect x="20" y="98" width="130" height="36" rx="8" fill="#e0f2fe" stroke="#0284c7" stroke-width="2"/>
+      <text x="85" y="121" text-anchor="middle" fill="#075985" font-size="14" font-weight="700">"mechanics"</text>
+      <line x1="150" y1="60" x2="205" y2="60" stroke="#d97706" stroke-width="2.5"/>
+      <line x1="150" y1="116" x2="205" y2="116" stroke="#0284c7" stroke-width="2.5"/>
+      <!-- Posting list 1 -->
+      <text x="215" y="34" fill="#64748b" font-size="12" font-weight="700">POSTING LISTS (doc IDs)</text>
+      <g font-family="ui-monospace, monospace" font-size="13" font-weight="700">
+        <rect x="210" y="44" width="66" height="32" rx="6" fill="#fff" stroke="#cbd5e1"/><text x="243" y="65" text-anchor="middle" fill="#334155">D14</text>
+        <rect x="286" y="44" width="66" height="32" rx="6" fill="#d1fae5" stroke="#059669" stroke-width="2"/><text x="319" y="65" text-anchor="middle" fill="#065f46">D42</text>
+        <rect x="362" y="44" width="66" height="32" rx="6" fill="#fff" stroke="#cbd5e1"/><text x="395" y="65" text-anchor="middle" fill="#334155">D88</text>
+        <rect x="438" y="44" width="66" height="32" rx="6" fill="#d1fae5" stroke="#059669" stroke-width="2"/><text x="471" y="65" text-anchor="middle" fill="#065f46">D105</text>
+        <!-- Posting list 2 -->
+        <rect x="210" y="100" width="66" height="32" rx="6" fill="#fff" stroke="#cbd5e1"/><text x="243" y="121" text-anchor="middle" fill="#334155">D07</text>
+        <rect x="286" y="100" width="66" height="32" rx="6" fill="#d1fae5" stroke="#059669" stroke-width="2"/><text x="319" y="121" text-anchor="middle" fill="#065f46">D42</text>
+        <rect x="362" y="100" width="66" height="32" rx="6" fill="#d1fae5" stroke="#059669" stroke-width="2"/><text x="395" y="121" text-anchor="middle" fill="#065f46">D105</text>
+        <rect x="438" y="100" width="66" height="32" rx="6" fill="#fff" stroke="#cbd5e1"/><text x="471" y="121" text-anchor="middle" fill="#334155">D219</text>
+      </g>
+      <rect x="550" y="44" width="250" height="88" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="2"/>
+      <text x="675" y="72" text-anchor="middle" fill="#065f46" font-size="14" font-weight="800">Matches: D42, D105</text>
+      <text x="675" y="96" text-anchor="middle" fill="#047857" font-size="12">Scored by BM25 (TF &middot; IDF &middot; length)</text>
+      <text x="675" y="116" text-anchor="middle" fill="#be123c" font-size="12" font-weight="700">Misses: "satellite trajectories"!</text>
+      <text x="20" y="172" fill="#64748b" font-size="12">Toy example: exact-token lookup is blazingly fast, but fails when query and document use different words.</text>
+    </svg>
+  </div>
+  <div class="grid-2">
+    <div class="callout good"><strong>Where BM25 shines:</strong> Exact identifiers, rare proper nouns, code symbols, zero GPU cost, instant updates when new documents arrive.</div>
+    <div class="callout bad"><strong>Where it breaks:</strong> <em>Vocabulary mismatch</em> (&ldquo;orbital mechanics&rdquo; vs. &ldquo;satellite trajectories&rdquo;), paraphrases, and non-text items (images, audio, interaction histories) that have no obvious keywords.</div>
+  </div>
+</section>
+
+<!-- SECTION 3 -->
+<section id="sec-3" class="card" style="--accent: var(--sky);">
+  <div class="sec-head">
+    <span class="badge">3</span>
+    <h2>Embeddings, Two-Tower &amp; ANN: Meaning as Geometry</h2>
+  </div>
+  <p>Dense retrieval maps queries and items into the same continuous vector space <code>R^d</code>. A <strong>two-tower</strong> architecture trains a query encoder <code>f(q)</code> and an item encoder <code>g(x)</code> so relevant pairs have a high dot product <code>f(q) &middot; g(x)</code>. Because scanning 10M vectors exactly is still slow, we store item vectors in an <strong>Approximate Nearest Neighbor (ANN)</strong> index (such as HNSW graphs or IVF partitions).</p>
+  <div class="diagram">
+    <svg viewBox="0 0 820 215" role="img" aria-labelledby="svg-emb-title">
+      <title id="svg-emb-title">2D embedding space showing query vector, nearby book cluster, and ANN partition boundary</title>
+      <rect x="14" y="12" width="460" height="190" rx="12" fill="#ffffff" stroke="#cbd5e1"/>
+      <line x1="250" y1="12" x2="220" y2="202" stroke="#94a3b8" stroke-dasharray="6 5" stroke-width="1.5"/>
+      <line x1="14" y1="110" x2="474" y2="128" stroke="#94a3b8" stroke-dasharray="6 5" stroke-width="1.5"/>
+      <text x="26" y="32" fill="#64748b" font-size="11" font-weight="700">ANN PARTITION A (Physics &amp; Space)</text>
+      <text x="262" y="32" fill="#64748b" font-size="11" font-weight="700">PARTITION B (Cooking)</text>
+      <!-- Search radius -->
+      <circle cx="135" cy="76" r="56" fill="#0284c7" fill-opacity="0.10" stroke="#0284c7" stroke-dasharray="4 3" stroke-width="1.5"/>
+      <!-- Query vector -->
+      <line x1="48" y1="176" x2="130" y2="81" stroke="#e11d48" stroke-width="2.5"/>
+      <circle cx="135" cy="76" r="8" fill="#e11d48"/>
+      <text x="148" y="72" fill="#9f1239" font-size="12" font-weight="800">q: "satellite paths"</text>
+      <!-- Nearby items -->
+      <circle cx="104" cy="58" r="6" fill="#059669"/><text x="64" y="50" fill="#065f46" font-size="11" font-weight="700">Orbital Mechanics</text>
+      <circle cx="155" cy="100" r="6" fill="#059669"/><text x="165" y="104" fill="#065f46" font-size="11" font-weight="700">Kepler's Laws</text>
+      <circle cx="96" cy="96" r="6" fill="#059669"/>
+      <!-- Distant items -->
+      <circle cx="340" cy="64" r="6" fill="#7c3aed"/><text x="352" y="68" fill="#5b21b6" font-size="11">Sourdough Guide</text>
+      <circle cx="385" cy="92" r="6" fill="#7c3aed"/>
+      <circle cx="330" cy="162" r="6" fill="#d97706"/><text x="342" y="166" fill="#92400e" font-size="11">Roman History</text>
+      <!-- Right side two-tower summary -->
+      <rect x="496" y="16" width="308" height="182" rx="12" fill="#f0f9ff" stroke="#bae6fd"/>
+      <text x="514" y="42" fill="#075985" font-size="14" font-weight="800">Two-Tower + ANN Tradeoffs</text>
+      <text x="514" y="68" fill="#0f172a" font-size="12.5">&bull; Solves vocabulary mismatch via semantics</text>
+      <text x="514" y="92" fill="#0f172a" font-size="12.5">&bull; Score = dot(f(q), g(x)) &rarr; single vector!</text>
+      <text x="514" y="116" fill="#9f1239" font-size="12.5">&bull; Bottleneck: query &amp; item interact only</text>
+      <text x="524" y="133" fill="#9f1239" font-size="12.5">at the final dot product</text>
+      <text x="514" y="157" fill="#9f1239" font-size="12.5">&bull; Infra cost: giant RAM ANN index +</text>
+      <text x="524" y="174" fill="#9f1239" font-size="12.5">separate build/sync pipeline</text>
+    </svg>
+    <div class="caption">Toy 2D projection: dense vectors capture meaning, but require maintaining a large external ANN index and compress all interaction into one dot product.</div>
+  </div>
+</section>
+
+<!-- SECTION 4 -->
+<section id="sec-4" class="card" style="--accent: var(--violet);">
+  <div class="sec-head">
+    <span class="badge">4</span>
+    <h2>The Flip: What If the Model Just Generates the Item's Name?</h2>
+  </div>
+  <p>In 2022, <strong>DSI</strong> (<em>Transformer Memory as a Differentiable Search Index</em>, Tay et al., <a href="https://arxiv.org/abs/2202.06991">arXiv:2202.06991</a>) asked a radical question: <strong>what if we throw away the external index entirely</strong> and train a single sequence-to-sequence Transformer to map a query directly to the target document's identifier?</p>
+  <div class="grid-2">
+    <div class="callout info">
+      <strong>Classic Retrieve-from-Index:</strong><br>
+      <code>Query &rarr; Encoder &rarr; Vector &rarr; External ANN Index &rarr; Doc ID</code>
+    </div>
+    <div class="callout" style="border-left-color: var(--violet); background: var(--violet-soft);">
+      <strong>Generative Retrieval (DSI):</strong><br>
+      <code>Query &rarr; Seq2Seq Transformer &rarr; Generates Doc ID tokens</code>
+    </div>
+  </div>
+  <p>DSI trains the model with two tasks: <strong>indexing</strong> (document text &rarr; doc ID, memorizing the corpus inside model weights) and <strong>retrieval</strong> (query &rarr; doc ID). Crucially, DSI found that <em>how you name documents matters enormously</em>:</p>
+  <ul>
+    <li><strong>Atomic / random integers</strong> (e.g., <code>481920</code>): zero shared structure between similar books; the model must memorize every ID from scratch.</li>
+    <li><strong>Structured semantic strings</strong> (built via hierarchical clustering): similar documents share leading prefixes, so the model can narrow down broad topics first and specific items last.</li>
+  </ul>
+</section>
+
+<!-- SECTION 5 -->
+<section id="sec-5" class="card" style="--accent: var(--emerald);">
+  <div class="sec-head">
+    <span class="badge">5</span>
+    <h2>Semantic IDs, Residual Quantization (RQ-VAE) &amp; TIGER</h2>
+  </div>
+  <p><strong>TIGER</strong> (<em>Recommender Systems with Generative Retrieval</em>, Rajput et al., 2023, <a href="https://arxiv.org/abs/2305.05065">arXiv:2305.05065</a>) popularized <strong>Semantic IDs (SIDs)</strong> for item catalogs. Think of a Semantic ID like a postal address: <em>Country &rarr; City &rarr; Street &rarr; Apartment</em>. Every level zooms in further.</p>
+  <p>To construct SIDs automatically from item embeddings, TIGER uses a <strong>Residual Quantized Variational Autoencoder (RQ-VAE)</strong> (and simpler CPU baselines like <strong>Residual K-Means</strong> follow the same geometric principle):</p>
+  <ol>
+    <li><strong>Level 0 (Coarse):</strong> Match item vector <code>x</code> to the nearest centroid <code>c_0</code> in codebook 0 (size <code>K</code>). Emit token <code>t_0</code>. Compute residual <code>r_1 = x - c_0</code>.</li>
+    <li><strong>Level 1 (Medium):</strong> Match residual <code>r_1</code> to the nearest centroid <code>c_1</code> in codebook 1. Emit token <code>t_1</code>. Compute residual <code>r_2 = r_1 - c_1</code>.</li>
+    <li><strong>Level 2..L-1 (Fine):</strong> Repeat until the residual is small. The approximation is <code>x &approx; c_0 + c_1 + ... + c_{L-1}</code>.</li>
+    <li><strong>Collision suffix:</strong> If two very similar items land on the exact same base tuple <code>(t_0, t_1, t_2)</code>, append a disambiguation suffix token <code>0, 1, 2, ...</code> so every item gets a unique full ID.</li>
+  </ol>
+
+  <div class="diagram">
+    <svg viewBox="0 0 820 230" role="img" aria-labelledby="svg-rq-title">
+      <title id="svg-rq-title">Residual quantization coarse-to-fine steps and resulting Semantic ID address</title>
+      <!-- RQ steps -->
+      <rect x="14" y="14" width="248" height="122" rx="10" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.8"/>
+      <text x="28" y="36" fill="#312e81" font-size="13" font-weight="800">Level 0: Coarse Centroid</text>
+      <circle cx="52" cy="112" r="4" fill="#64748b"/><text x="42" y="128" fill="#64748b" font-size="10">0</text>
+      <line x1="52" y1="112" x2="188" y2="68" stroke="#4f46e5" stroke-width="3"/>
+      <circle cx="188" cy="68" r="5" fill="#4f46e5"/>
+      <circle cx="222" cy="48" r="6" fill="#0f172a"/><text x="231" y="52" fill="#0f172a" font-size="11" font-weight="700">x</text>
+      <line x1="188" y1="68" x2="217" y2="51" stroke="#e11d48" stroke-width="2" stroke-dasharray="4 3"/>
+      <text x="115" y="106" fill="#312e81" font-size="11" font-weight="700">c0 (tok 04)</text>
+      <text x="176" y="46" fill="#be123c" font-size="10" font-weight="700">r1</text>
+
+      <rect x="284" y="14" width="248" height="122" rx="10" fill="#f0f9ff" stroke="#0284c7" stroke-width="1.8"/>
+      <text x="298" y="36" fill="#075985" font-size="13" font-weight="800">Level 1: Quantize r1</text>
+      <circle cx="322" cy="112" r="4" fill="#64748b"/>
+      <line x1="322" y1="112" x2="436" y2="74" stroke="#0284c7" stroke-width="3"/>
+      <circle cx="436" cy="74" r="5" fill="#0284c7"/>
+      <circle cx="478" cy="64" r="5" fill="#e11d48"/><text x="486" y="68" fill="#be123c" font-size="11" font-weight="700">r1</text>
+      <line x1="436" y1="74" x2="473" y2="65" stroke="#d97706" stroke-width="2" stroke-dasharray="4 3"/>
+      <text x="366" y="108" fill="#075985" font-size="11" font-weight="700">c1 (tok 11)</text>
+      <text x="444" y="57" fill="#b45309" font-size="10" font-weight="700">r2</text>
+
+      <rect x="554" y="14" width="252" height="122" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.8"/>
+      <text x="568" y="36" fill="#065f46" font-size="13" font-weight="800">Level 2: Quantize r2</text>
+      <circle cx="596" cy="112" r="4" fill="#64748b"/>
+      <line x1="596" y1="112" x2="718" y2="82" stroke="#059669" stroke-width="3"/>
+      <circle cx="718" cy="82" r="5" fill="#059669"/>
+      <circle cx="734" cy="77" r="4" fill="#d97706"/><text x="742" y="81" fill="#b45309" font-size="11" font-weight="700">r2</text>
+      <text x="642" y="114" fill="#065f46" font-size="11" font-weight="700">c2 (tok 07) &rarr; tiny error</text>
+
+      <!-- SID Address ribbon -->
+      <text x="16" y="162" fill="#475569" font-size="12" font-weight="700">RESULTING SEMANTIC ID ADDRESS (coarse &rarr; fine + collision suffix):</text>
+      <g font-family="ui-monospace, monospace" font-weight="800" font-size="14">
+        <rect x="16" y="172" width="165" height="44" rx="9" fill="#4f46e5"/><text x="98" y="192" text-anchor="middle" fill="#fff">L0: 04</text><text x="98" y="209" text-anchor="middle" fill="#e0e7ff" font-size="10" font-family="system-ui">Broad Domain</text>
+        <text x="195" y="199" text-anchor="middle" fill="#64748b" font-size="18">&rarr;</text>
+        <rect x="210" y="172" width="165" height="44" rx="9" fill="#0284c7"/><text x="292" y="192" text-anchor="middle" fill="#fff">L1: 11</text><text x="292" y="209" text-anchor="middle" fill="#e0f2fe" font-size="10" font-family="system-ui">Sub-topic</text>
+        <text x="389" y="199" text-anchor="middle" fill="#64748b" font-size="18">&rarr;</text>
+        <rect x="404" y="172" width="165" height="44" rx="9" fill="#059669"/><text x="486" y="192" text-anchor="middle" fill="#fff">L2: 07</text><text x="486" y="209" text-anchor="middle" fill="#d1fae5" font-size="10" font-family="system-ui">Fine Cluster</text>
+        <text x="583" y="199" text-anchor="middle" fill="#64748b" font-size="18">+</text>
+        <rect x="598" y="172" width="206" height="44" rx="9" fill="#d97706"/><text x="701" y="192" text-anchor="middle" fill="#fff">Suffix: 0</text><text x="701" y="209" text-anchor="middle" fill="#fef3c7" font-size="10" font-family="system-ui">Disambiguates Collisions</text>
+      </g>
+    </svg>
+    <div class="caption">Each residual level explains the leftover vector error; together they form a compact coarse-to-fine address.</div>
+  </div>
+
+  <!-- INTERACTIVE 1: SID Space Calculator -->
+  <div class="interactive" id="sid-explorer">
+    <div class="interactive-head">
+      <div><strong>Interactive Lab 1: Semantic ID Space vs. Coverage &amp; Collisions</strong> <span class="tag">Toy Uniform Baseline</span></div>
+      <button type="button" class="pill-btn" id="btn-demo-preset">Load sid-doctor demo (N=300, L=3, K=12)</button>
+    </div>
+    <p style="font-size:0.9rem;color:var(--muted);">Adjust levels <code>L</code>, codebook size <code>K</code>, and catalog size <code>N</code>. Exact math uses the uniform occupancy formula <code>E[U] = M &middot; (1 - (1 - 1/M)^N)</code> where <code>M = K^L</code>. Real clustered embeddings collide <em>more</em> than this uniform baseline.</p>
+    <div class="ctrl-row">
+      <div class="ctrl">
+        <label for="sl-levels"><span>Levels (L)</span><span id="out-levels">3</span></label>
+        <input id="sl-levels" type="range" min="2" max="5" step="1" value="3">
+      </div>
+      <div class="ctrl">
+        <label for="sl-codebook"><span>Codebook Size (K)</span><span id="out-codebook">12</span></label>
+        <input id="sl-codebook" type="range" min="4" max="64" step="1" value="12">
+      </div>
+      <div class="ctrl">
+        <label for="sl-items"><span>Catalog Size (N)</span><span id="out-items">300</span></label>
+        <input id="sl-items" type="range" min="100" max="10000" step="100" value="300">
+      </div>
+    </div>
+    <div class="stat-grid" aria-live="polite">
+      <div class="stat"><div class="k">Total ID Space (K^L)</div><div class="v" id="st-space">1,728</div></div>
+      <div class="stat"><div class="k">Expected Unique IDs (U)</div><div class="v" id="st-unique">275.3</div></div>
+      <div class="stat"><div class="k">Catalog Coverage (U / K^L)</div><div class="v" id="st-cov">15.93%</div></div>
+      <div class="stat"><div class="k">Unconstrained Invalid Rate</div><div class="v" id="st-inv" style="color:var(--rose);">84.07%</div></div>
+      <div class="stat"><div class="k">Expected Collision Rate</div><div class="v" id="st-col" style="color:var(--amber);">8.23%</div></div>
+    </div>
+    <div class="bar-track" aria-hidden="true"><div class="bar-fill" id="cov-bar" style="width:16%;"></div></div>
+    <div style="display:flex;justify-content:space-between;font-size:0.8rem;color:var(--muted);">
+      <span>Green: valid catalog IDs</span>
+      <span id="st-note">Red: empty IDs (hallucination traps if unconstrained)</span>
+    </div>
+  </div>
+</section>
+
+<!-- SECTION 6 -->
+<section id="sec-6" class="card" style="--accent: var(--rose);">
+  <div class="sec-head">
+    <span class="badge">6</span>
+    <h2>Autoregressive Decoding &amp; Beam Search</h2>
+  </div>
+  <p>Once every catalog item has a Semantic ID <code>(t_0, t_1, ..., t_{L-1})</code>, retrieval becomes standard next-token prediction! Given a user query or reading history <code>q</code>, a sequence model predicts the probability of each token conditioned on previous tokens:</p>
+  <p style="text-align:center;font-family:var(--mono);background:#f8fafc;padding:10px;border-radius:8px;border:1px solid var(--border);">
+    P(t_0, t_1, t_2 | q) = P(t_0 | q) &times; P(t_1 | q, t_0) &times; P(t_2 | q, t_0, t_1)
+  </p>
+  <p>To retrieve the <strong>top-B</strong> candidate items instead of just one, we run <strong>beam search</strong> with beam width <code>B</code> (e.g., <code>B = 20</code> or <code>100</code>):</p>
+  <ul>
+    <li>At <strong>Level 0</strong>, keep the top <code>B</code> highest-scoring coarse prefixes.</li>
+    <li>At <strong>Level 1</strong>, expand each beam across the codebook, sum log-probabilities, and prune back to the top <code>B</code> two-token prefixes.</li>
+    <li>At <strong>Level 2</strong>, finish the IDs and return the top <code>B</code> items ranked by total log-probability.</li>
+  </ul>
+  <div class="callout warn"><strong>The catch:</strong> As you saw in Lab 1, a large ID space <code>K^L</code> is usually <em>mostly empty</em>. If beam search is allowed to pick any token at each step, it can waste beams generating <strong>invalid IDs</strong> that do not correspond to any real item in your catalog!</div>
+</section>
+
+<!-- SECTION 7 -->
+<section id="sec-7" class="card" style="--accent: var(--emerald);">
+  <div class="sec-head">
+    <span class="badge">7</span>
+    <h2>Constrained Decoding with a Prefix Trie (0% Invalid by Construction)</h2>
+  </div>
+  <p>How do we eliminate invalid IDs completely? Store every valid catalog Semantic ID in a <strong>Prefix Trie</strong> (a tree where each root-to-leaf path is a real item). At decoding step <code>l</code>, look up the current prefix node in the trie, and set the logit of every token <em>not</em> in <code>node.children</code> to <code>-&infin;</code> before softmax.</p>
+  <div class="diagram">
+    <svg viewBox="0 0 820 220" role="img" aria-labelledby="svg-trie-title">
+      <title id="svg-trie-title">Prefix trie constraining token generation to valid catalog paths while masking invalid tokens</title>
+      <!-- Edges -->
+      <g stroke-width="2.4" fill="none">
+        <line x1="90" y1="110" x2="240" y2="55" stroke="#059669"/>
+        <line x1="90" y1="110" x2="240" y2="115" stroke="#059669"/>
+        <line x1="90" y1="110" x2="240" y2="175" stroke="#cbd5e1" stroke-dasharray="5 4"/>
+        <line x1="240" y1="55" x2="430" y2="35" stroke="#059669"/>
+        <line x1="240" y1="55" x2="430" y2="85" stroke="#059669"/>
+        <line x1="240" y1="115" x2="430" y2="135" stroke="#059669"/>
+        <line x1="430" y1="35" x2="620" y2="25" stroke="#059669"/>
+        <line x1="430" y1="35" x2="620" y2="60" stroke="#059669"/>
+        <line x1="430" y1="85" x2="620" y2="100" stroke="#059669"/>
+        <line x1="430" y1="135" x2="620" y2="145" stroke="#059669"/>
+        <line x1="430" y1="135" x2="620" y2="185" stroke="#fda4af" stroke-dasharray="5 4"/>
+      </g>
+      <!-- Nodes -->
+      <g font-family="ui-monospace, monospace" font-size="12" font-weight="800" text-anchor="middle">
+        <circle cx="90" cy="110" r="24" fill="#312e81"/><text x="90" y="114" fill="#fff">ROOT</text>
+        <circle cx="240" cy="55" r="20" fill="#059669"/><text x="240" y="59" fill="#fff">02</text>
+        <circle cx="240" cy="115" r="20" fill="#059669"/><text x="240" y="119" fill="#fff">07</text>
+        <circle cx="240" cy="175" r="20" fill="#f1f5f9" stroke="#cbd5e1"/><text x="240" y="179" fill="#94a3b8">05</text>
+        <circle cx="430" cy="35" r="19" fill="#0284c7"/><text x="430" y="39" fill="#fff">01</text>
+        <circle cx="430" cy="85" r="19" fill="#0284c7"/><text x="430" y="89" fill="#fff">05</text>
+        <circle cx="430" cy="135" r="19" fill="#0284c7"/><text x="430" y="139" fill="#fff">03</text>
+        <rect x="600" y="11" width="200" height="26" rx="6" fill="#ecfdf5" stroke="#059669"/><text x="700" y="28" fill="#065f46">04 &rarr; Orbital Mechanics</text>
+        <rect x="600" y="46" width="200" height="26" rx="6" fill="#ecfdf5" stroke="#059669"/><text x="700" y="63" fill="#065f46">09 &rarr; Exoplanet Atmospheres</text>
+        <rect x="600" y="86" width="200" height="26" rx="6" fill="#ecfdf5" stroke="#059669"/><text x="700" y="103" fill="#065f46">01 &rarr; Quantum Optics</text>
+        <rect x="600" y="131" width="200" height="26" rx="6" fill="#ecfdf5" stroke="#059669"/><text x="700" y="148" fill="#065f46">06 &rarr; Sourdough Baking</text>
+        <rect x="600" y="171" width="200" height="26" rx="6" fill="#fff1f2" stroke="#fb7185" stroke-dasharray="4 3"/><text x="700" y="188" fill="#9f1239">08 &rarr; MASKED (-inf)</text>
+      </g>
+    </svg>
+    <div class="caption">Every surviving branch in the prefix trie ends at a real catalog item, forcing the invalid-ID rate to exactly 0.0%.</div>
+  </div>
+
+  <!-- INTERACTIVE 2: Click-through Prefix Trie Decoder -->
+  <div class="interactive" id="trie-demo">
+    <div class="interactive-head">
+      <div><strong>Interactive Lab 2: Click-Through Prefix Trie Decoder</strong> <span class="tag">Toy 6-Book Catalog</span></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="pill-btn active" id="mode-trie">Trie-Constrained</button>
+        <button type="button" class="pill-btn" id="mode-free">Unconstrained</button>
+        <button type="button" class="pill-btn" id="btn-trie-beam">Auto-Run Beam (B=2)</button>
+        <button type="button" class="pill-btn" id="btn-trie-reset">Reset</button>
+      </div>
+    </div>
+    <p style="font-size:0.9rem;color:var(--muted);">Step through L0 &rarr; L1 &rarr; L2. In <strong>Trie-Constrained</strong> mode, invalid next tokens are masked out. Switch to <strong>Unconstrained</strong> mode to see how easily a free decoder generates a non-existent ID.</p>
+    <div class="seq-display" aria-live="polite">
+      <span id="trie-path">Prefix: [ _ , _ , _ ]</span>
+      <span id="trie-status" style="font-size:0.86rem;color:#93c5fd;">Step 1 of 3: Pick Level 0 token</span>
+    </div>
+    <div class="tok-grid" id="trie-tokens" role="group" aria-label="Token choices"></div>
+    <div id="trie-result" style="font-size:0.92rem;margin-top:8px;" aria-live="polite"></div>
+  </div>
+</section>
+
+<!-- SECTION 8 -->
+<section id="sec-8" class="card" style="--accent: var(--amber);">
+  <div class="sec-head">
+    <span class="badge">8</span>
+    <h2>Where Generative Retrieval Wins — and Where It Breaks</h2>
+  </div>
+  <p>Generative retrieval is not magic. Practitioner studies — notably the <strong>GRID handbook</strong> (<a href="https://arxiv.org/abs/2507.22224">arXiv:2507.22224</a>) — document where SID-based systems shine and where naive deployments quietly fail.</p>
+  <div class="grid-2">
+    <div class="callout good">
+      <strong>Where it wins:</strong>
+      <ul>
+        <li><strong>Unified end-to-end modeling:</strong> Cross-attention between query/history and item tokens replaces a shallow dot product.</li>
+        <li><strong>Compact memory footprint:</strong> Storing a prefix trie + compact SIDs can be smaller than huge float32 ANN graphs.</li>
+        <li><strong>Semantic generalization:</strong> Items sharing L0/L1 prefixes transfer signal to cold-start items with similar content embeddings.</li>
+      </ul>
+    </div>
+    <div class="callout bad">
+      <strong>Where it breaks:</strong>
+      <ul>
+        <li><strong>Catalog churn &amp; cold start:</strong> Adding/removing items updates the trie easily, but new items whose prefixes were never seen in training still suffer until retrained or refreshed.</li>
+        <li><strong>Collisions:</strong> Too many items sharing one base ID forces the model to guess arbitrary suffix tokens.</li>
+        <li><strong>Dead codes &amp; prefix imbalance:</strong> Collapsed codebooks waste capacity and create huge hot buckets.</li>
+        <li><strong>Tokenizer&ndash;generator mismatch:</strong> A tokenizer trained purely for embedding reconstruction MSE may not preserve the distinctions the sequence model needs for retrieval.</li>
+        <li><strong>Evaluation pitfalls:</strong> Unconstrained invalid IDs silently eat top-K recall; always measure both ID health and downstream Recall@K / NDCG@K.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- SECTION 9 -->
+<section id="sec-9" class="card" style="--accent: var(--indigo);">
+  <div class="sec-head">
+    <span class="badge">9</span>
+    <h2>What <code>sid-doctor</code> Measures (Real Synthetic Demo Output)</h2>
+  </div>
+  <p><code>sid-doctor</code> is a lightweight, CPU-only, Python standard-library diagnostic CLI that inspects your Semantic ID space <em>before</em> you spend GPU hours training a sequence generator. Below are the exact numbers from running <code>PYTHONPATH=src python3 -m sid_doctor demo</code> on its default <strong>synthetic</strong> clustered dataset (<code>300</code> items, <code>16</code> dims, <code>8</code> skewed clusters, <code>3</code> RK-Means levels, codebook size <code>12</code>, seed <code>42</code>; runtime <code>175.8 ms</code>) <span class="tag tag-real">Real CLI Output &middot; Synthetic Data</span>:</p>
+
+  <div class="stat-grid">
+    <div class="stat"><div class="k">Health Score</div><div class="v" style="color:var(--indigo);">81.7 / 100 (B)</div></div>
+    <div class="stat"><div class="k">Pre-Suffix Collisions</div><div class="v" style="color:var(--amber);">10.67%</div></div>
+    <div class="stat"><div class="k">Mean Codebook Util.</div><div class="v" style="color:var(--emerald);">100.00%</div></div>
+    <div class="stat"><div class="k">L0 Prefix Imbalance</div><div class="v">2.04&times;</div></div>
+    <div class="stat"><div class="k">Catalog Coverage</div><div class="v">15.51%</div></div>
+  </div>
+
+  <table>
+    <thead>
+      <tr><th>Diagnostic Metric</th><th>Synthetic Demo Value</th><th>Why It Matters</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><strong>Collision rate (pre-suffix)</strong></td><td><code>10.67%</code> (32/300 dupes, max bucket 3)</td><td>High collisions push disambiguation onto arbitrary suffix tokens.</td></tr>
+      <tr><td><strong>Unique full IDs (w/ suffix)</strong></td><td><code>300/300</code> (100.0%)</td><td>Verifies every item gets a unique addressable ID.</td></tr>
+      <tr><td><strong>L0 / L1 / L2 Codebook util.</strong></td><td><code>100.0%</code> each (0/12 dead codes)</td><td>Dead codes shrink effective vocabulary and capacity.</td></tr>
+      <tr><td><strong>L0 Prefix entropy</strong></td><td><code>3.36 / 3.58 bits</code> (93.8%)</td><td>Low entropy means traffic piles into a few hot prefixes.</td></tr>
+      <tr><td><strong>Reconstruction MSE drop</strong></td><td><code>25.3763 &rarr; 2.9881 &rarr; 2.2205 &rarr; 1.6016</code> (93.7% drop)</td><td>Confirms each residual level actually removes geometric error.</td></tr>
+      <tr><td><strong>Catalog coverage</strong></td><td><code>15.51%</code> (268 / 1,728)</td><td>Sparsity of valid IDs inside <code>K^L = 12^3</code>.</td></tr>
+      <tr><td><strong>Unconstrained (uniform)</strong></td><td><code>84.60%</code> invalid <span class="metric-bar" style="width:85px;background:#e11d48;"></span></td><td>Random token sampling mostly hits empty ID space (500 draws).</td></tr>
+      <tr><td><strong>Unconstrained (temp=0.7)</strong></td><td><code>69.20%</code> invalid <span class="metric-bar" style="width:69px;background:#f59e0b;"></span></td><td>Even empirical token frequencies hallucinate heavily without a trie.</td></tr>
+      <tr><td><strong>Trie-constrained decoding</strong></td><td><code>0.00%</code> invalid <span class="metric-bar" style="width:6px;background:#059669;"></span></td><td>Prefix trie guarantees valid catalog items by construction.</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout warn">
+    <strong>Honest Limitations of <code>sid-doctor</code>:</strong>
+    <ul>
+      <li><strong>Synthetic default:</strong> The demo above uses deterministic clustered Gaussian-like vectors; real document/item embeddings have messier hubs and long-tail geometry.</li>
+      <li><strong>RK-Means, not RQ-VAE:</strong> <code>sid-doctor</code> runs pure-Python Residual K-Means rather than neural RQ-VAEs with learned encoders and commitment losses.</li>
+      <li><strong>Heuristic score, not downstream recall:</strong> The 0&ndash;100 health score is a transparent heuristic for codebook hygiene. Healthy SIDs are necessary for sanity, <em>not</em> sufficient to guarantee strong downstream Recall@K or NDCG@K.</li>
+    </ul>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <h3>References &amp; Disclosures</h3>
+    <ul>
+      <li><strong>DSI:</strong> Tay et al. (2022), <em>Transformer Memory as a Differentiable Search Index</em>, <a href="https://arxiv.org/abs/2202.06991">arXiv:2202.06991</a></li>
+      <li><strong>TIGER:</strong> Rajput et al. (2023), <em>Recommender Systems with Generative Retrieval</em>, <a href="https://arxiv.org/abs/2305.05065">arXiv:2305.05065</a></li>
+      <li><strong>GRID:</strong> <em>GRID Practitioner's Handbook</em> (2025), <a href="https://arxiv.org/abs/2507.22224">arXiv:2507.22224</a></li>
+      <li><strong>Code:</strong> <a href="https://github.com/deep1blue/sid-doctor">github.com/deep1blue/sid-doctor</a> (Apache-2.0, pure Python 3.10+ stdlib)</li>
+    </ul>
+    <p style="margin-top:14px;color:#94a3b8;"><strong>AI-Assistance Disclosure:</strong> This explainer page and the <code>sid-doctor</code> repository were authored with AI assistance and human-reviewed. All examples use generic documents/books and published papers only; demo numbers are from the repo's deterministic synthetic benchmark.</p>
+  </div>
+</footer>
+
+<script>
+(function () {
+  "use strict";
+
+  // --- Interactive Lab 1: SID Space & Uniform Occupancy Math ---
+  var slL = document.getElementById("sl-levels");
+  var slK = document.getElementById("sl-codebook");
+  var slN = document.getElementById("sl-items");
+  var outL = document.getElementById("out-levels");
+  var outK = document.getElementById("out-codebook");
+  var outN = document.getElementById("out-items");
+  var stSpace = document.getElementById("st-space");
+  var stUnique = document.getElementById("st-unique");
+  var stCov = document.getElementById("st-cov");
+  var stInv = document.getElementById("st-inv");
+  var stCol = document.getElementById("st-col");
+  var covBar = document.getElementById("cov-bar");
+  var stNote = document.getElementById("st-note");
+
+  function fmtInt(n) {
+    return n >= 1e9 ? n.toExponential(2) : Math.round(n).toLocaleString("en-US");
+  }
+
+  function updateSidLab() {
+    var L = Number(slL.value);
+    var K = Number(slK.value);
+    var N = Number(slN.value);
+    outL.textContent = String(L);
+    outK.textContent = String(K);
+    outN.textContent = N.toLocaleString("en-US");
+
+    var M = Math.pow(K, L);
+    // Exact uniform occupancy expectation: E[U] = M * (1 - (1 - 1/M)^N)
+    // Use expm1/log1p for numerical stability when M is large
+    var probEmpty = Math.exp(N * Math.log1p(-1 / M));
+    var expectedUnique = M * (1 - probEmpty);
+    var coverage = expectedUnique / M;
+    var invalidRate = 1 - coverage;
+    var collisionRate = (N - expectedUnique) / N;
+
+    stSpace.textContent = fmtInt(M);
+    stUnique.textContent = expectedUnique.toFixed(1);
+    stCov.textContent = (coverage * 100).toFixed(2) + "%";
+    stInv.textContent = (invalidRate * 100).toFixed(2) + "%";
+    stCol.textContent = (collisionRate * 100).toFixed(2) + "%";
+    covBar.style.width = Math.max(1, Math.min(100, coverage * 100)).toFixed(2) + "%";
+
+    if (L === 3 && K === 12 && N === 300) {
+      stNote.textContent = "Demo match: uniform baseline predicts 8.23% collisions; sid-doctor's clustered synthetic vectors hit 10.67%!";
+    } else if (coverage < 0.05) {
+      stNote.textContent = "Very sparse ID space (>95% empty) — trie-constrained decoding is essential.";
+    } else if (collisionRate > 0.25) {
+      stNote.textContent = "Crowded ID space (>25% collisions) — consider increasing K or L.";
+    } else {
+      stNote.textContent = "Red: empty IDs (hallucination traps if unconstrained)";
+    }
+  }
+
+  slL.addEventListener("input", updateSidLab);
+  slK.addEventListener("input", updateSidLab);
+  slN.addEventListener("input", updateSidLab);
+  document.getElementById("btn-demo-preset").addEventListener("click", function () {
+    slL.value = "3";
+    slK.value = "12";
+    slN.value = "300";
+    updateSidLab();
+  });
+  updateSidLab();
+
+  // --- Interactive Lab 2: Click-Through Prefix Trie Decoder ---
+  var CATALOG = [
+    { sid: ["02", "01", "04"], title: "Orbital Mechanics", score: -1.12 },
+    { sid: ["02", "01", "09"], title: "Exoplanet Atmospheres", score: -1.45 },
+    { sid: ["02", "05", "01"], title: "Quantum Optics", score: -1.88 },
+    { sid: ["07", "03", "00"], title: "Artisan Bread & Fermentation", score: -2.30 },
+    { sid: ["07", "03", "06"], title: "Sourdough Baking", score: -2.05 },
+    { sid: ["11", "00", "02"], title: "Mediterranean History", score: -2.74 }
+  ];
+  var VOCAB_BY_LEVEL = [
+    ["02", "05", "07", "09", "11"],
+    ["00", "01", "03", "05", "08"],
+    ["00", "01", "02", "04", "06", "08", "09"]
+  ];
+
+  var constrained = true;
+  var chosen = [];
+  var pathEl = document.getElementById("trie-path");
+  var statusEl = document.getElementById("trie-status");
+  var tokEl = document.getElementById("trie-tokens");
+  var resEl = document.getElementById("trie-result");
+  var btnTrie = document.getElementById("mode-trie");
+  var btnFree = document.getElementById("mode-free");
+
+  function validNextTokens(prefix) {
+    var set = {};
+    for (var i = 0; i < CATALOG.length; i++) {
+      var sid = CATALOG[i].sid;
+      var ok = true;
+      for (var j = 0; j < prefix.length; j++) {
+        if (sid[j] !== prefix[j]) { ok = false; break; }
+      }
+      if (ok && prefix.length < sid.length) {
+        set[sid[prefix.length]] = true;
+      }
+    }
+    return set;
+  }
+
+  function findItem(sid) {
+    for (var i = 0; i < CATALOG.length; i++) {
+      if (CATALOG[i].sid.join("-") === sid.join("-")) return CATALOG[i];
+    }
+    return null;
+  }
+
+  function renderTrie() {
+    var slots = [chosen[0] || "_", chosen[1] || "_", chosen[2] || "_"];
+    pathEl.textContent = "Prefix: [ " + slots.join(" , ") + " ]";
+    tokEl.innerHTML = "";
+
+    if (chosen.length === 3) {
+      var hit = findItem(chosen);
+      if (hit) {
+        statusEl.textContent = "Valid Catalog Item Reached!";
+        statusEl.style.color = "#34d399";
+        resEl.innerHTML = "<div class=\"callout good\"><strong>Retrieved:</strong> <code>[" +
+          hit.sid.join(", ") + "]</code> &rarr; <strong>" + hit.title +
+          "</strong> (toy log-prob " + hit.score.toFixed(2) + ").</div>";
+      } else {
+        statusEl.textContent = "Invalid ID Generated (Hallucination)";
+        statusEl.style.color = "#fb7185";
+        resEl.innerHTML = "<div class=\"callout bad\"><strong>Miss!</strong> <code>[" +
+          chosen.join(", ") + "]</code> does not exist in the catalog. Trie-constrained decoding prevents this path at step " +
+          (validNextTokens(chosen.slice(0, 1))[chosen[1]] ? "3" : (validNextTokens([])[chosen[0]] ? "2" : "1")) + ".</div>";
+      }
+      return;
+    }
+
+    var level = chosen.length;
+    var validSet = validNextTokens(chosen);
+    var vocab = VOCAB_BY_LEVEL[level];
+    statusEl.textContent = "Step " + (level + 1) + " of 3: Pick Level " + level + " token";
+    statusEl.style.color = "#93c5fd";
+    resEl.innerHTML = "<span style=\"color:var(--muted);\">Green tokens exist in the trie for this prefix; " +
+      (constrained ? "gray crossed-out tokens are masked to -&infin;." : "red tokens are invalid but still clickable in unconstrained mode.") + "</span>";
+
+    for (var i = 0; i < vocab.length; i++) {
+      var tok = vocab[i];
+      var isValid = !!validSet[tok];
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = "L" + level + ":" + tok;
+      if (isValid) {
+        btn.className = "tok-btn valid";
+      } else if (constrained) {
+        btn.className = "tok-btn masked";
+        btn.disabled = true;
+        btn.title = "Masked by prefix trie (-inf)";
+      } else {
+        btn.className = "tok-btn invalid-open";
+        btn.title = "Invalid path (allowed when unconstrained)";
+      }
+      (function (t) {
+        btn.addEventListener("click", function () {
+          chosen.push(t);
+          renderTrie();
+        });
+      })(tok);
+      tokEl.appendChild(btn);
+    }
+  }
+
+  btnTrie.addEventListener("click", function () {
+    constrained = true;
+    btnTrie.classList.add("active");
+    btnFree.classList.remove("active");
+    chosen = [];
+    renderTrie();
+  });
+  btnFree.addEventListener("click", function () {
+    constrained = false;
+    btnFree.classList.add("active");
+    btnTrie.classList.remove("active");
+    chosen = [];
+    renderTrie();
+  });
+  document.getElementById("btn-trie-reset").addEventListener("click", function () {
+    chosen = [];
+    renderTrie();
+  });
+  document.getElementById("btn-trie-beam").addEventListener("click", function () {
+    chosen = ["02", "01", "04"];
+    renderTrie();
+    resEl.innerHTML = "<div class=\"callout good\"><strong>Trie-Constrained Beam (B=2) for query &ldquo;planetary orbits&rdquo;:</strong><br>" +
+      "1. <code>[02, 01, 04]</code> &rarr; <strong>Orbital Mechanics</strong> (log-prob -1.12)<br>" +
+      "2. <code>[02, 01, 09]</code> &rarr; <strong>Exoplanet Atmospheres</strong> (log-prob -1.45)<br>" +
+      "<span style=\"color:var(--muted);\">Both beams stayed inside the trie &mdash; 0% invalid IDs.</span></div>";
+  });
+  renderTrie();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,204 @@
+"""Residual k-means (RK-Means) semantic ID tokenizer."""
+
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass
+
+from .data import Dataset
+
+
+@dataclass(frozen=True)
+class TokenizationResult:
+    """Output of residual k-means semantic ID tokenization."""
+
+    item_ids: list[str]
+    base_codes: list[tuple[int, ...]]
+    full_codes: list[tuple[int, ...]]
+    codebooks: list[list[list[float]]]
+    level_mse: list[float]
+    initial_mse: float
+    levels: int
+    codebook_size: int
+    source: str
+
+    @property
+    def n_items(self) -> int:
+        return len(self.base_codes)
+
+
+def _sq_dist(a: list[float], b: list[float]) -> float:
+    total = 0.0
+    for x, y in zip(a, b):
+        d = x - y
+        total += d * d
+    return total
+
+
+def _mean_sq_norm(vectors: list[list[float]]) -> float:
+    if not vectors:
+        return 0.0
+    total = 0.0
+    for vec in vectors:
+        for val in vec:
+            total += val * val
+    return total / len(vectors)
+
+
+def _kmeans_pp_init(
+    vectors: list[list[float]], k: int, rng: random.Random
+) -> list[list[float]]:
+    """Seeded k-means++-style initialization."""
+    n = len(vectors)
+    centroids: list[list[float]] = [list(vectors[rng.randrange(n)])]
+    min_dists = [_sq_dist(v, centroids[0]) for v in vectors]
+
+    for _ in range(1, k):
+        total_dist = sum(min_dists)
+        if total_dist <= 0.0:
+            # All points coincide with existing centroids; pick uniformly.
+            chosen = list(vectors[rng.randrange(n)])
+        else:
+            threshold = rng.random() * total_dist
+            cumulative = 0.0
+            chosen_idx = n - 1
+            for idx, d in enumerate(min_dists):
+                cumulative += d
+                if cumulative >= threshold:
+                    chosen_idx = idx
+                    break
+            chosen = list(vectors[chosen_idx])
+        centroids.append(chosen)
+
+        for idx, vec in enumerate(vectors):
+            d = _sq_dist(vec, chosen)
+            if d < min_dists[idx]:
+                min_dists[idx] = d
+
+    return centroids
+
+
+def _fit_kmeans_level(
+    residuals: list[list[float]],
+    k: int,
+    max_iter: int,
+    rng: random.Random,
+) -> tuple[list[int], list[list[float]]]:
+    """Run Lloyd's k-means on residual vectors for a single quantization level."""
+    dim = len(residuals[0])
+    centroids = _kmeans_pp_init(residuals, k, rng)
+    assignments = [-1] * len(residuals)
+
+    for _ in range(max_iter):
+        changed = False
+        for i, vec in enumerate(residuals):
+            best_c = 0
+            best_d = _sq_dist(vec, centroids[0])
+            for c_idx in range(1, k):
+                d = _sq_dist(vec, centroids[c_idx])
+                if d < best_d:
+                    best_d = d
+                    best_c = c_idx
+            if assignments[i] != best_c:
+                assignments[i] = best_c
+                changed = True
+
+        if not changed:
+            break
+
+        # Update centroids; empty clusters keep their previous centroid (dead code).
+        sums = [[0.0] * dim for _ in range(k)]
+        counts = [0] * k
+        for vec, c_idx in zip(residuals, assignments):
+            counts[c_idx] += 1
+            acc = sums[c_idx]
+            for d in range(dim):
+                acc[d] += vec[d]
+
+        for c_idx in range(k):
+            count = counts[c_idx]
+            if count > 0:
+                inv = 1.0 / count
+                centroids[c_idx] = [val * inv for val in sums[c_idx]]
+
+    return assignments, centroids
+
+
+class RKMeansTokenizer:
+    """Coarse-to-fine Residual K-Means (RK-Means) Semantic ID tokenizer.
+
+    At each level l in 0..levels-1, quantizes current residuals into codebook_size
+    centroids and subtracts the assigned centroid to form residuals for level l+1.
+    Appends a deterministic collision-disambiguation suffix token so every item
+    receives a unique full semantic ID.
+    """
+
+    def __init__(
+        self,
+        levels: int = 3,
+        codebook_size: int = 12,
+        max_iter: int = 20,
+        seed: int = 42,
+    ) -> None:
+        if levels < 1:
+            raise ValueError(f"levels must be >= 1, got {levels}.")
+        if codebook_size < 2:
+            raise ValueError(f"codebook_size must be >= 2, got {codebook_size}.")
+        if max_iter < 1:
+            raise ValueError(f"max_iter must be >= 1, got {max_iter}.")
+
+        self.levels = levels
+        self.codebook_size = codebook_size
+        self.max_iter = max_iter
+        self.seed = seed
+
+    def fit_transform(self, dataset: Dataset) -> TokenizationResult:
+        """Fit residual codebooks on dataset and return base + disambiguated SIDs."""
+        rng = random.Random(self.seed)
+        residuals = [list(vec) for vec in dataset.vectors]
+        dim = dataset.dim
+        initial_mse = _mean_sq_norm(residuals)
+
+        per_item_tokens: list[list[int]] = [[] for _ in range(dataset.n_items)]
+        codebooks: list[list[list[float]]] = []
+        level_mse: list[float] = []
+
+        for _ in range(self.levels):
+            assignments, centroids = _fit_kmeans_level(
+                residuals=residuals,
+                k=self.codebook_size,
+                max_iter=self.max_iter,
+                rng=rng,
+            )
+            codebooks.append(centroids)
+
+            for i, c_idx in enumerate(assignments):
+                per_item_tokens[i].append(c_idx)
+                centroid = centroids[c_idx]
+                res = residuals[i]
+                for d in range(dim):
+                    res[d] -= centroid[d]
+
+            level_mse.append(_mean_sq_norm(residuals))
+
+        base_codes = [tuple(tokens) for tokens in per_item_tokens]
+
+        # Append deterministic collision suffix token (0, 1, 2, ...) to guarantee uniqueness.
+        seen_counts: dict[tuple[int, ...], int] = {}
+        full_codes: list[tuple[int, ...]] = []
+        for code in base_codes:
+            suffix = seen_counts.get(code, 0)
+            seen_counts[code] = suffix + 1
+            full_codes.append((*code, suffix))
+
+        return TokenizationResult(
+            item_ids=list(dataset.item_ids),
+            base_codes=base_codes,
+            full_codes=full_codes,
+            codebooks=codebooks,
+            level_mse=level_mse,
+            initial_mse=initial_mse,
+            levels=self.levels,
+            codebook_size=self.codebook_size,
+            source=dataset.source,
+        )
