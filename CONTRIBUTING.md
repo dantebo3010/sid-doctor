@@ -30,16 +30,9 @@ PYTHONPATH=src python3 -m sid_doctor demo
 
 ## Suggested Scoped Tasks (Good First Contributions)
 
-The items below are concrete, self-contained ideas for contributors (listed here as suggestions rather than pre-opened issues):
+The item below is a concrete, self-contained idea for contributors (listed here as a suggestion rather than a pre-opened issue):
 
-1. **Add a second public dataset CLI demo with full provenance**
-   - *Scope:* Expose a second on-demand, never-bundled public dataset demo in `src/sid_doctor/cli.py` (currently only `clinc150` is wired as a CLI demo; `src/sid_doctor/banking77.py` already provides an on-demand CC-BY-4.0 loader used by E3, or a new loader can be added for another clearly open-licensed dataset such as CC BY / Apache-2.0 / MIT).
-   - *Acceptance criteria:*
-     - Fetches on demand into a gitignored `.cache/<dataset>/` directory; supports `--offline` and `--input PATH`.
-     - Verifies file size and computes runtime SHA-256; prints dataset citation, exact source URL, license, and explicit embedding disclosure (e.g., hashed TF-IDF vs. precomputed vectors).
-     - Unit tests run 100% offline using fixtures (zero network calls in `unittest`).
-
-2. **Add a GitHub Actions CI workflow for multi-version Python testing**
+1. **Add a GitHub Actions CI workflow for multi-version Python testing**
    - *Scope:* Add `.github/workflows/ci.yml` running `PYTHONPATH=src python3 -m unittest discover -s tests -v` on pull requests and pushes across supported Python versions (3.10–3.13) with zero external dependencies.
    - *Acceptance criteria:*
      - Runs 100% offline without network dataset downloads or optional third-party packages.

@@ -676,6 +676,7 @@ footer h3 { color: #fff; margin-top: 0; }
       <li><strong>UCI mirror / citation:</strong> CLINC150 [Dataset]. (2020). UCI Machine Learning Repository. <a href="https://doi.org/10.24432/C5MP58">https://doi.org/10.24432/C5MP58</a></li>
       <li><strong>Exact URL &amp; integrity:</strong> <code>https://raw.githubusercontent.com/clinc/oos-eval/master/data/data_full.json</code> (master rev <code>828f8093932c8fe6ca7936c3d2e52903b1c523de</code>, blob SHA <code>7a7b26c5f2dfbbf213f3e67d2dd0727e1af545aa</code>, <code>2,495,390</code> bytes, observed runtime SHA-256 <code>36923c3705a59e08fe9c3883d8bc2dd966ef93e22cb78ac41171782a698d56e0</code>).</li>
       <li><strong>Honest scope:</strong> Vectors are deterministic <code>blake2b</code> hashed TF-IDF over real utterances (<em>not</em> neural embeddings); tokenizer is unsupervised; no downstream Recall@K or NDCG@K claims are made.</li>
+      <li><strong>Second real-text CLI demo:</strong> <code>sid-doctor banking77</code> runs the same unsupervised hashed TF-IDF pipeline on BANKING77 <code>test</code> (CC-BY-4.0, <code>3,080</code> utterances / <code>77</code> intents, never bundled): Health Score <code>70.2/100</code> (Grade B), <code>13.86%</code> collisions, <code>83.20%</code> uniform unconstrained vs. <code>0.00%</code> trie-constrained invalid.</li>
     </ul>
   </div>
 

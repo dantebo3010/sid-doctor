@@ -11,6 +11,10 @@ from typing import Sequence
 
 from . import __version__
 from .audit import audit_sids, compare_sids
+from .banking77 import (
+    DEFAULT_CACHE_DIR as BANKING77_DEFAULT_CACHE_DIR,
+    load_banking77_catalog,
+)
 from .calculator import plan_codebook
 from .clinc150 import DEFAULT_CACHE_DIR, load_clinc150_catalog
 from .data import apply_item_ids, generate_synthetic_embeddings, load_embeddings, load_item_ids
@@ -112,6 +116,66 @@ def _run_clinc150_pipeline(
 ) -> tuple[DiagnosticReport, TokenizationResult]:
     t0 = time.perf_counter()
     catalog = load_clinc150_catalog(
+        split=split,
+        dim=dim,
+        include_bigrams=include_bigrams,
+        cache_dir=cache_dir,
+        input_path=input_path,
+        offline=offline,
+    )
+    tokenizer = RKMeansTokenizer(
+        levels=levels,
+        codebook_size=codebook_size,
+        max_iter=max_iter,
+        seed=seed,
+        balanced=balanced,
+    )
+    tok_result = tokenizer.fit_transform(catalog.dataset)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+    metadata = catalog.provenance.to_dict()
+    metadata["config"] = {
+        "split": split,
+        "dim": dim,
+        "bigrams": include_bigrams,
+        "levels": levels,
+        "codebook_size": codebook_size,
+        "max_iter": max_iter,
+        "balanced": balanced,
+        "samples": samples,
+        "temperature": temperature,
+        "seed": seed,
+    }
+
+    report = diagnose(
+        tok_result,
+        n_samples=samples,
+        temperature=temperature,
+        seed=seed,
+        runtime_ms=elapsed_ms,
+        metadata=metadata,
+    )
+    return report, tok_result
+
+
+def _run_banking77_pipeline(
+    *,
+    dim: int,
+    include_bigrams: bool,
+    levels: int,
+    codebook_size: int,
+    max_iter: int,
+    samples: int,
+    temperature: float,
+    seed: int,
+    cache_dir: str,
+    input_path: str | None,
+    offline: bool,
+    balanced: bool = False,
+) -> tuple[DiagnosticReport, TokenizationResult]:
+    t0 = time.perf_counter()
+    split = "test"
+    catalog = load_banking77_catalog(
         split=split,
         dim=dim,
         include_bigrams=include_bigrams,
@@ -521,6 +585,110 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    # `sid-doctor banking77`
+    banking = subparsers.add_parser(
+        "banking77",
+        help=(
+            "Run a real public dataset demo on BANKING77 (test split, CC-BY-4.0) "
+            "using deterministic hashed TF-IDF."
+        ),
+    )
+    banking.add_argument(
+        "--dim",
+        type=int,
+        default=64,
+        help="Hashed TF-IDF vector dimension (default: 64).",
+    )
+    banking.add_argument(
+        "--unigrams-only",
+        action="store_true",
+        help="Use word unigrams only instead of unigrams + bigrams.",
+    )
+    banking.add_argument(
+        "--levels", type=int, default=3, help="Number of RK-Means levels (default: 3)."
+    )
+    banking.add_argument(
+        "--codebook-size",
+        type=int,
+        default=24,
+        help="Codebook size K per level (default: 24; 24^3 = 13,824 ID space).",
+    )
+    banking.add_argument(
+        "--max-iter",
+        type=int,
+        default=20,
+        help="Max Lloyd iterations per level (default: 20).",
+    )
+    banking.add_argument(
+        "--balanced",
+        action="store_true",
+        help=(
+            "Use greedy capacity-constrained assignment (caps cluster size at "
+            "ceil(n/k) per RK-Means level; default: off)."
+        ),
+    )
+    banking.add_argument(
+        "--samples",
+        type=int,
+        default=500,
+        help="Decoding samples for invalid-ID rate check (default: 500).",
+    )
+    banking.add_argument(
+        "--temperature",
+        type=float,
+        default=0.7,
+        help="Sampling temperature for unconstrained/trie decoding (default: 0.7).",
+    )
+    banking.add_argument("--seed", type=int, default=42, help="Random seed (default: 42).")
+    banking.add_argument(
+        "--cache-dir",
+        type=str,
+        default=str(BANKING77_DEFAULT_CACHE_DIR),
+        metavar="DIR",
+        help=(
+            f"Cache directory for downloaded test.csv "
+            f"(default: {BANKING77_DEFAULT_CACHE_DIR})."
+        ),
+    )
+    banking.add_argument(
+        "--input",
+        "-i",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help="Use a local copy of BANKING77 test.csv instead of downloading.",
+    )
+    banking.add_argument(
+        "--offline",
+        action="store_true",
+        help="Never make network requests; require --input or an existing cached file.",
+    )
+    banking.add_argument("--json", action="store_true", help="Output diagnostics as JSON.")
+    banking.add_argument(
+        "--report",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help="Write a shareable Markdown report card to PATH (use '-' for stdout).",
+    )
+    banking.add_argument(
+        "--svg",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help="Write a data-driven SVG diagnostic visual to PATH.",
+    )
+    banking.add_argument(
+        "--export-sids",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help=(
+            "Write base semantic IDs (pre-suffix, length L, no disambiguation suffix) "
+            "as JSONL to PATH (.jsonl or .ndjson) for sid-doctor audit/compare."
+        ),
+    )
+
     # `sid-doctor plan`
     plan = subparsers.add_parser(
         "plan",
@@ -789,6 +957,33 @@ def main(argv: Sequence[str] | None = None) -> int:
                 validate_export_sids_path(args.export_sids)
             report, tok_result = _run_clinc150_pipeline(
                 split=args.split,
+                dim=args.dim,
+                include_bigrams=not args.unigrams_only,
+                levels=args.levels,
+                codebook_size=args.codebook_size,
+                max_iter=args.max_iter,
+                samples=args.samples,
+                temperature=args.temperature,
+                seed=args.seed,
+                cache_dir=args.cache_dir,
+                input_path=args.input,
+                offline=args.offline,
+                balanced=args.balanced,
+            )
+            _emit_output(
+                report,
+                as_json=args.json,
+                report_path=args.report,
+                svg_path=args.svg,
+                export_sids_path=args.export_sids,
+                tok_result=tok_result,
+            )
+            return 0
+
+        if args.command == "banking77":
+            if args.export_sids is not None:
+                validate_export_sids_path(args.export_sids)
+            report, tok_result = _run_banking77_pipeline(
                 dim=args.dim,
                 include_bigrams=not args.unigrams_only,
                 levels=args.levels,

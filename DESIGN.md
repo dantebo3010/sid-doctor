@@ -14,12 +14,13 @@ src/sid_doctor/
 ├── repair.py        # Deterministic collision-suffix repair & exact cost report
 ├── diff.py          # Strict schema-validated diff between two --json DiagnosticReports
 ├── clinc150.py      # Reproducible CLINC150 fetcher/cache/parser + deterministic hashed TF-IDF
+├── banking77.py     # Reproducible BANKING77 fetcher/cache/parser (CC-BY-4.0, shared hashed TF-IDF)
 ├── calculator.py    # Uniform-random occupancy codebook size planner (reference baseline)
 ├── tokenizer.py     # Residual K-Means (RK-Means) SID tokenizer with collision suffix
 ├── trie.py          # PrefixTrie for valid SID membership & trie-constrained decoding
 ├── diagnostics.py   # Metric computations, 0-100 health score, plain-English findings
 ├── report.py        # ASCII terminal formatter, Markdown report card, SVG visual, JSON serializer
-└── cli.py           # argparse CLI (`demo`, `check`, `clinc150`, `plan`, `audit`, `compare`, `repair`, `diff`)
+└── cli.py           # argparse CLI (`demo`, `check`, `clinc150`, `banking77`, `plan`, `audit`, `compare`, `repair`, `diff`)
 ```
 
 ## 1. Data & Safety Caps (`data.py`)
@@ -41,7 +42,7 @@ For each level `l` in `0 .. levels - 1`:
 1. Initialize `K = codebook_size` centroids on the current residual vectors using seeded k-means++-style sampling (distance-squared weighted selection; falls back cleanly to uniform selection if all remaining distances are zero).
 2. Run Lloyd's iterations up to `max_iter` (stopping early when assignments stabilize).
    - Default (`balanced=False`): standard nearest-centroid assignment (`O(n * k * d)` time per iteration, `O(n + k * d)` space). Empty clusters retain their previous centroid rather than being forcibly re-seeded so that dead codes are preserved and accurately diagnosed.
-   - Opt-in (`balanced=True`, CLI `--balanced` on `demo`, `check`, `clinc150`): **greedy** capacity-constrained assignment capping each cluster at `cap = ceil(n / k)` items per level. Each iteration computes squared Euclidean distance for all `n * k` `(item, centroid)` pairs, sorts by `(sq_dist, item_index, centroid_index)` ascending for deterministic tie-breaking, and assigns each unassigned item to the closest centroid with count `< cap`. Total capacity `k * cap >= n` guarantees every item is assigned. Per-iteration complexity is `O(n * k * (d + log(n * k)))` time and `O(n * k)` extra memory in pure Python; the default `balanced=False` path is untouched. This is a simple greedy heuristic—not optimal transport / not Sinkhorn. Per-level balancing bounds per-level cluster size only; it does **not** guarantee unique full semantic IDs (levels can still combine into collisions), does **not** guarantee better reconstruction (expect an MSE trade-off), and makes no downstream Recall/MRR/NDCG claim.
+   - Opt-in (`balanced=True`, CLI `--balanced` on `demo`, `check`, `clinc150`, `banking77`): **greedy** capacity-constrained assignment capping each cluster at `cap = ceil(n / k)` items per level. Each iteration computes squared Euclidean distance for all `n * k` `(item, centroid)` pairs, sorts by `(sq_dist, item_index, centroid_index)` ascending for deterministic tie-breaking, and assigns each unassigned item to the closest centroid with count `< cap`. Total capacity `k * cap >= n` guarantees every item is assigned. Per-iteration complexity is `O(n * k * (d + log(n * k)))` time and `O(n * k)` extra memory in pure Python; the default `balanced=False` path is untouched. This is a simple greedy heuristic—not optimal transport / not Sinkhorn. Per-level balancing bounds per-level cluster size only; it does **not** guarantee unique full semantic IDs (levels can still combine into collisions), does **not** guarantee better reconstruction (expect an MSE trade-off), and makes no downstream Recall/MRR/NDCG claim.
 3. Subtract each item's assigned centroid from its residual vector to form the input for level `l + 1`, and record mean squared L2 norm (`level_mse[l]`).
 4. After all `L` levels, append a deterministic collision-disambiguation suffix token (`0, 1, 2, ...`) per unique base code so every item's `full_code` of length `L + 1` is guaranteed unique.
 
@@ -79,10 +80,13 @@ score = clamp(0, 100, 100
 
 Every run exposes the exact `score_breakdown` dictionary in `--json` and `--report` outputs so users can audit every point deducted.
 
-## 6. Real Public Dataset Demo (`clinc150.py`)
+## 6. Real Public Dataset Demos (`clinc150.py`, `banking77.py`)
 
-- **Reproducible fetch & cache:** Downloads `data_full.json` from the official CLINC150 authors repo (`https://raw.githubusercontent.com/clinc/oos-eval/master/data/data_full.json`, CC BY 3.0) into a gitignored local cache (`.cache/clinc150/data_full.json`), verifying byte size (`2,495,390` bytes) and computing runtime SHA-256. Never bundles dataset text in the repository. Supports `--offline` and `--input PATH` for local copies.
-- **Unsupervised catalog:** Defaults to the `val` split (`3,000` in-scope utterances across `150` intents). Intent labels are counted strictly for provenance metadata and are never used to train or supervise the tokenizer.
+- **Reproducible fetch & cache:**
+  - `clinc150.py` downloads `data_full.json` from the official CLINC150 authors repo (`https://raw.githubusercontent.com/clinc/oos-eval/master/data/data_full.json`, CC BY 3.0) into `.cache/clinc150/data_full.json`, verifying byte size (`2,495,390` bytes) and computing runtime SHA-256. Defaults to the `val` split (`3,000` in-scope utterances across `150` intents).
+  - `banking77.py` downloads `test.csv` from the official PolyAI BANKING77 repo (`https://raw.githubusercontent.com/PolyAI-LDN/task-specific-datasets/master/banking_data/test.csv`, CC-BY-4.0) into `.cache/banking77/test.csv`, verifying byte size (`239,961` bytes) and computing runtime SHA-256. Uses the `test` split (`3,080` utterances across `77` intents).
+  - Neither dataset is ever bundled in the repository; both support `--offline` and `--input PATH` for local copies.
+- **Unsupervised catalogs:** Intent labels are counted strictly for provenance metadata and are never used to train or supervise the tokenizer.
 - **Deterministic hashed TF-IDF:** Tokenizes lowercase word unigrams (and optional bigrams), computes smooth corpus IDF `log((1 + N) / (1 + df)) + 1`, projects features via signed `hashlib.blake2b` hashing (never Python's salted `hash()`), and L2-normalizes every vector. Explicitly disclosed as real-text hashed TF-IDF vectors, not neural embeddings.
 - **Data-driven SVG (`format_svg`):** Renders a self-contained SVG diagnostic summary strictly from `DiagnosticReport` values.
 
@@ -93,7 +97,7 @@ Allows users who already have semantic IDs (e.g., from RQ-VAE, TIGER, or custom 
 ### File Parsing & Export (`sidfiles.py`)
 - Dispatched strictly by file extension: `.json` (list of objects, `{item_id: code}` map, or list of codes), `.jsonl`/`.ndjson` (one JSON object per non-blank line), `.csv` (required header row with `id`/`item_id` plus either one code column `sid`/`semantic_id`/`code`/`codes` or one integer column per level in file order).
 - Codes must have uniform length `L >= 1` across the file; tokens must be non-negative integers (digit strings accepted; booleans, negatives, floats, and mixed delimiters rejected). Item IDs are coerced to `str` and must be unique and non-empty. Enforces a separate SID cap `MAX_SID_ITEMS = 2_000_000` (independent of the `MAX_ITEMS = 50_000` embedding cap, since `audit` and `compare` are `O(n)`). Note that SID files are loaded in memory.
-- **SID export (`export_sids_jsonl` / `--export-sids PATH`)**: available on `check`, `demo`, and `clinc150`; writes JSONL (`{"id": "<item_id>", "sid": [c0, ..., c_{L-1}]}`) containing **base semantic IDs (pre-suffix, length `L`, excluding the disambiguation suffix)** so `audit` can measure pre-suffix collisions and `compare` can compare base partitions across runs. Requires a `.jsonl` or `.ndjson` extension (validated up front in the CLI) so `audit`/`compare` dispatch the file as JSONL. Follows `--report`/`--svg` file-writing conventions (creates parent directories and overwrites existing target file).
+- **SID export (`export_sids_jsonl` / `--export-sids PATH`)**: available on `check`, `demo`, `clinc150`, and `banking77`; writes JSONL (`{"id": "<item_id>", "sid": [c0, ..., c_{L-1}]}`) containing **base semantic IDs (pre-suffix, length `L`, excluding the disambiguation suffix)** so `audit` can measure pre-suffix collisions and `compare` can compare base partitions across runs. Requires a `.jsonl` or `.ndjson` extension (validated up front in the CLI) so `audit`/`compare` dispatch the file as JSONL. Follows `--report`/`--svg` file-writing conventions (creates parent directories and overwrites existing target file).
 
 ### Exact Audit Metrics (`audit_sids`)
 All `audit` metrics are **exact** (no sampling). Let `N` be `n_items`, `L` be `levels`, `K_l` be the codebook size at level `l`, and `U` be `unique_base_codes`:
@@ -130,7 +134,7 @@ Provides an honest, deterministic uniqueness-repair path for existing semantic I
 
 ## 8. Diagnostic Report Diff (`diff.py`)
 
-Compares two saved `--json` `DiagnosticReport` files (`before`, `after`) from `demo`, `check`, or `clinc150` using only the Python standard library:
+Compares two saved `--json` `DiagnosticReport` files (`before`, `after`) from `demo`, `check`, `clinc150`, or `banking77` using only the Python standard library:
 
 - **Strict validation:** `load_diagnostic_report` / `validate_report_dict` rejects missing/directory/non-UTF-8/malformed JSON inputs, missing required fields, wrong types (rejecting booleans as numbers/ints), and non-finite floats (`NaN`/`Inf`). Optional fields (`runtime_ms`, `balanced`, `metadata`) are handled gracefully when absent in older reports.
 - **Exact `after - before` deltas:** computes exact numeric deltas for scalar metrics, elementwise per-level lists (`dead_codes_per_level`, `codebook_utilization_per_level`, `reconstruction_error_per_level`, marked `comparable=False` with a length-mismatch reason when `levels` differ), and key-aligned `score_breakdown` heuristic penalties.

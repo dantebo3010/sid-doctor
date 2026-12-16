@@ -17,7 +17,7 @@ Measured output highlights (seed `42`, 500 decoding samples, `temp=0.7`):
 - **Pre-suffix collision rate:** `10.67%` (`32/300` dupes, max bucket `3`)
 - **Unconstrained invalid-ID rate:** `84.60%` (uniform), `69.20%` (`temp=0.7`) vs. **`0.00%` trie-constrained**
 
-Compare against opt-in greedy per-level balanced assignment (`--balanced`, available on `demo`, `check`, and `clinc150`; caps each cluster at `ceil(n/k)` per level, greedy pair-sorted heuristic, not optimal transport / not Sinkhorn):
+Compare against opt-in greedy per-level balanced assignment (`--balanced`, available on `demo`, `check`, `clinc150`, and `banking77`; caps each cluster at `ceil(n/k)` per level, greedy pair-sorted heuristic, not optimal transport / not Sinkhorn):
 
 ```bash
 PYTHONPATH=src python3 -m sid_doctor demo --seed 42 --balanced
@@ -209,7 +209,7 @@ Both commands produce `Health Score: 95.0/100 (Grade A)`, `0.00%` pre-suffix col
 
 ### Copy-Paste `.npy` + `--ids` -> `--export-sids` -> `audit` / `compare` Round-Trip
 
-`--export-sids PATH` (available on `check`, `demo`, and `clinc150`; requires a `.jsonl` or `.ndjson` extension; overwrites `PATH` like `--report`/`--svg`) writes JSONL (`{"id": "...", "sid": [c0, ...]}`) containing **base semantic IDs (pre-suffix, length `L`, excluding the disambiguation suffix)** so `audit` sees pre-suffix collisions directly and `compare` compares base partitions across seeds.
+`--export-sids PATH` (available on `check`, `demo`, `clinc150`, and `banking77`; requires a `.jsonl` or `.ndjson` extension; overwrites `PATH` like `--report`/`--svg`) writes JSONL (`{"id": "...", "sid": [c0, ...]}`) containing **base semantic IDs (pre-suffix, length `L`, excluding the disambiguation suffix)** so `audit` sees pre-suffix collisions directly and `compare` compares base partitions across seeds.
 
 ```bash
 # Generate a tiny 24x4 float32 .npy file and a matching item-IDs file using only the Python stdlib:
@@ -253,7 +253,9 @@ Measured output highlights from the commands above:
 
 ---
 
-## 4. Real Public Dataset Demo (`clinc150`)
+## 4. Real Public Dataset Demos (`clinc150`, `banking77`)
+
+### CLINC150 (`val`, 3,000 utterances, 150 intents, CC BY 3.0)
 
 Runs unsupervised 3-level RK-Means (`K=24`, `13,824` ID space, seed `42`) on the CLINC150 `val` split (`3,000` utterances across `150` intents, CC BY 3.0) using deterministic `blake2b` signed hashed TF-IDF (`dim=64`, word unigrams + bigrams, corpus IDF, L2-normalized)—**real text, NOT neural embeddings**. Intent labels are used solely for provenance/counts.
 
@@ -275,6 +277,26 @@ Measured output highlights (`val`, `3,000` items, `L=3, K=24`, seed `42`):
 - **Pre-suffix collision rate:** `17.53%` (`526/3,000` dupes, max bucket `6`)
 - **Reconstruction MSE:** `1.0000 -> 0.6566` (`34.3%` drop; `65.7%` residual MSE remains)
 - **Invalid-ID rate:** `83.60%` uniform / `78.40%` `temp=0.7` unconstrained vs. **`0.00%` trie-constrained**
+
+### BANKING77 (`test`, 3,080 utterances, 77 intents, CC-BY-4.0)
+
+Runs unsupervised 3-level RK-Means (`K=24`, `13,824` ID space, seed `42`) on the BANKING77 `test` split (`3,080` utterances across `77` intents, CC-BY-4.0, never bundled) using the same deterministic `blake2b` signed hashed TF-IDF (`dim=64`, word unigrams + bigrams, corpus IDF, L2-normalized)—**real text, NOT neural embeddings**. Intent labels are used solely for provenance/counts.
+
+- **First-time network fetch:** Running `PYTHONPATH=src python3 -m sid_doctor banking77` without `--offline` or `--input` downloads `test.csv` (`239,961` bytes) from `https://raw.githubusercontent.com/PolyAI-LDN/task-specific-datasets/master/banking_data/test.csv` into `.cache/banking77/` and verifies byte size + SHA-256.
+- **Offline / cached run (verified locally against `.cache/banking77/test.csv`, `21.7 s` CPU):**
+
+```bash
+PYTHONPATH=src python3 -m sid_doctor banking77 --offline
+PYTHONPATH=src python3 -m sid_doctor banking77 --offline --json
+PYTHONPATH=src python3 -m sid_doctor banking77 --input /path/to/test.csv --offline
+```
+
+Measured output highlights (`test`, `3,080` items, `77` intents, `L=3, K=24`, seed `42`, `500` samples, `temp=0.7`):
+- **Health Score:** `70.2/100 (Grade B)`
+- **Pre-suffix collision rate:** `13.86%` (`427/3,080` dupes, max bucket `7`; `2,653/13,824` [`19.19%`] catalog coverage)
+- **Codebook utilization & L0 balance:** `100.00%` (`0/24` dead per level); L0 imbalance `1.36x`, entropy `4.57 / 4.58 bits` (`99.7%`)
+- **Reconstruction MSE:** `1.0000 -> 0.6557` (`34.4%` drop; `65.6%` residual MSE remains)
+- **Invalid-ID rate:** `83.20%` uniform / `78.20%` `temp=0.7` unconstrained vs. **`0.00%` trie-constrained**
 
 ---
 
@@ -347,7 +369,7 @@ Measured output highlights on the tiny synthetic illustration files:
 
 ## 7. Diff Two Diagnostic JSON Reports (`diff`)
 
-Compare two saved `--json` `DiagnosticReport` files from `demo`, `check`, or `clinc150` (distinct from `compare`, which compares pre-computed SID files):
+Compare two saved `--json` `DiagnosticReport` files from `demo`, `check`, `clinc150`, or `banking77` (distinct from `compare`, which compares pre-computed SID files):
 
 ```bash
 PYTHONPATH=src python3 -m sid_doctor demo --seed 42 --json > /tmp/sid_demo_before.json

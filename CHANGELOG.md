@@ -9,6 +9,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Second real public dataset CLI demo (`sid-doctor banking77`)** (`src/sid_doctor/banking77.py`, `src/sid_doctor/cli.py`):
+  - Exposed on-demand, never-bundled BANKING77 `test` CLI demo (`3,080` utterances across `77` intents, CC-BY-4.0, Casanueva et al., 2020, `arXiv:2003.04807`), caching `test.csv` (`239,961` bytes, runtime SHA-256 verified) into gitignored `.cache/banking77/` with `--offline`, `--input PATH`, `--cache-dir`, `--balanced`, `--json`, `--report PATH`, `--svg PATH`, and `--export-sids PATH`.
+  - Uses deterministic `blake2b` signed hashed TF-IDF (`dim=64`, word unigrams + bigrams, corpus IDF, L2-normalized)—explicitly disclosed as real text, **not** neural embeddings, with unsupervised RK-Means (intent labels used only for provenance/counts) and no downstream retrieval quality claim.
+  - Measured offline default run (`L=3, K=24`, `13,824` ID space, seed `42`, `500` samples, `temp=0.7`, `21.7 s` CPU): Health Score `70.2/100` (Grade `B`), `13.86%` pre-suffix collisions (`427/3,080` dupes, max bucket `7`), `0/24` dead codes per level, `1.36x` L0 prefix imbalance (`4.57/4.58` bits), `34.4%` MSE drop (`1.0000 -> 0.6557`), `19.19%` catalog coverage (`2,653/13,824`), and `83.20%` uniform / `78.20%` `temp=0.7` unconstrained invalid IDs vs. `0.00%` trie-constrained.
+  - Updated `README.md`, `DESIGN.md`, `examples/README.md`, `CONTRIBUTING.md`, and `docs/index.html`.
 - **Diagnostic report diff command (`sid-doctor diff`)** (`src/sid_doctor/diff.py`, `src/sid_doctor/report.py`, `src/sid_doctor/cli.py`, `src/sid_doctor/__init__.py`, `tests/test_diff.py`):
   - Added stdlib-only `sid-doctor diff <before> <after> [--json] [--report PATH]` to compare two saved `--json` `DiagnosticReport` files from `demo`, `check`, or `clinc150` with strict schema validation (rejecting missing fields, wrong types/booleans, and non-finite floats; handling absent optional fields such as `balanced` gracefully).
   - Computes exact `after - before` deltas across scalar metrics, per-level lists (marked non-comparable when level counts differ), and key-aligned `score_breakdown` heuristic penalties, rendered in ASCII, Markdown (`--report PATH`, `-` for stdout), and JSON (`--json`).

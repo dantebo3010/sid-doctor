@@ -31,22 +31,22 @@ Prefer an instant offline synthetic sanity check (~0.2s)? Run `PYTHONPATH=src py
 
 All numbers below are from actual CPU-only runs (seed `42`, 500 decoding samples, `temp=0.7`):
 
-| Metric | Real Text: CLINC150 `val` *(hashed TF-IDF, NOT neural)* | Synthetic Default *(clustered Gaussians)* |
-| --- | --- | --- |
-| Items / structure | `3,000` utterances (`150` intents, unsupervised) | `300` items (`8` skewed clusters) |
-| Vector representation | `64`-dim signed hashed TF-IDF (unigrams + bigrams, L2-norm) | `16`-dim synthetic Gaussian clusters |
-| Tokenizer config | `3` RK-Means levels, `K=24` (`13,824` ID space) | `3` RK-Means levels, `K=12` (`1,728` ID space) |
-| **Health Score** | **68.0 / 100 (Grade C)** | **81.7 / 100 (Grade B)** |
-| Pre-suffix collision rate | **17.53%** (`526/3,000` dupes, max bucket `6`) | **10.67%** (`32/300` dupes, max bucket `3`) |
-| Unique full IDs (w/ suffix) | `3,000 / 3,000` (`100.0%`) | `300 / 300` (`100.0%`) |
-| Mean codebook utilization | `100.00%` (`0/24` dead per level) | `100.00%` (`0/12` dead per level) |
-| L0 prefix imbalance / entropy | `1.40x` · `4.55 / 4.58 bits` (`99.3%`) | `2.04x` · `3.36 / 3.58 bits` (`93.8%`) |
-| Reconstruction MSE drop | `1.0000 -> 0.6566` (`34.3%` drop; `65.7%` left) | `25.3763 -> 1.6016` (`93.7%` drop; `6.3%` left) |
-| Catalog coverage of ID space | `17.90%` (`2,474 / 13,824`) | `15.51%` (`268 / 1,728`) |
-| **Unconstrained (uniform) invalid** | **83.60%** | **84.60%** |
-| **Unconstrained (`temp=0.7`) invalid** | **78.40%** | **69.20%** |
-| **Trie-constrained invalid** | **0.00%** | **0.00%** |
-| Measured CPU runtime | `20.3 s` (`20,282 ms`) | `0.18 s` (`176 ms`) |
+| Metric | Real Text: CLINC150 `val` *(hashed TF-IDF, NOT neural)* | Real Text: BANKING77 `test` *(hashed TF-IDF, NOT neural)* | Synthetic Default *(clustered Gaussians)* |
+| --- | --- | --- | --- |
+| Items / structure | `3,000` utterances (`150` intents, unsupervised) | `3,080` utterances (`77` intents, unsupervised) | `300` items (`8` skewed clusters) |
+| Vector representation | `64`-dim signed hashed TF-IDF (unigrams + bigrams, L2-norm) | `64`-dim signed hashed TF-IDF (unigrams + bigrams, L2-norm) | `16`-dim synthetic Gaussian clusters |
+| Tokenizer config | `3` RK-Means levels, `K=24` (`13,824` ID space) | `3` RK-Means levels, `K=24` (`13,824` ID space) | `3` RK-Means levels, `K=12` (`1,728` ID space) |
+| **Health Score** | **68.0 / 100 (Grade C)** | **70.2 / 100 (Grade B)** | **81.7 / 100 (Grade B)** |
+| Pre-suffix collision rate | **17.53%** (`526/3,000` dupes, max bucket `6`) | **13.86%** (`427/3,080` dupes, max bucket `7`) | **10.67%** (`32/300` dupes, max bucket `3`) |
+| Unique full IDs (w/ suffix) | `3,000 / 3,000` (`100.0%`) | `3,080 / 3,080` (`100.0%`) | `300 / 300` (`100.0%`) |
+| Mean codebook utilization | `100.00%` (`0/24` dead per level) | `100.00%` (`0/24` dead per level) | `100.00%` (`0/12` dead per level) |
+| L0 prefix imbalance / entropy | `1.40x` · `4.55 / 4.58 bits` (`99.3%`) | `1.36x` · `4.57 / 4.58 bits` (`99.7%`) | `2.04x` · `3.36 / 3.58 bits` (`93.8%`) |
+| Reconstruction MSE drop | `1.0000 -> 0.6566` (`34.3%` drop; `65.7%` left) | `1.0000 -> 0.6557` (`34.4%` drop; `65.6%` left) | `25.3763 -> 1.6016` (`93.7%` drop; `6.3%` left) |
+| Catalog coverage of ID space | `17.90%` (`2,474 / 13,824`) | `19.19%` (`2,653 / 13,824`) | `15.51%` (`268 / 1,728`) |
+| **Unconstrained (uniform) invalid** | **83.60%** | **83.20%** | **84.60%** |
+| **Unconstrained (`temp=0.7`) invalid** | **78.40%** | **78.20%** | **69.20%** |
+| **Trie-constrained invalid** | **0.00%** | **0.00%** | **0.00%** |
+| Measured CPU runtime | `20.3 s` (`20,282 ms`) | `21.7 s` (`21,651 ms`) | `0.18 s` (`176 ms`) |
 
 Notice why real text matters: synthetic Gaussians compress cleanly (`93.7%` MSE reduction), whereas real sparse utterance vectors retain `65.7%` residual MSE and suffer `17.53%` pre-suffix collisions even with `K=24`.
 
@@ -88,6 +88,28 @@ PYTHONPATH=src python3 -m sid_doctor clinc150 --input /path/to/data_full.json --
 - **UCI mirror / citation:** CLINC150 [Dataset]. (2020). UCI Machine Learning Repository. https://doi.org/10.24432/C5MP58
 - **Embedding disclosure:** Deterministic `hashlib.blake2b` signed hashed TF-IDF (word unigrams + bigrams, corpus IDF from `val`, L2-normalized, `dim=64`)—**real text, NOT neural embeddings**. Intent labels are used solely for provenance/counts, never for supervised tokenizer training.
 
+### BANKING77 Provenance & Reproduction
+
+`sid-doctor` **never bundles or redistributes** BANKING77. Running `banking77` fetches `test.csv` once into `.cache/banking77/` (gitignored), verifies exact byte size (`239,961` bytes), computes runtime SHA-256, and supports `--offline` and `--input PATH` for air-gapped or pre-downloaded copies:
+
+```bash
+# Fetch once to .cache/banking77/ and run diagnostics:
+PYTHONPATH=src python3 -m sid_doctor banking77
+
+# Re-run strictly offline using cache or a local copy:
+PYTHONPATH=src python3 -m sid_doctor banking77 --offline
+PYTHONPATH=src python3 -m sid_doctor banking77 --input /path/to/test.csv --offline
+```
+
+- **Dataset:** BANKING77, Casanueva et al. (2020), *Efficient Intent Detection with Dual Sentence Encoders*, [arXiv:2003.04807](https://arxiv.org/abs/2003.04807) (`test` split: `3,080` utterances across `77` intents)
+- **Authors repo:** [https://github.com/PolyAI-LDN/task-specific-datasets](https://github.com/PolyAI-LDN/task-specific-datasets)
+- **License:** Creative Commons Attribution 4.0 International (CC-BY-4.0) ([license](https://creativecommons.org/licenses/by/4.0/))
+- **Exact download URL:** `https://raw.githubusercontent.com/PolyAI-LDN/task-specific-datasets/master/banking_data/test.csv`
+- **Master revision:** `57ec275d8078af65b7731c2a98be812d844a6d6b`
+- **GitHub blob SHA (`banking_data/test.csv`):** `799687a8367359432985b8b13d85a2baf73f92dd` (`239,961` bytes)
+- **Observed runtime SHA-256:** `d12d6e3bc4c3103966ae786dc435913c0c563dfa328f5a3646d0e62cfeeb474d`
+- **Embedding disclosure:** Deterministic `hashlib.blake2b` signed hashed TF-IDF (word unigrams + bigrams, corpus IDF from `test`, L2-normalized, `dim=64`)—**real text, NOT neural embeddings**. Tokenizer is unsupervised; intent labels are used solely for provenance/counts.
+
 ## Install & 30-Second Quickstart
 
 Requires **Python >=3.10** with **no runtime dependencies** (standard library only). Not on PyPI yet—install directly from git in one command:
@@ -97,6 +119,7 @@ pip install git+https://github.com/deep1blue/sid-doctor.git
 sid-doctor --version   # 0.1.0
 sid-doctor demo        # instant offline synthetic sanity check (~0.2s)
 sid-doctor clinc150    # real public text demo (~20s CPU, caches data_full.json)
+sid-doctor banking77   # second real public text demo (~22s CPU, caches test.csv)
 ```
 
 For contributors (clone & editable install, or run directly from a checkout):
@@ -340,7 +363,7 @@ Supported input formats:
 
 ### Export semantic IDs for `audit` and `compare` (`--export-sids`)
 
-Pass `--export-sids PATH` (`.jsonl` or `.ndjson`) to `check`, `demo`, or `clinc150` to write JSONL (`{"id": "...", "sid": [c0, c1, ...]}`) containing **base semantic IDs (pre-suffix, length `L`, excluding the disambiguation suffix)** so `sid-doctor audit` can inspect pre-suffix collisions directly and `sid-doctor compare` can compare assignments across seeds or runs (pair with `--ids PATH` on `check` so positional inputs like `.npy` carry real item IDs):
+Pass `--export-sids PATH` (`.jsonl` or `.ndjson`) to `check`, `demo`, `clinc150`, or `banking77` to write JSONL (`{"id": "...", "sid": [c0, c1, ...]}`) containing **base semantic IDs (pre-suffix, length `L`, excluding the disambiguation suffix)** so `sid-doctor audit` can inspect pre-suffix collisions directly and `sid-doctor compare` can compare assignments across seeds or runs (pair with `--ids PATH` on `check` so positional inputs like `.npy` carry real item IDs):
 
 ```bash
 sid-doctor check --input embeddings.npy --ids item_ids.txt --levels 3 --codebook-size 16 --seed 42 --export-sids sids_42.jsonl
@@ -351,7 +374,7 @@ sid-doctor compare sids_42.jsonl sids_43.jsonl
 
 ### Opt-in balanced RK-Means assignment (`--balanced`)
 
-By default, `RKMeansTokenizer` uses standard unconstrained Lloyd assignment (`balanced=False`). Pass `--balanced` to `demo`, `check`, or `clinc150` (or `RKMeansTokenizer(..., balanced=True)` in Python) to cap each cluster at `ceil(n / k)` items at every RK-Means level:
+By default, `RKMeansTokenizer` uses standard unconstrained Lloyd assignment (`balanced=False`). Pass `--balanced` to `demo`, `check`, `clinc150`, or `banking77` (or `RKMeansTokenizer(..., balanced=True)` in Python) to cap each cluster at `ceil(n / k)` items at every RK-Means level:
 
 ```bash
 PYTHONPATH=src python3 -m sid_doctor demo --seed 42 --balanced
@@ -364,7 +387,7 @@ PYTHONPATH=src python3 -m sid_doctor check --input embeddings.npy --levels 3 --c
 
 ### Diff two diagnostic JSON reports (`diff`)
 
-Compare two saved `--json` `DiagnosticReport` files from `demo`, `check`, or `clinc150` (distinct from `compare`, which compares pre-computed SID files):
+Compare two saved `--json` `DiagnosticReport` files from `demo`, `check`, `clinc150`, or `banking77` (distinct from `compare`, which compares pre-computed SID files):
 
 ```bash
 PYTHONPATH=src python3 -m sid_doctor demo --seed 42 --json > /tmp/before.json
@@ -386,7 +409,7 @@ sid-doctor check --items 500 --dim 32 --clusters 12 --skew 1.1 --levels 3 --code
 ### Shareable Markdown report card, SVG visual & JSON
 
 - `--report PATH`: writes a Markdown report card computed strictly from the current run (`--report -` prints to stdout). See [`examples/report-card.md`](examples/report-card.md) for sample output generated by `sid-doctor demo --report examples/report-card.md`.
-- `--svg PATH`: writes a self-contained, data-driven SVG visual computed strictly from `DiagnosticReport` (`demo`, `check`, `clinc150`) or `AuditReport` (`audit`, exact metrics with no 0–100 score or grade).
+- `--svg PATH`: writes a self-contained, data-driven SVG visual computed strictly from `DiagnosticReport` (`demo`, `check`, `clinc150`, `banking77`) or `AuditReport` (`audit`, exact metrics with no 0–100 score or grade).
 - `--json`: prints the full structured diagnostic report as JSON.
 
 ```bash
@@ -416,12 +439,12 @@ Grades: **A** (`>=85`), **B** (`>=70`), **C** (`>=55`), **D** (`>=40`), **F** (`
 
 ## Honest Limitations
 
-- **Hashed TF-IDF, not neural embeddings (for `clinc150`)**: The built-in CLINC150 demo uses deterministic `blake2b` signed hashed TF-IDF over real utterances to stay stdlib-only and CPU-only. For neural representations, export your own embeddings to `.npy`, `.json`, `.jsonl`/`.ndjson`, `.csv`, or `.tsv` and run `sid-doctor check --input ...`.
+- **Hashed TF-IDF, not neural embeddings (for `clinc150` and `banking77`)**: The built-in CLINC150 and BANKING77 demos use deterministic `blake2b` signed hashed TF-IDF over real utterances to stay stdlib-only and CPU-only. For neural representations, export your own embeddings to `.npy`, `.json`, `.jsonl`/`.ndjson`, `.csv`, or `.tsv` and run `sid-doctor check --input ...`.
 - **Synthetic default (`demo`)**: `demo` (and `check` without `--input`) uses deterministic clustered Gaussian-like synthetic vectors, which compress much more cleanly than real sparse text or long-tail catalogs.
 - **RK-Means, not RQ-VAE**: `sid-doctor` implements pure-Python Residual K-Means (RK-Means), not neural Residual Quantized VAEs (RQ-VAE) with learned encoders/commit losses.
 - **Heuristic health score**: The 0–100 score and penalty weights are hand-tuned heuristics designed to surface common failure modes quickly, not a universal quality metric.
 - **No downstream retrieval quality claim**: Good codebook hygiene (low collisions, balanced prefixes, 0% invalid constrained decoding) is necessary for sanity, not sufficient to guarantee strong Recall@K or NDCG@K on your downstream task.
-- **Pure-Python CPU performance & memory**: Embedding commands (`check`, `demo`, `clinc150`) enforce safety caps (`MAX_ITEMS=50,000`, `MAX_DIM=512`) to prevent accidental OOM or multi-hour runs in pure Python. Measured synthetic scaling (single run per config, `L=3, K=24, max_iter=20`, Python 3.12; timings vary run to run): `n=1,000` takes `5.27 s` (`dim=64`) / `24.64 s` (`dim=384`), and `n=3,000` takes `25.09 s` (`dim=64`) / `118.76 s` (`dim=384`, ~2 minutes, not 30 seconds)—so `dim=384` is slow at `n >= 3,000` in pure Python ([`benchmarks/README.md`](benchmarks/README.md)). Pre-computed SID commands (`audit`, `compare`, `repair`) are `O(n)` (`O(n log n)` for `repair` due to item-ID sorting) and use a separate cap (`MAX_SID_ITEMS=2,000,000`), though SID files are loaded in memory.
+- **Pure-Python CPU performance & memory**: Embedding commands (`check`, `demo`, `clinc150`, `banking77`) enforce safety caps (`MAX_ITEMS=50,000`, `MAX_DIM=512`) to prevent accidental OOM or multi-hour runs in pure Python. Measured synthetic scaling (single run per config, `L=3, K=24, max_iter=20`, Python 3.12; timings vary run to run): `n=1,000` takes `5.27 s` (`dim=64`) / `24.64 s` (`dim=384`), and `n=3,000` takes `25.09 s` (`dim=64`) / `118.76 s` (`dim=384`, ~2 minutes, not 30 seconds)—so `dim=384` is slow at `n >= 3,000` in pure Python ([`benchmarks/README.md`](benchmarks/README.md)). Pre-computed SID commands (`audit`, `compare`, `repair`) are `O(n)` (`O(n log n)` for `repair` due to item-ID sorting) and use a separate cap (`MAX_SID_ITEMS=2,000,000`), though SID files are loaded in memory.
 
 ## Roadmap
 

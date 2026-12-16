@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import html
 import json
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
 
 from .audit import AuditReport, CompareReport, PairRetention
 from .calculator import CodebookEstimate, PlanResult
@@ -17,6 +20,40 @@ def ascii_bar(fraction: float, width: int = 20) -> str:
     clamped = max(0.0, min(1.0, fraction))
     filled = int(round(clamped * width))
     return "[" + "#" * filled + "-" * (width - filled) + "]"
+
+
+def _metadata_label_count(meta: dict[str, Any]) -> tuple[int, str] | None:
+    if "n_intents" in meta:
+        return meta["n_intents"], "intents"
+    if "n_labels" in meta:
+        return meta["n_labels"], "labels"
+    return None
+
+
+def _metadata_source_filename(meta: dict[str, Any]) -> str | None:
+    download_url = meta.get("download_url")
+    if isinstance(download_url, str) and download_url:
+        name = Path(urlparse(download_url).path).name
+        if name:
+            return name
+    input_source = meta.get("input_source")
+    if isinstance(input_source, str) and ":" in input_source:
+        name = Path(input_source.split(":", 1)[1]).name
+        if name:
+            return name
+    return None
+
+
+def _metadata_repo_relpath(meta: dict[str, Any]) -> str | None:
+    download_url = meta.get("download_url")
+    if not isinstance(download_url, str) or not download_url:
+        return None
+    parsed = urlparse(download_url)
+    if parsed.netloc == "raw.githubusercontent.com":
+        parts = [p for p in parsed.path.split("/") if p]
+        if len(parts) >= 4:
+            return "/".join(parts[3:])
+    return None
 
 
 def format_terminal(report: DiagnosticReport) -> str:
@@ -108,10 +145,11 @@ def format_terminal(report: DiagnosticReport) -> str:
         if "dataset_name" in meta:
             lines.append(f"  Dataset      : {meta['dataset_name']}")
         if "split" in meta:
-            intents_txt = (
-                f" ({meta['n_intents']} intents)" if "n_intents" in meta else ""
+            label_info = _metadata_label_count(meta)
+            labels_txt = (
+                f" ({label_info[0]} {label_info[1]})" if label_info is not None else ""
             )
-            lines.append(f"  Split        : {meta['split']} ({report.n_items} items{intents_txt})")
+            lines.append(f"  Split        : {meta['split']} ({report.n_items} items{labels_txt})")
         if "embedding_method" in meta:
             lines.append(f"  Embeddings   : {meta['embedding_method']}")
         if "tokenizer_supervision" in meta:
@@ -243,9 +281,18 @@ def format_markdown(report: DiagnosticReport) -> str:
         if "download_url" in meta:
             lines.append(f"| Exact download URL | `{meta['download_url']}` |")
         if "master_revision" in meta:
-            lines.append(f"| Master revision (observed Dec 15, 2026) | `{meta['master_revision']}` |")
+            rev_label = (
+                "Master revision (observed Dec 15, 2026)"
+                if report.source.startswith("clinc150:")
+                else "Master revision"
+            )
+            lines.append(f"| {rev_label} | `{meta['master_revision']}` |")
         if "github_blob_sha" in meta:
-            lines.append(f"| GitHub blob SHA (`data/data_full.json`) | `{meta['github_blob_sha']}` |")
+            relpath = _metadata_repo_relpath(meta)
+            blob_label = (
+                f"GitHub blob SHA (`{relpath}`)" if relpath else "GitHub blob SHA"
+            )
+            lines.append(f"| {blob_label} | `{meta['github_blob_sha']}` |")
         if "uci_citation" in meta:
             lines.append(f"| UCI mirror / citation | {meta['uci_citation']} |")
         if "observed_bytes" in meta:
@@ -259,10 +306,16 @@ def format_markdown(report: DiagnosticReport) -> str:
         if "sha256" in meta:
             lines.append(f"| Runtime SHA-256 | `{meta['sha256']}` |")
         if "split" in meta:
-            lines.append(
-                f"| Split / counts | `{meta['split']}` ({meta.get('n_items', report.n_items):,} utterances, "
-                f"{meta.get('n_intents', '?')} intents) |"
-            )
+            label_info = _metadata_label_count(meta)
+            if label_info is not None:
+                count_val, count_name = label_info
+                split_counts = (
+                    f"{meta.get('n_items', report.n_items):,} utterances, "
+                    f"{count_val} {count_name}"
+                )
+            else:
+                split_counts = f"{meta.get('n_items', report.n_items):,} items"
+            lines.append(f"| Split / counts | `{meta['split']}` ({split_counts}) |")
         if "embedding_method" in meta:
             lines.append(f"| Embeddings | {meta['embedding_method']} |")
         if "tokenizer_supervision" in meta:
@@ -279,17 +332,24 @@ def format_svg(report: DiagnosticReport, title: str | None = None) -> str:
     """Render a self-contained SVG diagnostic visual strictly from report values."""
     meta = report.metadata or {}
     is_clinc150 = "split" in meta and report.source.startswith("clinc150:")
+    is_banking77 = "split" in meta and report.source.startswith("banking77:")
+    has_text_meta = "split" in meta and "embedding_method" in meta
     if title is None:
         if is_clinc150:
             title = (
                 f"sid-doctor | CLINC150 ({meta['split']}) — "
                 f"{report.n_items:,} Real Utterances ({meta.get('n_intents', '?')} Intents)"
             )
+        elif is_banking77:
+            title = (
+                f"sid-doctor | BANKING77 ({meta['split']}) — "
+                f"{report.n_items:,} Real Utterances ({meta.get('n_labels', '?')} Labels)"
+            )
         else:
             title = f"sid-doctor | {report.source} ({report.n_items:,} Items)"
     panel_subtitle = (
         "Unsupervised Residual K-Means (RK-Means) on real text vectors"
-        if is_clinc150
+        if (is_clinc150 or is_banking77 or has_text_meta)
         else "Unsupervised Residual K-Means (RK-Means)"
     )
 
@@ -326,7 +386,11 @@ def format_svg(report: DiagnosticReport, title: str | None = None) -> str:
     sha_short = str(meta.get("sha256", ""))[:16]
     footer_left = f"Measured CPU-only run ({report.runtime_ms:.1f} ms) · Python 3.10+ stdlib"
     if sha_short:
-        footer_left += f" · data_full.json sha256:{sha_short}..."
+        source_file = _metadata_source_filename(meta)
+        if source_file:
+            footer_left += f" · {source_file} sha256:{sha_short}..."
+        else:
+            footer_left += f" · sha256:{sha_short}..."
     footer_right = "No downstream Recall@K / NDCG claim"
 
     esc = html.escape

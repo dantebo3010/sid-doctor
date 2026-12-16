@@ -12,6 +12,11 @@ from .audit import (
     compare_sids,
     compute_pair_retention,
 )
+from .banking77 import (
+    Banking77Catalog,
+    Banking77Provenance,
+    load_banking77_catalog,
+)
 from .calculator import (
     HONESTY_CAVEAT,
     MODEL_ASSUMPTION,
@@ -67,6 +72,8 @@ __version__ = "0.1.0"
 
 __all__ = [
     "AuditReport",
+    "Banking77Catalog",
+    "Banking77Provenance",
     "Clinc150Catalog",
     "Clinc150Provenance",
     "CodebookEstimate",
@@ -112,6 +119,7 @@ __all__ = [
     "export_sids_jsonl",
     "generate_synthetic_embeddings",
     "hashed_tfidf_embeddings",
+    "load_banking77_catalog",
     "load_clinc150_catalog",
     "load_diagnostic_report",
     "load_embeddings",
