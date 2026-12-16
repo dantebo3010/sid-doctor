@@ -27,6 +27,17 @@ def _make_npy_float32(rows: list[list[float]]) -> bytes:
     return b"\x93NUMPY\x01\x00" + struct.pack("<H", len(header_padded)) + header_padded + payload
 
 
+def _make_npy_int32(rows: list[tuple[int, ...]]) -> bytes:
+    n_items = len(rows)
+    levels = len(rows[0])
+    flat = [v for row in rows for v in row]
+    payload = struct.pack(f"<{n_items * levels}i", *flat)
+    header = f"{{'descr': '<i4', 'fortran_order': False, 'shape': ({n_items}, {levels}), }}".encode("latin-1")
+    pad_len = (64 - ((10 + len(header) + 1) % 64)) % 64
+    header_padded = header + (b" " * pad_len) + b"\n"
+    return b"\x93NUMPY\x01\x00" + struct.pack("<H", len(header_padded)) + header_padded + payload
+
+
 def _run_cli(args: list[str]) -> tuple[int, str, str]:
     stdout_buf = io.StringIO()
     stderr_buf = io.StringIO()
@@ -801,6 +812,135 @@ class TestCLI(unittest.TestCase):
             self.assertIn("error:", berr)
             self.assertIn("Floating-point", berr)
             self.assertNotIn("Traceback", berr)
+
+    def test_compare_reordered_npy_with_sidecars_aligns_correctly(self) -> None:
+        before_codes = [(0, 1), (0, 2), (1, 0), (1, 1)]
+        before_ids = ["sku-a", "sku-b", "sku-c", "sku-d"]
+        # Reordered rows; only sku-c changes at level 1 ((1, 0) -> (1, 2)).
+        after_codes = [(1, 1), (0, 2), (0, 1), (1, 2)]
+        after_ids = ["sku-d", "sku-b", "sku-a", "sku-c"]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_before = Path(tmp) / "before.npy"
+            p_after = Path(tmp) / "after.npy"
+            p_before.write_bytes(_make_npy_int32(before_codes))
+            p_after.write_bytes(_make_npy_int32(after_codes))
+
+            p_before_ids = Path(tmp) / "before_ids.txt"
+            p_before_ids.write_text("\n".join(before_ids) + "\n", encoding="utf-8")
+            p_after_ids = Path(tmp) / "after_ids.json"
+            p_after_ids.write_text(json.dumps(after_ids), encoding="utf-8")
+
+            # Without sidecars, positional alignment misaligns reordered rows.
+            c0, out0, err0 = _run_cli(["compare", str(p_before), str(p_after), "--json"])
+            self.assertEqual(c0, 0)
+            self.assertEqual(err0, "")
+            rep0 = json.loads(out0)
+            self.assertEqual(rep0["common_items"], 4)
+            self.assertEqual(rep0["exact_full_code_matches"], 1)
+            self.assertAlmostEqual(rep0["exact_full_code_match_rate"], 0.25)
+            self.assertEqual(rep0["exact_prefix1_matches"], 2)
+            self.assertAlmostEqual(rep0["exact_prefix1_match_rate"], 0.5)
+
+            # With sidecars, real IDs align accurately across row orders.
+            c1, out1, err1 = _run_cli(
+                [
+                    "compare",
+                    str(p_before),
+                    str(p_after),
+                    "--before-ids",
+                    str(p_before_ids),
+                    "--after-ids",
+                    str(p_after_ids),
+                    "--json",
+                ]
+            )
+            self.assertEqual(c1, 0)
+            self.assertEqual(err1, "")
+            rep1 = json.loads(out1)
+            self.assertEqual(rep1["common_items"], 4)
+            self.assertEqual(rep1["only_in_before"], 0)
+            self.assertEqual(rep1["only_in_after"], 0)
+            self.assertEqual(rep1["exact_full_code_matches"], 3)
+            self.assertAlmostEqual(rep1["exact_full_code_match_rate"], 0.75)
+            self.assertEqual(rep1["exact_prefix1_matches"], 4)
+            self.assertAlmostEqual(rep1["exact_prefix1_match_rate"], 1.0)
+            self.assertAlmostEqual(rep1["prefix_ari"][0]["ari"], 1.0)
+            self.assertAlmostEqual(rep1["full_code_ari"], 1.0)
+
+    def test_audit_repair_and_evaluate_cli_with_npy_sidecar(self) -> None:
+        from sid_doctor.sidfiles import load_sids
+
+        codes = [(0, 1), (0, 1), (1, 0)]
+        ids = ["sku-z", "sku-a", "sku-m"]
+        with tempfile.TemporaryDirectory() as tmp:
+            p_npy = Path(tmp) / "codes.npy"
+            p_npy.write_bytes(_make_npy_int32(codes))
+            p_ids = Path(tmp) / "ids.txt"
+            p_ids.write_text("\n".join(ids) + "\n", encoding="utf-8")
+
+            # audit --ids succeeds on positional .npy
+            ca, outa, erra = _run_cli(
+                ["audit", str(p_npy), "--ids", str(p_ids), "--codebook-size", "4", "--json"]
+            )
+            self.assertEqual(ca, 0)
+            self.assertEqual(erra, "")
+            audit_data = json.loads(outa)
+            self.assertEqual(audit_data["n_items"], 3)
+            self.assertEqual(audit_data["unique_base_codes"], 2)
+
+            # repair --ids emits JSONL with real sidecar IDs sorted lexicographically
+            p_repaired = Path(tmp) / "repaired.jsonl"
+            cr, outr, errr = _run_cli(
+                ["repair", str(p_npy), "--ids", str(p_ids), "--out", str(p_repaired), "--json"]
+            )
+            self.assertEqual(cr, 0)
+            self.assertEqual(errr, "")
+            rep_data = json.loads(outr)
+            self.assertEqual(rep_data["post_repair_uniqueness"], 1.0)
+            repaired_cat = load_sids(p_repaired)
+            self.assertEqual(repaired_cat.item_ids, ["sku-a", "sku-m", "sku-z"])
+            self.assertEqual(repaired_cat.codes, [(0, 1, 0), (1, 0, 0), (0, 1, 1)])
+
+            # audit --ids rejects explicit-ID JSONL cleanly
+            cbad, outbad, errbad = _run_cli(
+                ["audit", str(p_repaired), "--ids", str(p_ids)]
+            )
+            self.assertEqual(cbad, 1)
+            self.assertEqual(outbad, "")
+            self.assertIn("already contains explicit item IDs", errbad)
+            self.assertNotIn("Traceback", errbad)
+
+            # evaluate --sids <npy> --ids <sidecar> resolves real target item IDs
+            p_preds = Path(tmp) / "preds.jsonl"
+            p_preds.write_text(
+                json.dumps(
+                    {"query_id": "q1", "target": "sku-z", "predictions": [[0, 1], [1, 0]]}
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            ce, oute, erre = _run_cli(
+                [
+                    "evaluate",
+                    "--sids",
+                    str(p_npy),
+                    "--ids",
+                    str(p_ids),
+                    "--predictions",
+                    str(p_preds),
+                    "--k",
+                    "2",
+                    "--json",
+                ]
+            )
+            self.assertEqual(ce, 0)
+            self.assertEqual(erre, "")
+            eval_data = json.loads(oute)
+            self.assertEqual(eval_data["n_queries"], 1)
+            self.assertEqual(eval_data["colliding_target_queries"], 1)
+            self.assertAlmostEqual(eval_data["per_k"][0]["sid_hit"], 1.0)
+            self.assertAlmostEqual(eval_data["per_k"][0]["item_hit"], 1.0)
 
 
 if __name__ == "__main__":

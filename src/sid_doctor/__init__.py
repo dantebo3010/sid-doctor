@@ -97,7 +97,14 @@ from .gates import (
     validate_rate_threshold,
 )
 from .repair import RepairReport, repair_sid_file, repair_sids, validate_repair_output_path
-from .sidfiles import MAX_SID_ITEMS, SidCatalog, export_sids_jsonl, load_sids, parse_code
+from .sidfiles import (
+    MAX_SID_ITEMS,
+    SidCatalog,
+    apply_sid_item_ids,
+    export_sids_jsonl,
+    load_sids,
+    parse_code,
+)
 from .stability import adjusted_rand_index, run_e1_experiment
 from .tokenizer import (
     ProductQuantizationTokenizer,
@@ -188,6 +195,7 @@ __all__ = [
     "__version__",
     "adjusted_rand_index",
     "apply_item_ids",
+    "apply_sid_item_ids",
     "audit_sids",
     "build_audit_gates",
     "build_compare_gates",

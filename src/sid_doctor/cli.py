@@ -915,6 +915,17 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         help="Path to semantic ID file (.json, .jsonl, .ndjson, .csv, or 2-D integer .npy).",
     )
+    audit.add_argument(
+        "--ids",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help=(
+            "Path to UTF-8 item IDs sidecar (plain text: one ID per line; or .json: "
+            "JSON list of strings; capped at MAX_SID_ITEMS) for positional SID inputs "
+            "(.npy or JSON list of codes). Rejects inputs that already carry explicit IDs."
+        ),
+    )
     cb_group = audit.add_mutually_exclusive_group()
     cb_group.add_argument(
         "--codebook-size",
@@ -961,7 +972,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         help=(
             "Path to baseline ('before') semantic ID file "
-            "(.json, .jsonl, .ndjson, .csv, or .npy; .npy has no item IDs and aligns by row order)."
+            "(.json, .jsonl, .ndjson, .csv, or .npy; positional inputs align by row "
+            "order unless --before-ids is set)."
         ),
     )
     compare.add_argument(
@@ -969,7 +981,30 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         help=(
             "Path to candidate ('after') semantic ID file "
-            "(.json, .jsonl, .ndjson, .csv, or .npy; .npy has no item IDs and aligns by row order)."
+            "(.json, .jsonl, .ndjson, .csv, or .npy; positional inputs align by row "
+            "order unless --after-ids is set)."
+        ),
+    )
+    compare.add_argument(
+        "--before-ids",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help=(
+            "Path to UTF-8 item IDs sidecar (one ID per line, or .json list of strings) "
+            "for a positional 'before' SID file (.npy or JSON list of codes). "
+            "Row order must match the 'before' code rows."
+        ),
+    )
+    compare.add_argument(
+        "--after-ids",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help=(
+            "Path to UTF-8 item IDs sidecar (one ID per line, or .json list of strings) "
+            "for a positional 'after' SID file (.npy or JSON list of codes). "
+            "Row order must match the 'after' code rows."
         ),
     )
     compare.add_argument(
@@ -1005,6 +1040,17 @@ def build_parser() -> argparse.ArgumentParser:
         "file",
         type=str,
         help="Path to input semantic ID file (.json, .jsonl, .ndjson, .csv, or 2-D integer .npy).",
+    )
+    repair.add_argument(
+        "--ids",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help=(
+            "Path to UTF-8 item IDs sidecar (plain text: one ID per line; or .json: "
+            "JSON list of strings) for positional SID inputs (.npy or JSON list of codes). "
+            "Row order must match the code rows; rejects inputs that already carry explicit IDs."
+        ),
     )
     repair.add_argument(
         "--out",
@@ -1084,6 +1130,17 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         metavar="PATH",
         help="Path to catalog semantic ID file (.json, .jsonl, .ndjson, .csv, or 2-D integer .npy).",
+    )
+    evaluate.add_argument(
+        "--ids",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help=(
+            "Path to UTF-8 item IDs sidecar (plain text: one ID per line; or .json: "
+            "JSON list of strings) for a positional --sids catalog (.npy or JSON list of codes). "
+            "Row order must match the --sids code rows; rejects catalogs with explicit IDs."
+        ),
     )
     evaluate.add_argument(
         "--predictions",
@@ -1334,7 +1391,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 max_uniform_invalid_rate=args.max_uniform_invalid_rate,
             )
             t0 = time.perf_counter()
-            catalog = load_sids(args.file)
+            catalog = load_sids(args.file, ids_path=args.ids)
             cb_sizes: list[int] | None = None
             if args.codebook_size is not None:
                 if args.codebook_size < 1:
@@ -1369,8 +1426,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 min_full_code_ari=args.min_full_code_ari,
             )
             t0 = time.perf_counter()
-            before_cat = load_sids(args.before)
-            after_cat = load_sids(args.after)
+            before_cat = load_sids(args.before, ids_path=args.before_ids)
+            after_cat = load_sids(args.after, ids_path=args.after_ids)
             cmp_rep = compare_sids(before_cat, after_cat)
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             cmp_rep = replace(cmp_rep, runtime_ms=elapsed_ms)
@@ -1390,6 +1447,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.file,
                 args.out,
                 force=args.force,
+                ids_path=args.ids,
             )
             _emit_text_report(
                 format_repair_terminal(rep_report),
@@ -1420,7 +1478,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 min_item_ndcg=args.min_item_ndcg,
                 max_invalid_prediction_rate=args.max_invalid_prediction_rate,
             )
-            eval_rep = evaluate_files(args.sids, args.predictions, ks=ks)
+            eval_rep = evaluate_files(
+                args.sids,
+                args.predictions,
+                ks=ks,
+                ids_path=args.ids,
+            )
             gate_eval = evaluate_gates(eval_rep, gate_specs) if gate_specs else None
             _emit_text_report(
                 format_evaluate_terminal(eval_rep),

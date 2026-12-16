@@ -493,10 +493,11 @@ def evaluate_files(
     predictions_path: str | Path,
     *,
     ks: Sequence[int] = DEFAULT_KS,
+    ids_path: str | Path | None = None,
 ) -> EvaluationReport:
     """Load a SID catalog and JSONL/NDJSON predictions file and compute CCE metrics."""
     t0 = time.perf_counter()
-    catalog = load_sids(sids_path)
+    catalog = load_sids(sids_path, ids_path=ids_path)
     pred_path = Path(predictions_path)
     queries = load_predictions(pred_path, catalog)
     pred_fmt = pred_path.suffix.lower().lstrip(".")

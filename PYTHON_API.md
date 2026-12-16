@@ -109,16 +109,16 @@ Use these functions when you already have semantic IDs (from RQ-VAE, TIGER, RK-M
 
 ### Key Exports & Signatures
 
-- `SidCatalog(item_ids, codes, source)`
-  Frozen dataclass holding validated `item_ids: list[str]` and `codes: list[tuple[int, ...]]` with properties `n_items` and `levels`.
+- `SidCatalog(item_ids, codes, source, has_explicit_ids=False)`
+  Frozen dataclass holding validated `item_ids: list[str]`, `codes: list[tuple[int, ...]]`, `source: str`, and `has_explicit_ids: bool` (`False` for positional `.npy` and JSON list-of-codes; `True` for explicit-ID files or catalogs labeled via `apply_sid_item_ids`), with properties `n_items` and `levels`.
 - `audit_sids(catalog, *, codebook_sizes=None, runtime_ms=0.0) -> AuditReport`
   Computes exact (non-sampled) collision, per-level utilization/entropy, per-prefix imbalance, and exact coverage/uniform-invalid metrics.
 - `compare_sids(before, after, *, runtime_ms=0.0) -> CompareReport`
   Compares two `SidCatalog` instances on their common item IDs using prefix/full Adjusted Rand Index (`adjusted_rand_index`) and `O(n)` co-membership pair retention (`compute_pair_retention`).
 - `repair_sids(catalog, *, output_path="", runtime_ms=0.0) -> tuple[SidCatalog, RepairReport]`
   Appends one deterministic 0-based suffix token per item (length `L -> L + 1`), sorting items lexicographically by `item_id` within each base-code bucket so output is invariant to input row order.
-- `repair_sid_file(input_path, output_path, *, force=False) -> RepairReport`
-  Loads a SID file, repairs collisions, and writes JSONL (`.jsonl`/`.ndjson` only; refuses to overwrite input, and requires `force=True` to overwrite an existing output file).
+- `repair_sid_file(input_path, output_path, *, force=False, ids_path=None) -> RepairReport`
+  Loads a SID file (optionally attaching a UTF-8 item-ID sidecar via `ids_path` for positional `.npy` / JSON list-of-codes inputs), repairs collisions, and writes JSONL (`.jsonl`/`.ndjson` only; refuses to overwrite input, and requires `force=True` to overwrite an existing output file).
 
 ### Example (from `examples/python_api.py`)
 
@@ -200,8 +200,8 @@ Clean-room implementation of Zhang et al.'s Collision-Corrected Evaluation (*"Fa
   Loads and validates a `.jsonl`/`.ndjson` predictions file against a `SidCatalog`.
 - `evaluate_predictions(catalog, queries, *, ks=(5, 10), predictions_source="<memory>", runtime_ms=0.0) -> EvaluationReport`
   Computes SID-level and collision-corrected item-level Hit@K and NDCG@K across cutoffs `ks`.
-- `evaluate_files(sids_path, predictions_path, *, ks=(5, 10)) -> EvaluationReport`
-  Convenience wrapper combining `load_sids`, `load_predictions`, and `evaluate_predictions`.
+- `evaluate_files(sids_path, predictions_path, *, ks=(5, 10), ids_path=None) -> EvaluationReport`
+  Convenience wrapper combining `load_sids` (with optional `ids_path` sidecar for positional catalogs), `load_predictions`, and `evaluate_predictions`.
 - `parse_ks_arg(raw) -> list[int]`
   Parses a comma-separated cutoff string such as `"5,10"`.
 
@@ -262,12 +262,14 @@ Load your own embeddings or pre-computed semantic IDs using stdlib-only parsers 
 
 - `load_embeddings(path) -> Dataset`
   Loads `.npy` (2-D C-contiguous real numeric arrays, stdlib parser, no `numpy` required), `.json`, `.jsonl`/`.ndjson`, `.csv`, or `.tsv`. Safety caps: `50,000` items, `512` dims.
-- `load_item_ids(path) -> list[str]`
-  Loads external item IDs from a `.json` list of strings or a line-delimited text file.
+- `load_item_ids(path, *, max_items=None, cap_name="MAX_ITEMS") -> list[str]`
+  Loads external item IDs from a `.json` list of strings or a line-delimited text file (`max_items` defaults to `MAX_ITEMS=50,000`; SID sidecars pass `MAX_SID_ITEMS=2,000,000`).
 - `apply_item_ids(dataset, item_ids) -> Dataset`
   Attaches external IDs to a positional `Dataset` (`has_explicit_ids=False`), rejecting count mismatches, duplicates, or datasets that already have explicit IDs.
-- `load_sids(path) -> SidCatalog`
-  Loads pre-computed semantic IDs from `.json`, `.jsonl`/`.ndjson`, `.csv`, or `.npy` (2-D C-contiguous non-negative integer array, stdlib parser, positional item IDs `"0"`, `"1"`, ...; safety cap `MAX_SID_ITEMS = 2_000_000`). Note `.npy` carries no item IDs, so `compare_sids` across retrains assumes identical row order (export JSONL/CSV for real item IDs).
+- `load_sids(path, *, ids_path=None) -> SidCatalog`
+  Loads pre-computed semantic IDs from `.json`, `.jsonl`/`.ndjson`, `.csv`, or `.npy` (2-D C-contiguous non-negative integer array, stdlib parser, positional item IDs `"0"`, `"1"`, ...; safety cap `MAX_SID_ITEMS = 2_000_000`). Pass `ids_path` to attach a UTF-8 item-ID sidecar (plain text one ID per line or `.json` list of strings; row order must match the code rows) to positional `.npy` or JSON list-of-codes inputs without converting codes; explicit-ID files reject `ids_path`.
+- `apply_sid_item_ids(catalog, item_ids) -> SidCatalog`
+  Attaches external IDs to a positional `SidCatalog` (`has_explicit_ids=False`), rejecting count mismatches, duplicates, empty/whitespace/non-string IDs, or catalogs that already carry explicit IDs.
 - `export_sids_jsonl(item_ids, base_codes, path) -> Path`
   Writes base semantic IDs (length `L`, pre-suffix) as JSONL (`.jsonl`/`.ndjson` extension required) suitable for `load_sids` / `audit_sids` / `compare_sids`.
 - `parse_code(raw, *, context) -> tuple[int, ...]`

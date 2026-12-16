@@ -144,6 +144,7 @@ def repair_sids(
         item_ids=repaired_ids,
         codes=repaired_codes,
         source=out_source,
+        has_explicit_ids=catalog.has_explicit_ids,
     )
     report = RepairReport(
         source=catalog.source,
@@ -175,11 +176,12 @@ def repair_sid_file(
     output_path: str | Path,
     *,
     force: bool = False,
+    ids_path: str | Path | None = None,
 ) -> RepairReport:
     """Validate paths, load SIDs, append deterministic suffixes, and write JSONL."""
     t0 = time.perf_counter()
     out_p = validate_repair_output_path(input_path, output_path, force=force)
-    catalog = load_sids(input_path)
+    catalog = load_sids(input_path, ids_path=ids_path)
     repaired_catalog, report = repair_sids(catalog, output_path=str(out_p))
     write_sids_jsonl(
         repaired_catalog.item_ids,

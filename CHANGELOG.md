@@ -9,6 +9,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **External item-ID sidecar for positional semantic-ID files (`src/sid_doctor/sidfiles.py`, `src/sid_doctor/data.py`, `src/sid_doctor/repair.py`, `src/sid_doctor/evaluate.py`, `src/sid_doctor/cli.py`, `src/sid_doctor/__init__.py`, `tests/test_sidfiles.py`, `tests/test_cli.py`)**:
+  - Added backward-compatible `has_explicit_ids: bool = False` on `SidCatalog` (`False` for positional `.npy` and JSON list-of-codes; `True` for JSON objects/maps, JSONL/NDJSON, and CSV).
+  - Parameterized `data.load_item_ids(..., max_items=None, cap_name="MAX_ITEMS")` (preserving default `MAX_ITEMS=50,000` behavior and error messages for embeddings) so SID sidecars reuse the same UTF-8 plain-text / JSON-list validation under `MAX_SID_ITEMS=2,000,000`.
+  - Added and exported `apply_sid_item_ids(catalog, item_ids)` and optional `ids_path` on `load_sids`, `repair_sid_file`, and `evaluate_files`, rejecting explicit-ID catalogs, count mismatches, duplicates, and empty/whitespace/non-string IDs.
+  - Added CLI sidecar flags: `audit --ids PATH`, `compare --before-ids PATH --after-ids PATH`, `repair --ids PATH`, and `evaluate --ids PATH` (leaving `trie` unchanged since prefix tries store unique codes only; default behavior and output unchanged when omitted). Sidecar row order must match the positional code rows.
+
 - **Safe `.npy` input for pre-computed semantic IDs (`src/sid_doctor/data.py`, `src/sid_doctor/sidfiles.py`, `src/sid_doctor/cli.py`, `tests/test_sidfiles.py`, `tests/test_cli.py`)**:
   - Extracted a shared internal stdlib-only 2-D `.npy` parser (`_read_npy_2d`) in `data.py` (preserving existing embedding behavior and `MAX_ITEMS`/`MAX_DIM` caps; v1.0/v2.0/v3.0 headers parsed via `ast.literal_eval` only, never pickle/`eval`/`exec`) and added `.npy` dispatch to `sidfiles.load_sids` and `SUPPORTED_EXTENSIONS` so `audit`, `compare`, `repair`, `trie`, and `evaluate` accept 2-D C-contiguous integer `.npy` code matrices directly without conversion.
   - Accepts signed/unsigned 8/16/32/64-bit little-/big-endian integer arrays of shape `(n_items, levels)`, rejects float, bool, object/pickle, complex, string, structured, Fortran-order, non-2-D, empty, zero-level, truncated/trailing, and negative-token arrays, and enforces `MAX_SID_ITEMS = 2_000_000` (not the `50,000` embedding cap).

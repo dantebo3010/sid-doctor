@@ -18,8 +18,9 @@ Supported formats (dispatched by file extension):
       (signed/unsigned 8/16/32/64-bit, little- or big-endian), parsed using
       only the Python standard library (no pickle/eval/exec).
     * Tokens must be non-negative. Item IDs are assigned positionally as
-      string indices "0", "1", ... (carries no explicit item IDs, so
-      `compare` across retrains assumes identical row order).
+      string indices "0", "1", ... unless paired with an external item-ID
+      sidecar (`ids_path` / `--ids`, UTF-8 plain text one-per-line or JSON
+      list of strings, in the same row order as the code rows).
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
-from .data import _read_npy_2d
+from .data import _read_npy_2d, load_item_ids
 
 MAX_SID_ITEMS = 2_000_000
 
@@ -49,6 +50,7 @@ class SidCatalog:
     item_ids: list[str]
     codes: list[tuple[int, ...]]
     source: str
+    has_explicit_ids: bool = False
 
     @property
     def n_items(self) -> int:
@@ -184,6 +186,7 @@ def _validate_catalog(
     contexts: list[str],
     *,
     source: str,
+    has_explicit_ids: bool = False,
 ) -> SidCatalog:
     if not codes:
         raise ValueError(f"SID file '{source}' contains no items.")
@@ -210,7 +213,12 @@ def _validate_catalog(
                 f"got {len(code)} levels, expected {expected_levels}."
             )
 
-    return SidCatalog(item_ids=item_ids, codes=codes, source=source)
+    return SidCatalog(
+        item_ids=item_ids,
+        codes=codes,
+        source=source,
+        has_explicit_ids=has_explicit_ids,
+    )
 
 
 def _load_json(path: Path) -> SidCatalog:
@@ -227,10 +235,12 @@ def _load_json(path: Path) -> SidCatalog:
     item_ids: list[str] = []
     codes: list[tuple[int, ...]] = []
     contexts: list[str] = []
+    has_explicit_ids = False
 
     if isinstance(payload, dict):
         if not payload:
             raise ValueError(f"JSON file '{path.name}' contains an empty object.")
+        has_explicit_ids = True
         for idx, (raw_key, raw_code) in enumerate(payload.items()):
             ctx = f"entry {idx}"
             item_id = _extract_item_id(raw_key, context=ctx)
@@ -243,6 +253,7 @@ def _load_json(path: Path) -> SidCatalog:
             raise ValueError(f"JSON file '{path.name}' contains an empty list.")
         first = payload[0]
         if isinstance(first, dict):
+            has_explicit_ids = True
             for idx, row in enumerate(payload):
                 ctx = f"record {idx}"
                 item_id, code = _extract_object_record(row, context=ctx)
@@ -250,6 +261,7 @@ def _load_json(path: Path) -> SidCatalog:
                 codes.append(code)
                 contexts.append(ctx)
         elif isinstance(first, (list, str)):
+            has_explicit_ids = False
             for idx, row in enumerate(payload):
                 ctx = f"index {idx}"
                 if isinstance(row, dict):
@@ -270,7 +282,13 @@ def _load_json(path: Path) -> SidCatalog:
             f"JSON root in '{path.name}' must be a list or object, got {type(payload).__name__}."
         )
 
-    return _validate_catalog(item_ids, codes, contexts, source=f"json:{path.name}")
+    return _validate_catalog(
+        item_ids,
+        codes,
+        contexts,
+        source=f"json:{path.name}",
+        has_explicit_ids=has_explicit_ids,
+    )
 
 
 def _load_jsonl(path: Path) -> SidCatalog:
@@ -298,7 +316,13 @@ def _load_jsonl(path: Path) -> SidCatalog:
     if not codes:
         raise ValueError(f"JSONL file '{path.name}' is empty.")
 
-    return _validate_catalog(item_ids, codes, contexts, source=f"jsonl:{path.name}")
+    return _validate_catalog(
+        item_ids,
+        codes,
+        contexts,
+        source=f"jsonl:{path.name}",
+        has_explicit_ids=True,
+    )
 
 
 def _load_csv(path: Path) -> SidCatalog:
@@ -375,7 +399,13 @@ def _load_csv(path: Path) -> SidCatalog:
         codes.append(code)
         contexts.append(ctx)
 
-    return _validate_catalog(item_ids, codes, contexts, source=f"csv:{path.name}")
+    return _validate_catalog(
+        item_ids,
+        codes,
+        contexts,
+        source=f"csv:{path.name}",
+        has_explicit_ids=True,
+    )
 
 
 def _load_npy(path: Path) -> SidCatalog:
@@ -413,29 +443,109 @@ def _load_npy(path: Path) -> SidCatalog:
         ]
 
     item_ids = [str(i) for i in range(arr.n_rows)]
-    return SidCatalog(item_ids=item_ids, codes=codes, source=f"npy:{path.name}")
+    return SidCatalog(
+        item_ids=item_ids,
+        codes=codes,
+        source=f"npy:{path.name}",
+        has_explicit_ids=False,
+    )
 
 
-def load_sids(path: str | Path) -> SidCatalog:
-    """Load and validate pre-computed semantic IDs from .json, .jsonl, .ndjson, .csv, or .npy."""
+def apply_sid_item_ids(catalog: SidCatalog, item_ids: Sequence[str]) -> SidCatalog:
+    """Attach external item IDs to a positional SidCatalog.
+
+    Rejects catalogs that already carry explicit IDs (to avoid silent row-order
+    misalignment) as well as count mismatches, non-string IDs, empty or
+    whitespace-only IDs, and duplicate IDs.
+    """
+    if catalog.has_explicit_ids:
+        raise ValueError(
+            f"SID catalog '{catalog.source}' already contains explicit item IDs; "
+            "cannot combine with external item IDs (omit --ids to use the input's IDs, "
+            "or use a positional SID input such as .npy or a JSON list of codes)."
+        )
+    if isinstance(item_ids, (str, bytes)):
+        raise ValueError(
+            "item_ids must be a sequence of item ID strings, not a single str/bytes "
+            "(use load_sids(path, ids_path=...) or load_item_ids(...) to read IDs from a file)."
+        )
+    if len(item_ids) != catalog.n_items:
+        raise ValueError(
+            f"Item ID count mismatch: sidecar provides {len(item_ids)} IDs, "
+            f"but SID catalog '{catalog.source}' has {catalog.n_items} items."
+        )
+
+    validated: list[str] = []
+    seen: dict[str, int] = {}
+    for idx, item_id in enumerate(item_ids):
+        if not isinstance(item_id, str):
+            raise ValueError(
+                f"Non-string item ID at index {idx}: expected str, got {type(item_id).__name__}."
+            )
+        if not item_id or not item_id.strip():
+            raise ValueError(f"Empty or whitespace-only item ID at index {idx}.")
+        if item_id in seen:
+            raise ValueError(
+                f"Duplicate item ID {item_id!r} at index {idx} (first seen at index {seen[item_id]})."
+            )
+        seen[item_id] = idx
+        validated.append(item_id)
+
+    return SidCatalog(
+        item_ids=validated,
+        codes=catalog.codes,
+        source=catalog.source,
+        has_explicit_ids=True,
+    )
+
+
+def load_sids(
+    path: str | Path,
+    *,
+    ids_path: str | Path | None = None,
+) -> SidCatalog:
+    """Load and validate pre-computed semantic IDs from .json, .jsonl, .ndjson, .csv, or .npy.
+
+    When ``ids_path`` is provided, loads an external UTF-8 item-ID sidecar (plain
+    text one ID per line, or ``.json`` list of strings, capped at ``MAX_SID_ITEMS``)
+    and attaches it to a positional catalog (``.npy`` or JSON list of codes) via
+    :func:`apply_sid_item_ids`. Supplying ``ids_path`` for an input that already
+    carries explicit IDs is rejected with ``ValueError``.
+    """
     file_path = Path(path)
     if not file_path.exists():
         raise FileNotFoundError(f"SID file not found: {file_path}")
 
     suffix = file_path.suffix.lower()
     if suffix == ".json":
-        return _load_json(file_path)
-    if suffix in JSONL_EXTENSIONS:
-        return _load_jsonl(file_path)
-    if suffix == ".csv":
-        return _load_csv(file_path)
-    if suffix == ".npy":
-        return _load_npy(file_path)
+        catalog = _load_json(file_path)
+    elif suffix in JSONL_EXTENSIONS:
+        catalog = _load_jsonl(file_path)
+    elif suffix == ".csv":
+        catalog = _load_csv(file_path)
+    elif suffix == ".npy":
+        catalog = _load_npy(file_path)
+    else:
+        raise ValueError(
+            f"Unsupported SID file extension '{suffix}' for '{file_path.name}'. "
+            f"Supported extensions: {', '.join(SUPPORTED_EXTENSIONS)}."
+        )
 
-    raise ValueError(
-        f"Unsupported SID file extension '{suffix}' for '{file_path.name}'. "
-        f"Supported extensions: {', '.join(SUPPORTED_EXTENSIONS)}."
-    )
+    if ids_path is not None:
+        if catalog.has_explicit_ids:
+            raise ValueError(
+                f"SID catalog '{catalog.source}' already contains explicit item IDs; "
+                "cannot combine with external item IDs (omit --ids to use the input's IDs, "
+                "or use a positional SID input such as .npy or a JSON list of codes)."
+            )
+        external_ids = load_item_ids(
+            ids_path,
+            max_items=MAX_SID_ITEMS,
+            cap_name="MAX_SID_ITEMS",
+        )
+        return apply_sid_item_ids(catalog, external_ids)
+
+    return catalog
 
 
 def validate_jsonl_path(path: str | Path, *, flag: str = "--out") -> Path:

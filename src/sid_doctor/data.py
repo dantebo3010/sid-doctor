@@ -698,7 +698,12 @@ def load_embeddings(path: str | Path) -> Dataset:
     )
 
 
-def load_item_ids(path: str | Path) -> list[str]:
+def load_item_ids(
+    path: str | Path,
+    *,
+    max_items: int | None = None,
+    cap_name: str = "MAX_ITEMS",
+) -> list[str]:
     """Load and validate item IDs from a UTF-8 plain-text or JSON list file.
 
     Supported formats:
@@ -709,8 +714,13 @@ def load_item_ids(path: str | Path) -> list[str]:
       leading/trailing spaces or tabs on non-empty IDs are preserved.
 
     Empty or whitespace-only IDs, duplicate IDs, non-UTF-8 files, and files
-    exceeding ``MAX_ITEMS`` are rejected with ``ValueError``.
+    exceeding ``max_items`` (defaults to ``MAX_ITEMS``) are rejected with
+    ``ValueError``.
     """
+    cap = MAX_ITEMS if max_items is None else max_items
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
+        raise ValueError(f"max_items must be an integer >= 1, got {cap!r}.")
+
     file_path = Path(path)
     if not file_path.exists():
         raise FileNotFoundError(f"Item IDs file not found: {file_path}")
@@ -745,10 +755,10 @@ def load_item_ids(path: str | Path) -> list[str]:
             )
         if not payload:
             raise ValueError(f"Item IDs file '{file_path.name}' contains no IDs.")
-        if len(payload) > MAX_ITEMS:
+        if len(payload) > cap:
             raise ValueError(
                 f"Item IDs file '{file_path.name}' has {len(payload)} IDs, "
-                f"exceeding safety cap MAX_ITEMS={MAX_ITEMS}."
+                f"exceeding safety cap {cap_name}={cap}."
             )
 
         for idx, raw in enumerate(payload):
@@ -773,9 +783,9 @@ def load_item_ids(path: str | Path) -> list[str]:
     try:
         with file_path.open("r", encoding="utf-8", newline=None) as f:
             for line_no, raw_line in enumerate(f, start=1):
-                if len(item_ids) >= MAX_ITEMS:
+                if len(item_ids) >= cap:
                     raise ValueError(
-                        f"Item IDs file '{file_path.name}' exceeds safety cap MAX_ITEMS={MAX_ITEMS}."
+                        f"Item IDs file '{file_path.name}' exceeds safety cap {cap_name}={cap}."
                     )
                 item_id = raw_line.rstrip("\r\n")
                 if not item_id or not item_id.strip():

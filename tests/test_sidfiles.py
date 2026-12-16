@@ -11,7 +11,14 @@ from unittest import mock
 
 from sid_doctor import sidfiles
 from sid_doctor.audit import audit_sids
-from sid_doctor.sidfiles import export_sids_jsonl, load_sids, parse_code, validate_export_sids_path
+from sid_doctor.sidfiles import (
+    SidCatalog,
+    apply_sid_item_ids,
+    export_sids_jsonl,
+    load_sids,
+    parse_code,
+    validate_export_sids_path,
+)
 
 
 def _make_npy_bytes(
@@ -574,6 +581,237 @@ class TestLoadSidsNpy(unittest.TestCase):
             with mock.patch.object(sidfiles, "MAX_SID_ITEMS", 3):
                 with self.assertRaises(ValueError) as ctx:
                     load_sids(p)
+                self.assertIn("MAX_SID_ITEMS=3", str(ctx.exception))
+
+
+class TestSidItemIdSidecar(unittest.TestCase):
+    def test_has_explicit_ids_by_format_and_backward_compat_default(self) -> None:
+        direct = SidCatalog(item_ids=["a"], codes=[(0, 1)], source="test:direct")
+        self.assertFalse(direct.has_explicit_ids)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_npy = Path(tmp) / "codes.npy"
+            p_npy.write_bytes(
+                _make_npy_bytes(
+                    descr="<i4",
+                    shape=(2, 2),
+                    payload=struct.pack("<4i", 0, 1, 2, 3),
+                )
+            )
+            p_list = Path(tmp) / "list.json"
+            p_list.write_text(json.dumps([[0, 1], [2, 3]]), encoding="utf-8")
+            p_objs = Path(tmp) / "objs.json"
+            p_objs.write_text(
+                json.dumps([{"id": "a", "sid": [0, 1]}, {"id": "b", "sid": [2, 3]}]),
+                encoding="utf-8",
+            )
+            p_map = Path(tmp) / "map.json"
+            p_map.write_text(json.dumps({"a": [0, 1], "b": [2, 3]}), encoding="utf-8")
+            p_jsonl = Path(tmp) / "items.jsonl"
+            p_jsonl.write_text(
+                '{"id": "a", "sid": [0, 1]}\n{"id": "b", "sid": [2, 3]}\n',
+                encoding="utf-8",
+            )
+            p_csv = Path(tmp) / "items.csv"
+            p_csv.write_text("id,l0,l1\na,0,1\nb,2,3\n", encoding="utf-8")
+
+            self.assertFalse(load_sids(p_npy).has_explicit_ids)
+            self.assertFalse(load_sids(p_list).has_explicit_ids)
+            self.assertTrue(load_sids(p_objs).has_explicit_ids)
+            self.assertTrue(load_sids(p_map).has_explicit_ids)
+            self.assertTrue(load_sids(p_jsonl).has_explicit_ids)
+            self.assertTrue(load_sids(p_csv).has_explicit_ids)
+
+    def test_positional_npy_and_json_list_with_sidecar(self) -> None:
+        import sid_doctor
+
+        self.assertIs(sid_doctor.apply_sid_item_ids, apply_sid_item_ids)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_npy = Path(tmp) / "codes.npy"
+            p_npy.write_bytes(
+                _make_npy_bytes(
+                    descr="<i4",
+                    shape=(3, 2),
+                    payload=struct.pack("<6i", 0, 1, 2, 3, 0, 1),
+                )
+            )
+            p_txt = Path(tmp) / "ids.txt"
+            p_txt.write_text("sku-a\nsku-b\nsku-c\n", encoding="utf-8")
+            p_json_ids = Path(tmp) / "ids.json"
+            p_json_ids.write_text(
+                json.dumps(["sku-a", "sku-b", "sku-c"]), encoding="utf-8"
+            )
+
+            cat_txt = load_sids(p_npy, ids_path=p_txt)
+            self.assertEqual(cat_txt.item_ids, ["sku-a", "sku-b", "sku-c"])
+            self.assertEqual(cat_txt.codes, [(0, 1), (2, 3), (0, 1)])
+            self.assertTrue(cat_txt.has_explicit_ids)
+            self.assertEqual(cat_txt.source, "npy:codes.npy")
+
+            cat_json = load_sids(p_npy, ids_path=p_json_ids)
+            self.assertEqual(cat_json.item_ids, ["sku-a", "sku-b", "sku-c"])
+            self.assertTrue(cat_json.has_explicit_ids)
+
+            cat_applied = apply_sid_item_ids(load_sids(p_npy), ["sku-a", "sku-b", "sku-c"])
+            self.assertEqual(cat_applied, cat_txt)
+
+            # JSON list-of-codes + sidecar
+            p_list = Path(tmp) / "codes.json"
+            p_list.write_text(json.dumps([[0, 1], "2-3", ["4", "5"]]), encoding="utf-8")
+            cat_list = load_sids(p_list, ids_path=p_txt)
+            self.assertEqual(cat_list.item_ids, ["sku-a", "sku-b", "sku-c"])
+            self.assertEqual(cat_list.codes, [(0, 1), (2, 3), (4, 5)])
+            self.assertTrue(cat_list.has_explicit_ids)
+
+    def test_explicit_id_files_and_already_labeled_catalog_reject_sidecar(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p_ids = Path(tmp) / "ids.txt"
+            p_ids.write_text("x\ny\n", encoding="utf-8")
+
+            p_objs = Path(tmp) / "objs.json"
+            p_objs.write_text(
+                json.dumps([{"id": "a", "sid": [0, 1]}, {"id": "b", "sid": [2, 3]}]),
+                encoding="utf-8",
+            )
+            p_map = Path(tmp) / "map.json"
+            p_map.write_text(json.dumps({"a": [0, 1], "b": [2, 3]}), encoding="utf-8")
+            p_jsonl = Path(tmp) / "items.jsonl"
+            p_jsonl.write_text(
+                '{"id": "a", "sid": [0, 1]}\n{"id": "b", "sid": [2, 3]}\n',
+                encoding="utf-8",
+            )
+            p_csv = Path(tmp) / "items.csv"
+            p_csv.write_text("id,l0,l1\na,0,1\nb,2,3\n", encoding="utf-8")
+
+            for p in (p_objs, p_map, p_jsonl, p_csv):
+                with self.subTest(file=p.name):
+                    with self.assertRaises(ValueError) as ctx:
+                        load_sids(p, ids_path=p_ids)
+                    self.assertIn("already contains explicit item IDs", str(ctx.exception))
+
+                    with self.assertRaises(ValueError) as ctx2:
+                        apply_sid_item_ids(load_sids(p), ["x", "y"])
+                    self.assertIn("already contains explicit item IDs", str(ctx2.exception))
+
+            # Applying sidecar twice is also rejected.
+            p_list = Path(tmp) / "list.json"
+            p_list.write_text(json.dumps([[0, 1], [2, 3]]), encoding="utf-8")
+            labeled = load_sids(p_list, ids_path=p_ids)
+            with self.assertRaises(ValueError) as ctx:
+                apply_sid_item_ids(labeled, ["p", "q"])
+            self.assertIn("already contains explicit item IDs", str(ctx.exception))
+
+    def test_sidecar_rejects_mismatch_duplicates_empty_and_non_string(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p_npy = Path(tmp) / "codes.npy"
+            p_npy.write_bytes(
+                _make_npy_bytes(
+                    descr="<i4",
+                    shape=(3, 2),
+                    payload=struct.pack("<6i", 0, 1, 2, 3, 4, 5),
+                )
+            )
+            cat = load_sids(p_npy)
+
+            p_short = Path(tmp) / "short.txt"
+            p_short.write_text("a\nb\n", encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx:
+                load_sids(p_npy, ids_path=p_short)
+            self.assertIn("mismatch", str(ctx.exception))
+
+            p_long = Path(tmp) / "long.txt"
+            p_long.write_text("a\nb\nc\nd\n", encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx:
+                load_sids(p_npy, ids_path=p_long)
+            self.assertIn("mismatch", str(ctx.exception))
+
+            p_dup = Path(tmp) / "dup.txt"
+            p_dup.write_text("a\nb\na\n", encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx:
+                load_sids(p_npy, ids_path=p_dup)
+            self.assertIn("Duplicate", str(ctx.exception))
+
+            p_ws = Path(tmp) / "ws.txt"
+            p_ws.write_text("a\n   \nc\n", encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx:
+                load_sids(p_npy, ids_path=p_ws)
+            self.assertIn("Empty or whitespace-only", str(ctx.exception))
+
+            p_non_str = Path(tmp) / "non_str.json"
+            p_non_str.write_text(json.dumps(["a", 123, "c"]), encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx:
+                load_sids(p_npy, ids_path=p_non_str)
+            self.assertIn("Non-string", str(ctx.exception))
+
+            # Direct apply_sid_item_ids validation
+            with self.assertRaises(ValueError) as ctx:
+                apply_sid_item_ids(cat, ["a", "b"])
+            self.assertIn("mismatch", str(ctx.exception))
+
+            with self.assertRaises(ValueError) as ctx:
+                apply_sid_item_ids(cat, ["a", "b", "a"])
+            self.assertIn("Duplicate", str(ctx.exception))
+
+            with self.assertRaises(ValueError) as ctx:
+                apply_sid_item_ids(cat, ["a", "  ", "c"])
+            self.assertIn("Empty or whitespace-only", str(ctx.exception))
+
+            with self.assertRaises(ValueError) as ctx:
+                apply_sid_item_ids(cat, ["a", 123, "c"])  # type: ignore[list-item]
+            self.assertIn("Non-string", str(ctx.exception))
+
+            with self.assertRaises(ValueError):
+                apply_sid_item_ids(cat, "abc")
+
+    def test_sidecar_uses_max_sid_items_and_not_embedding_cap(self) -> None:
+        from sid_doctor import data
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_npy5 = Path(tmp) / "five.npy"
+            p_npy5.write_bytes(
+                _make_npy_bytes(
+                    descr="<i4",
+                    shape=(5, 2),
+                    payload=struct.pack("<10i", 0, 1, 0, 2, 1, 0, 1, 1, 2, 0),
+                )
+            )
+            ids5 = [f"item-{i}" for i in range(5)]
+            p_txt5 = Path(tmp) / "ids5.txt"
+            p_txt5.write_text("\n".join(ids5) + "\n", encoding="utf-8")
+            p_json5 = Path(tmp) / "ids5.json"
+            p_json5.write_text(json.dumps(ids5), encoding="utf-8")
+
+            # Exceeding embedding data.MAX_ITEMS=2 must NOT cap SID sidecars.
+            with mock.patch.object(data, "MAX_ITEMS", 2):
+                self.assertEqual(load_sids(p_npy5, ids_path=p_txt5).item_ids, ids5)
+                self.assertEqual(load_sids(p_npy5, ids_path=p_json5).item_ids, ids5)
+                # Default embedding load_item_ids still enforces data.MAX_ITEMS.
+                with self.assertRaises(ValueError) as ctx:
+                    data.load_item_ids(p_txt5)
+                self.assertIn("MAX_ITEMS=2", str(ctx.exception))
+
+            # SID sidecar enforces MAX_SID_ITEMS independently of data.MAX_ITEMS.
+            p_npy3 = Path(tmp) / "three.npy"
+            p_npy3.write_bytes(
+                _make_npy_bytes(
+                    descr="<i4",
+                    shape=(3, 2),
+                    payload=struct.pack("<6i", 0, 1, 0, 2, 1, 0),
+                )
+            )
+            p_txt4 = Path(tmp) / "ids4.txt"
+            p_txt4.write_text("a\nb\nc\nd\n", encoding="utf-8")
+            p_json4 = Path(tmp) / "ids4.json"
+            p_json4.write_text(json.dumps(["a", "b", "c", "d"]), encoding="utf-8")
+
+            with mock.patch.object(sidfiles, "MAX_SID_ITEMS", 3):
+                with self.assertRaises(ValueError) as ctx:
+                    load_sids(p_npy3, ids_path=p_txt4)
+                self.assertIn("MAX_SID_ITEMS=3", str(ctx.exception))
+
+                with self.assertRaises(ValueError) as ctx:
+                    load_sids(p_npy3, ids_path=p_json4)
                 self.assertIn("MAX_SID_ITEMS=3", str(ctx.exception))
 
 
