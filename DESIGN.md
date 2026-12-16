@@ -9,11 +9,12 @@ src/sid_doctor/
 ├── __init__.py      # Public package exports and version
 ├── __main__.py      # `python -m sid_doctor` entry point
 ├── data.py          # Deterministic synthetic generator + JSON/CSV loader + safety caps
+├── clinc150.py      # Reproducible CLINC150 fetcher/cache/parser + deterministic hashed TF-IDF
 ├── tokenizer.py     # Residual K-Means (RK-Means) SID tokenizer with collision suffix
 ├── trie.py          # PrefixTrie for valid SID membership & trie-constrained decoding
 ├── diagnostics.py   # Metric computations, 0-100 health score, plain-English findings
-├── report.py        # ASCII terminal formatter, Markdown report card, JSON serializer
-└── cli.py           # argparse CLI (`demo`, `check`)
+├── report.py        # ASCII terminal formatter, Markdown report card, SVG visual, JSON serializer
+└── cli.py           # argparse CLI (`demo`, `check`, `clinc150`)
 ```
 
 ## 1. Data & Safety Caps (`data.py`)
@@ -71,3 +72,10 @@ score = clamp(0, 100, 100
 ```
 
 Every run exposes the exact `score_breakdown` dictionary in `--json` and `--report` outputs so users can audit every point deducted.
+
+## 6. Real Public Dataset Demo (`clinc150.py`)
+
+- **Reproducible fetch & cache:** Downloads `data_full.json` from the official CLINC150 authors repo (`https://raw.githubusercontent.com/clinc/oos-eval/master/data/data_full.json`, CC BY 3.0) into a gitignored local cache (`.cache/clinc150/data_full.json`), verifying byte size (`2,495,390` bytes) and computing runtime SHA-256. Never bundles dataset text in the repository. Supports `--offline` and `--input PATH` for local copies.
+- **Unsupervised catalog:** Defaults to the `val` split (`3,000` in-scope utterances across `150` intents). Intent labels are counted strictly for provenance metadata and are never used to train or supervise the tokenizer.
+- **Deterministic hashed TF-IDF:** Tokenizes lowercase word unigrams (and optional bigrams), computes smooth corpus IDF `log((1 + N) / (1 + df)) + 1`, projects features via signed `hashlib.blake2b` hashing (never Python's salted `hash()`), and L2-normalizes every vector. Explicitly disclosed as real-text hashed TF-IDF vectors, not neural embeddings.
+- **Data-driven SVG (`format_svg`):** Renders a self-contained SVG diagnostic summary strictly from `DiagnosticReport` values.

@@ -8,4 +8,5 @@ build/
 venv/
 .pytest_cache/
 .mypy_cache/
+.cache/
 *.md.tmp

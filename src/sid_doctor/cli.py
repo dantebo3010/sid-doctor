@@ -9,9 +9,10 @@ from pathlib import Path
 from typing import Sequence
 
 from . import __version__
+from .clinc150 import DEFAULT_CACHE_DIR, load_clinc150_catalog
 from .data import generate_synthetic_embeddings, load_embeddings
 from .diagnostics import DiagnosticReport, diagnose
-from .report import format_json, format_markdown, format_terminal
+from .report import format_json, format_markdown, format_svg, format_terminal
 from .tokenizer import RKMeansTokenizer
 
 
@@ -61,12 +62,75 @@ def _run_pipeline(
     )
 
 
+def _run_clinc150_pipeline(
+    *,
+    split: str,
+    dim: int,
+    include_bigrams: bool,
+    levels: int,
+    codebook_size: int,
+    max_iter: int,
+    samples: int,
+    temperature: float,
+    seed: int,
+    cache_dir: str,
+    input_path: str | None,
+    offline: bool,
+) -> DiagnosticReport:
+    t0 = time.perf_counter()
+    catalog = load_clinc150_catalog(
+        split=split,
+        dim=dim,
+        include_bigrams=include_bigrams,
+        cache_dir=cache_dir,
+        input_path=input_path,
+        offline=offline,
+    )
+    tokenizer = RKMeansTokenizer(
+        levels=levels,
+        codebook_size=codebook_size,
+        max_iter=max_iter,
+        seed=seed,
+    )
+    tok_result = tokenizer.fit_transform(catalog.dataset)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+    metadata = catalog.provenance.to_dict()
+    metadata["config"] = {
+        "split": split,
+        "dim": dim,
+        "bigrams": include_bigrams,
+        "levels": levels,
+        "codebook_size": codebook_size,
+        "max_iter": max_iter,
+        "samples": samples,
+        "temperature": temperature,
+        "seed": seed,
+    }
+
+    return diagnose(
+        tok_result,
+        n_samples=samples,
+        temperature=temperature,
+        seed=seed,
+        runtime_ms=elapsed_ms,
+        metadata=metadata,
+    )
+
+
 def _emit_output(
     report: DiagnosticReport,
     *,
     as_json: bool,
     report_path: str | None,
+    svg_path: str | None = None,
 ) -> None:
+    if svg_path is not None:
+        svg = format_svg(report)
+        svg_out = Path(svg_path)
+        svg_out.parent.mkdir(parents=True, exist_ok=True)
+        svg_out.write_text(svg, encoding="utf-8")
+
     if report_path is not None:
         md = format_markdown(report)
         if report_path == "-":
@@ -84,6 +148,8 @@ def _emit_output(
         print(format_terminal(report))
         if report_path is not None:
             print(f"\nMarkdown report card written to: {report_path}")
+        if svg_path is not None:
+            print(f"SVG visual written to: {svg_path}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -185,6 +251,92 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write a shareable Markdown report card to PATH (use '-' for stdout).",
     )
 
+    # `sid-doctor clinc150`
+    clinc = subparsers.add_parser(
+        "clinc150",
+        help="Run a real public dataset demo on CLINC150 using deterministic hashed TF-IDF.",
+    )
+    clinc.add_argument(
+        "--split",
+        type=str,
+        default="val",
+        help="CLINC150 JSON split to diagnose (default: val, 3,000 in-scope utterances).",
+    )
+    clinc.add_argument(
+        "--dim",
+        type=int,
+        default=64,
+        help="Hashed TF-IDF vector dimension (default: 64).",
+    )
+    clinc.add_argument(
+        "--unigrams-only",
+        action="store_true",
+        help="Use word unigrams only instead of unigrams + bigrams.",
+    )
+    clinc.add_argument(
+        "--levels", type=int, default=3, help="Number of RK-Means levels (default: 3)."
+    )
+    clinc.add_argument(
+        "--codebook-size",
+        type=int,
+        default=24,
+        help="Codebook size K per level (default: 24; 24^3 = 13,824 ID space).",
+    )
+    clinc.add_argument(
+        "--max-iter",
+        type=int,
+        default=20,
+        help="Max Lloyd iterations per level (default: 20).",
+    )
+    clinc.add_argument(
+        "--samples",
+        type=int,
+        default=500,
+        help="Decoding samples for invalid-ID rate check (default: 500).",
+    )
+    clinc.add_argument(
+        "--temperature",
+        type=float,
+        default=0.7,
+        help="Sampling temperature for unconstrained/trie decoding (default: 0.7).",
+    )
+    clinc.add_argument("--seed", type=int, default=42, help="Random seed (default: 42).")
+    clinc.add_argument(
+        "--cache-dir",
+        type=str,
+        default=str(DEFAULT_CACHE_DIR),
+        metavar="DIR",
+        help=f"Cache directory for downloaded data_full.json (default: {DEFAULT_CACHE_DIR}).",
+    )
+    clinc.add_argument(
+        "--input",
+        "-i",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help="Use a local copy of CLINC150 data_full.json instead of downloading.",
+    )
+    clinc.add_argument(
+        "--offline",
+        action="store_true",
+        help="Never make network requests; require --input or an existing cached file.",
+    )
+    clinc.add_argument("--json", action="store_true", help="Output diagnostics as JSON.")
+    clinc.add_argument(
+        "--report",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help="Write a shareable Markdown report card to PATH (use '-' for stdout).",
+    )
+    clinc.add_argument(
+        "--svg",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help="Write a data-driven SVG diagnostic visual to PATH.",
+    )
+
     return parser
 
 
@@ -229,8 +381,31 @@ def main(argv: Sequence[str] | None = None) -> int:
             _emit_output(report, as_json=args.json, report_path=args.report)
             return 0
 
+        if args.command == "clinc150":
+            report = _run_clinc150_pipeline(
+                split=args.split,
+                dim=args.dim,
+                include_bigrams=not args.unigrams_only,
+                levels=args.levels,
+                codebook_size=args.codebook_size,
+                max_iter=args.max_iter,
+                samples=args.samples,
+                temperature=args.temperature,
+                seed=args.seed,
+                cache_dir=args.cache_dir,
+                input_path=args.input,
+                offline=args.offline,
+            )
+            _emit_output(
+                report,
+                as_json=args.json,
+                report_path=args.report,
+                svg_path=args.svg,
+            )
+            return 0
+
         parser.error(f"Unknown command: {args.command}")
         return 2
-    except (ValueError, FileNotFoundError) as exc:
+    except (ValueError, FileNotFoundError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

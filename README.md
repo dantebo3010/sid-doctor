@@ -5,15 +5,19 @@
 
 **Your semantic IDs are sick. Find out in 30 seconds.**
 
-On a standard synthetic catalog (300 items, 3 levels, K=12, 15.5% ID-space coverage), **84.6% of unconstrained uniform decodes are invalid IDs** (69.2% at `temp=0.7`) vs. **0.0% with trie-constrained decoding**—while 10.7% of items collide before disambiguation suffixes. *(Synthetic benchmark; run on your own embeddings below.)*
+On real public text (**CLINC150 `val`**, 3,000 utterances across 150 intents, unsupervised 3-level RK-Means, `K=24`, 64-dim deterministic hashed TF-IDF—*not neural embeddings*): **83.6% of unconstrained uniform decodes are invalid IDs** (`78.4%` at `temp=0.7`) vs. **0.0% with trie-constrained decoding**, while **17.5% of items collide before disambiguation suffixes** and **65.7% of residual MSE remains** (Health Score **68.0/100, Grade C** vs. **81.7/100, Grade B** on synthetic Gaussians).
 
-**One-command demo** (no install, Python 3.10+ stdlib only, CPU-only):
+![sid-doctor CLINC150 real-dataset diagnostic summary](examples/clinc150-health.svg)
+
+**One-command real public dataset demo** (Python 3.10+ stdlib only, CPU-only, ~20s, caches `data_full.json` locally under `.cache/`):
 
 ```bash
-git clone https://github.com/deep1blue/sid-doctor.git && cd sid-doctor && PYTHONPATH=src python3 -m sid_doctor demo
+git clone https://github.com/deep1blue/sid-doctor.git && cd sid-doctor && PYTHONPATH=src python3 -m sid_doctor clinc150
 ```
 
-> **Interactive first-principles guide:** New to semantic IDs and generative retrieval? Explore the colorful visual explainer at [https://deep1blue.github.io/sid-doctor/](https://deep1blue.github.io/sid-doctor/) (offline fallback: [`docs/index.html`](docs/index.html)).
+Prefer an instant offline synthetic sanity check (~0.2s)? Run `PYTHONPATH=src python3 -m sid_doctor demo`.
+
+> **Links:** [Real CLINC150 Report Card (`examples/clinc150-report-card.md`)](examples/clinc150-report-card.md) · [Synthetic Report Card (`examples/report-card.md`)](examples/report-card.md) · [Interactive First-Principles Guide (GitHub Pages)](https://deep1blue.github.io/sid-doctor/) (offline fallback: [`docs/index.html`](docs/index.html))
 
 `sid-doctor` is a CPU-only, standard-library-only diagnostic tool for **semantic IDs (SIDs)**—the coarse-to-fine discrete token sequences used in generative retrieval for documents, catalogs, and items (as introduced in DSI and TIGER). Before spending GPU hours training a seq2seq retriever over broken discrete IDs, check your ID space for collisions, dead codebook entries, prefix imbalance, reconstruction error, sparse catalog coverage, and unconstrained vs. trie-constrained invalid-ID rates.
 
@@ -23,12 +27,60 @@ git clone https://github.com/deep1blue/sid-doctor.git && cd sid-doctor && PYTHON
 - **Anyone building or debugging discrete item tokenizers** who wants a fast, zero-dependency CPU sanity check on embeddings before launching seq2seq training.
 - **Not for:** benchmarking downstream Recall@K/NDCG@K or replacing neural RQ-VAE training—`sid-doctor` checks codebook and prefix health, not end-to-end retrieval quality.
 
-## 30-Second Demo
+## Real Public Dataset vs. Synthetic (Measured CPU Runs)
+
+All numbers below are from actual CPU-only runs (seed `42`, 500 decoding samples, `temp=0.7`):
+
+| Metric | Real Text: CLINC150 `val` *(hashed TF-IDF, NOT neural)* | Synthetic Default *(clustered Gaussians)* |
+| --- | --- | --- |
+| Items / structure | `3,000` utterances (`150` intents, unsupervised) | `300` items (`8` skewed clusters) |
+| Vector representation | `64`-dim signed hashed TF-IDF (unigrams + bigrams, L2-norm) | `16`-dim synthetic Gaussian clusters |
+| Tokenizer config | `3` RK-Means levels, `K=24` (`13,824` ID space) | `3` RK-Means levels, `K=12` (`1,728` ID space) |
+| **Health Score** | **68.0 / 100 (Grade C)** | **81.7 / 100 (Grade B)** |
+| Pre-suffix collision rate | **17.53%** (`526/3,000` dupes, max bucket `6`) | **10.67%** (`32/300` dupes, max bucket `3`) |
+| Unique full IDs (w/ suffix) | `3,000 / 3,000` (`100.0%`) | `300 / 300` (`100.0%`) |
+| Mean codebook utilization | `100.00%` (`0/24` dead per level) | `100.00%` (`0/12` dead per level) |
+| L0 prefix imbalance / entropy | `1.40x` · `4.55 / 4.58 bits` (`99.3%`) | `2.04x` · `3.36 / 3.58 bits` (`93.8%`) |
+| Reconstruction MSE drop | `1.0000 -> 0.6566` (`34.3%` drop; `65.7%` left) | `25.3763 -> 1.6016` (`93.7%` drop; `6.3%` left) |
+| Catalog coverage of ID space | `17.90%` (`2,474 / 13,824`) | `15.51%` (`268 / 1,728`) |
+| **Unconstrained (uniform) invalid** | **83.60%** | **84.60%** |
+| **Unconstrained (`temp=0.7`) invalid** | **78.40%** | **69.20%** |
+| **Trie-constrained invalid** | **0.00%** | **0.00%** |
+| Measured CPU runtime | `20.3 s` (`20,282 ms`) | `0.18 s` (`176 ms`) |
+
+Notice why real text matters: synthetic Gaussians compress cleanly (`93.7%` MSE reduction), whereas real sparse utterance vectors retain `65.7%` residual MSE and suffer `17.53%` pre-suffix collisions even with `K=24`.
+
+### CLINC150 Provenance & Reproduction
+
+`sid-doctor` **never bundles or redistributes** CLINC150. Running `clinc150` fetches `data_full.json` once into `.cache/clinc150/` (gitignored), verifies byte size (`2,495,390` bytes), computes runtime SHA-256, and supports `--offline` and `--input PATH` for air-gapped or pre-downloaded copies:
+
+```bash
+# Fetch once to .cache/clinc150/ and generate report card + SVG:
+PYTHONPATH=src python3 -m sid_doctor clinc150 \
+  --report examples/clinc150-report-card.md \
+  --svg examples/clinc150-health.svg
+
+# Re-run strictly offline using cache or a local copy:
+PYTHONPATH=src python3 -m sid_doctor clinc150 --offline
+PYTHONPATH=src python3 -m sid_doctor clinc150 --input /path/to/data_full.json --offline
+```
+
+- **Dataset:** CLINC150, Larson et al. (2019), *An Evaluation Dataset for Intent Classification and Out-of-Scope Prediction*
+- **Authors repo:** [https://github.com/clinc/oos-eval/](https://github.com/clinc/oos-eval/)
+- **License:** Creative Commons Attribution 3.0 Unported (CC BY 3.0) ([LICENSE](https://github.com/clinc/oos-eval/blob/master/LICENSE))
+- **Exact download URL:** `https://raw.githubusercontent.com/clinc/oos-eval/master/data/data_full.json`
+- **Master revision (observed Dec 15, 2026):** `828f8093932c8fe6ca7936c3d2e52903b1c523de`
+- **GitHub blob SHA (`data/data_full.json`):** `7a7b26c5f2dfbbf213f3e67d2dd0727e1af545aa` (`2,495,390` bytes)
+- **Observed runtime SHA-256:** `36923c3705a59e08fe9c3883d8bc2dd966ef93e22cb78ac41171782a698d56e0`
+- **UCI mirror / citation:** CLINC150 [Dataset]. (2020). UCI Machine Learning Repository. https://doi.org/10.24432/C5MP58
+- **Embedding disclosure:** Deterministic `hashlib.blake2b` signed hashed TF-IDF (word unigrams + bigrams, corpus IDF from `val`, L2-normalized, `dim=64`)—**real text, NOT neural embeddings**. Intent labels are used solely for provenance/counts, never for supervised tokenizer training.
+
+## 30-Second Quickstart (Synthetic or Your Own Embeddings)
 
 No dependencies beyond Python 3.10+.
 
 ```bash
-# Run directly from a checkout (no install needed):
+# Instant offline synthetic demo:
 PYTHONPATH=src python3 -m sid_doctor demo
 
 # Generate a shareable Markdown report card:
@@ -36,10 +88,11 @@ PYTHONPATH=src python3 -m sid_doctor demo --report examples/report-card.md
 
 # Or install the console script locally:
 pip install -e . --no-build-isolation
+sid-doctor clinc150
 sid-doctor demo
 ```
 
-See [`examples/report-card.md`](examples/report-card.md) for a real, unmodified Markdown report card generated by `--report`—ready to paste into PR descriptions, experiment logs, or design docs.
+See [`examples/clinc150-report-card.md`](examples/clinc150-report-card.md) (real public text) and [`examples/report-card.md`](examples/report-card.md) (synthetic) for unmodified Markdown report cards generated by `--report`.
 
 ### Real Output (Synthetic, CPU-Only)
 
@@ -134,7 +187,8 @@ Grades: **A** (`>=85`), **B** (`>=70`), **C** (`>=55`), **D** (`>=40`), **F** (`
 
 ## Honest Limitations
 
-- **Synthetic default**: `demo` (and `check` without `--input`) uses deterministic clustered Gaussian-like synthetic vectors. Real document/item embeddings have messier geometry, hubs, and long-tail structure.
+- **Hashed TF-IDF, not neural embeddings (for `clinc150`)**: The built-in CLINC150 demo uses deterministic `blake2b` signed hashed TF-IDF over real utterances to stay stdlib-only and CPU-only. For neural representations, export your own embeddings to JSON/CSV and run `sid-doctor check --input ...`.
+- **Synthetic default (`demo`)**: `demo` (and `check` without `--input`) uses deterministic clustered Gaussian-like synthetic vectors, which compress much more cleanly than real sparse text or long-tail catalogs.
 - **RK-Means, not RQ-VAE**: `sid-doctor` implements pure-Python Residual K-Means (RK-Means), not neural Residual Quantized VAEs (RQ-VAE) with learned encoders/commit losses.
 - **Heuristic health score**: The 0–100 score and penalty weights are hand-tuned heuristics designed to surface common failure modes quickly, not a universal quality metric.
 - **No downstream retrieval quality claim**: Good codebook hygiene (low collisions, balanced prefixes, 0% invalid constrained decoding) is necessary for sanity, not sufficient to guarantee strong Recall@K or NDCG@K on your downstream task.

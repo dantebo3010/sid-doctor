@@ -66,9 +66,13 @@ class DiagnosticReport:
     score_breakdown: dict[str, float]
     findings: list[str]
     runtime_ms: float = 0.0
+    metadata: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        if data.get("metadata") is None:
+            data.pop("metadata", None)
+        return data
 
 
 def _grade_for_score(score: float) -> str:
@@ -213,6 +217,7 @@ def diagnose(
     temperature: float = 0.7,
     seed: int = 42,
     runtime_ms: float = 0.0,
+    metadata: dict[str, Any] | None = None,
 ) -> DiagnosticReport:
     """Compute full diagnostics for a TokenizationResult."""
     if result.n_items == 0:
@@ -378,4 +383,5 @@ def diagnose(
         score_breakdown=score_breakdown,
         findings=findings,
         runtime_ms=round(runtime_ms, 2),
+        metadata=metadata,
     )

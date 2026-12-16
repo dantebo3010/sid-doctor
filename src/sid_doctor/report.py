@@ -1,7 +1,8 @@
-"""Terminal (ASCII), Markdown report card, and JSON formatters."""
+"""Terminal (ASCII), Markdown report card, SVG visual, and JSON formatters."""
 
 from __future__ import annotations
 
+import html
 import json
 
 from .diagnostics import DiagnosticReport
@@ -94,6 +95,34 @@ def format_terminal(report: DiagnosticReport) -> str:
     lines.append("-" * 68)
     for finding in report.findings:
         lines.append(f"  * {finding}")
+    if report.metadata:
+        lines.append("")
+        lines.append("Dataset Provenance & Embedding Disclosure")
+        lines.append("-" * 68)
+        meta = report.metadata
+        if "dataset_name" in meta:
+            lines.append(f"  Dataset      : {meta['dataset_name']}")
+        if "split" in meta:
+            intents_txt = (
+                f" ({meta['n_intents']} intents)" if "n_intents" in meta else ""
+            )
+            lines.append(f"  Split        : {meta['split']} ({report.n_items} items{intents_txt})")
+        if "embedding_method" in meta:
+            lines.append(f"  Embeddings   : {meta['embedding_method']}")
+        if "tokenizer_supervision" in meta:
+            lines.append(f"  Supervision  : {meta['tokenizer_supervision']}")
+        if "observed_bytes" in meta:
+            expected = meta.get("expected_bytes")
+            match_txt = (
+                "matches expected"
+                if meta.get("size_matches_expected")
+                else f"differs from expected {expected:,}"
+            )
+            lines.append(f"  File size    : {meta['observed_bytes']:,} bytes ({match_txt})")
+        if "sha256" in meta:
+            lines.append(f"  SHA-256      : {meta['sha256']}")
+        if "license_name" in meta:
+            lines.append(f"  License      : {meta['license_name']}")
     lines.append("=" * 68)
     return "\n".join(lines)
 
@@ -187,7 +216,178 @@ def format_markdown(report: DiagnosticReport) -> str:
     for finding in report.findings:
         lines.append(f"- {finding}")
     lines.append("")
+
+    if report.metadata:
+        meta = report.metadata
+        lines.append("## Dataset Provenance & Configuration")
+        lines.append("")
+        lines.append("| Field | Value |")
+        lines.append("| --- | --- |")
+        if "dataset_name" in meta:
+            lines.append(f"| Dataset | {meta['dataset_name']} |")
+        if "authors_repo" in meta:
+            lines.append(f"| Authors repo | {meta['authors_repo']} |")
+        if "license_name" in meta:
+            lic_url = meta.get("license_url", "")
+            lic_val = f"{meta['license_name']} ({lic_url})" if lic_url else meta["license_name"]
+            lines.append(f"| License | {lic_val} |")
+        if "download_url" in meta:
+            lines.append(f"| Exact download URL | `{meta['download_url']}` |")
+        if "master_revision" in meta:
+            lines.append(f"| Master revision (observed Dec 15, 2026) | `{meta['master_revision']}` |")
+        if "github_blob_sha" in meta:
+            lines.append(f"| GitHub blob SHA (`data/data_full.json`) | `{meta['github_blob_sha']}` |")
+        if "uci_citation" in meta:
+            lines.append(f"| UCI mirror / citation | {meta['uci_citation']} |")
+        if "observed_bytes" in meta:
+            expected = meta.get("expected_bytes")
+            status = (
+                "exact match"
+                if meta.get("size_matches_expected")
+                else f"differs from expected {expected:,}"
+            )
+            lines.append(f"| Observed file size | `{meta['observed_bytes']:,}` bytes ({status}) |")
+        if "sha256" in meta:
+            lines.append(f"| Runtime SHA-256 | `{meta['sha256']}` |")
+        if "split" in meta:
+            lines.append(
+                f"| Split / counts | `{meta['split']}` ({meta.get('n_items', report.n_items):,} utterances, "
+                f"{meta.get('n_intents', '?')} intents) |"
+            )
+        if "embedding_method" in meta:
+            lines.append(f"| Embeddings | {meta['embedding_method']} |")
+        if "tokenizer_supervision" in meta:
+            lines.append(f"| Tokenizer supervision | {meta['tokenizer_supervision']} |")
+        if "config" in meta and isinstance(meta["config"], dict):
+            cfg_str = ", ".join(f"`{k}={v}`" for k, v in meta["config"].items())
+            lines.append(f"| Run config | {cfg_str} |")
+        lines.append("")
+
     return "\n".join(lines)
+
+
+def format_svg(report: DiagnosticReport, title: str | None = None) -> str:
+    """Render a self-contained SVG diagnostic visual strictly from report values."""
+    meta = report.metadata or {}
+    if title is None:
+        if "split" in meta and report.source.startswith("clinc150:"):
+            title = (
+                f"sid-doctor | CLINC150 ({meta['split']}) — "
+                f"{report.n_items:,} Real Utterances ({meta.get('n_intents', '?')} Intents)"
+            )
+        else:
+            title = f"sid-doctor | {report.source} ({report.n_items:,} Items)"
+
+    subtitle_parts = [
+        f"L={report.levels}",
+        f"K={report.codebook_size} (space {report.id_space_size:,})",
+    ]
+    if "embedding_dim" in meta:
+        subtitle_parts.append(f"hashed TF-IDF dim={meta['embedding_dim']} (not neural)")
+    if "config" in meta and isinstance(meta["config"], dict) and "seed" in meta["config"]:
+        subtitle_parts.append(f"seed={meta['config']['seed']}")
+    subtitle = " · ".join(subtitle_parts)
+
+    grade_colors = {
+        "A": ("#059669", "#ecfdf5"),
+        "B": ("#2563eb", "#eff6ff"),
+        "C": ("#d97706", "#fffbeb"),
+        "D": ("#ea580c", "#fff7ed"),
+        "F": ("#e11d48", "#fff1f2"),
+    }
+    grade_fg, grade_bg = grade_colors.get(report.health_grade, ("#4f46e5", "#eef2ff"))
+
+    bar_max_w = 270.0
+    u_unif = report.unconstrained_uniform_invalid_rate
+    u_temp = report.unconstrained_temp_invalid_rate
+    c_trie = report.trie_constrained_invalid_rate
+    w_unif = max(3.0, min(bar_max_w, u_unif * bar_max_w))
+    w_temp = max(3.0, min(bar_max_w, u_temp * bar_max_w))
+    w_trie = max(3.0, min(bar_max_w, c_trie * bar_max_w))
+
+    mse_drop = (1.0 - report.final_relative_mse) * 100.0 if report.initial_mse > 0 else 0.0
+    sha_short = str(meta.get("sha256", ""))[:16]
+    footer_left = f"Measured CPU-only run ({report.runtime_ms:.1f} ms) · Python 3.10+ stdlib"
+    if sha_short:
+        footer_left += f" · data_full.json sha256:{sha_short}..."
+    footer_right = "No downstream Recall@K / NDCG claim"
+
+    esc = html.escape
+    return "\n".join(
+        [
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 360" width="860" height="360" role="img" aria-labelledby="sid-title sid-desc">',
+            f"  <title id=\"sid-title\">{esc(title)}</title>",
+            f"  <desc id=\"sid-desc\">Health score {report.health_score:.1f}/100 (Grade {esc(report.health_grade)}). "
+            f"Invalid-ID rates: unconstrained uniform {u_unif * 100:.2f}%, unconstrained temp {u_temp * 100:.2f}%, "
+            f"trie-constrained {c_trie * 100:.2f}%.</desc>",
+            "  <defs>",
+            '    <linearGradient id="hdr" x1="0" y1="0" x2="1" y2="0">',
+            '      <stop offset="0%" stop-color="#1e1b4b"/>',
+            '      <stop offset="55%" stop-color="#312e81"/>',
+            '      <stop offset="100%" stop-color="#0f766e"/>',
+            "    </linearGradient>",
+            "  </defs>",
+            '  <rect x="0" y="0" width="860" height="360" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>',
+            '  <rect x="0" y="0" width="860" height="76" rx="14" fill="url(#hdr)"/>',
+            '  <rect x="0" y="60" width="860" height="16" fill="url(#hdr)"/>',
+            '  <g font-family="-apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, sans-serif">',
+            f'    <text x="24" y="34" fill="#ffffff" font-size="17" font-weight="800">{esc(title)}</text>',
+            f'    <text x="24" y="57" fill="#cbd5e1" font-size="12.5" font-weight="500">{esc(subtitle)}</text>',
+            f'    <rect x="652" y="16" width="184" height="44" rx="10" fill="{grade_bg}" stroke="{grade_fg}" stroke-width="1.5"/>',
+            f'    <text x="744" y="35" text-anchor="middle" fill="{grade_fg}" font-size="11" font-weight="700">HEALTH SCORE</text>',
+            f'    <text x="744" y="53" text-anchor="middle" fill="{grade_fg}" font-size="16" font-weight="800">{report.health_score:.1f}/100 (Grade {esc(report.health_grade)})</text>',
+            "",
+            "    <!-- Left Panel: Decoding Invalid-ID Rate -->",
+            '    <rect x="20" y="94" width="415" height="222" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>',
+            f'    <text x="36" y="119" fill="#0f172a" font-size="14" font-weight="700">Decoding Invalid-ID Rate ({report.decoding_samples} samples)</text>',
+            f'    <text x="36" y="137" fill="#64748b" font-size="11.5">Catalog covers {report.catalog_coverage * 100:.2f}% of {report.id_space_size:,} possible base IDs</text>',
+            "",
+            '    <text x="36" y="168" fill="#334155" font-size="12.5" font-weight="600">Unconstrained (uniform)</text>',
+            '    <rect x="36" y="176" width="270" height="18" rx="5" fill="#f1f5f9"/>',
+            f'    <rect x="36" y="176" width="{w_unif:.1f}" height="18" rx="5" fill="#e11d48"/>',
+            f'    <text x="318" y="190" fill="#be123c" font-size="13" font-weight="800">{u_unif * 100:.2f}% invalid</text>',
+            "",
+            f'    <text x="36" y="220" fill="#334155" font-size="12.5" font-weight="600">Unconstrained (temp={report.decoding_temperature:g})</text>',
+            '    <rect x="36" y="228" width="270" height="18" rx="5" fill="#f1f5f9"/>',
+            f'    <rect x="36" y="228" width="{w_temp:.1f}" height="18" rx="5" fill="#d97706"/>',
+            f'    <text x="318" y="242" fill="#b45309" font-size="13" font-weight="800">{u_temp * 100:.2f}% invalid</text>',
+            "",
+            '    <text x="36" y="272" fill="#334155" font-size="12.5" font-weight="600">Trie-constrained decoding</text>',
+            '    <rect x="36" y="280" width="270" height="18" rx="5" fill="#f1f5f9"/>',
+            f'    <rect x="36" y="280" width="{w_trie:.1f}" height="18" rx="5" fill="#059669"/>',
+            f'    <text x="318" y="294" fill="#047857" font-size="13" font-weight="800">{c_trie * 100:.2f}% invalid</text>',
+            "",
+            "    <!-- Right Panel: Core Codebook & Geometry Metrics -->",
+            '    <rect x="451" y="94" width="389" height="222" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>',
+            '    <text x="467" y="119" fill="#0f172a" font-size="14" font-weight="700">Codebook &amp; Prefix Diagnostics</text>',
+            '    <text x="467" y="137" fill="#64748b" font-size="11.5">Unsupervised Residual K-Means (RK-Means) on real text vectors</text>',
+            "",
+            '    <text x="467" y="166" fill="#475569" font-size="12">Pre-suffix collision rate</text>',
+            f'    <text x="824" y="166" text-anchor="end" fill="#0f172a" font-size="12.5" font-weight="700">{report.collision_rate * 100:.2f}% ({report.collision_count}/{report.n_items}, max {report.max_bucket_size})</text>',
+            '    <line x1="467" y1="175" x2="824" y2="175" stroke="#f1f5f9"/>',
+            "",
+            '    <text x="467" y="196" fill="#475569" font-size="12">Unique base / full IDs</text>',
+            f'    <text x="824" y="196" text-anchor="end" fill="#0f172a" font-size="12.5" font-weight="700">{report.unique_base_codes:,} base · {report.unique_full_codes:,} full (100%)</text>',
+            '    <line x1="467" y1="205" x2="824" y2="205" stroke="#f1f5f9"/>',
+            "",
+            '    <text x="467" y="226" fill="#475569" font-size="12">Mean codebook utilization</text>',
+            f'    <text x="824" y="226" text-anchor="end" fill="#059669" font-size="12.5" font-weight="700">{report.mean_codebook_utilization * 100:.2f}% (dead: {sum(report.dead_codes_per_level)}/{report.levels * report.codebook_size})</text>',
+            '    <line x1="467" y1="235" x2="824" y2="235" stroke="#f1f5f9"/>',
+            "",
+            '    <text x="467" y="256" fill="#475569" font-size="12">L0 prefix imbalance / entropy</text>',
+            f'    <text x="824" y="256" text-anchor="end" fill="#0f172a" font-size="12.5" font-weight="700">{report.prefix_imbalance:.2f}x · {report.prefix_entropy:.2f}/{report.prefix_entropy_max:.2f} bits</text>',
+            '    <line x1="467" y1="265" x2="824" y2="265" stroke="#f1f5f9"/>',
+            "",
+            '    <text x="467" y="286" fill="#475569" font-size="12">Reconstruction MSE drop</text>',
+            f'    <text x="824" y="286" text-anchor="end" fill="#0f172a" font-size="12.5" font-weight="700">{report.initial_mse:.4f} -&gt; {report.reconstruction_error_per_level[-1]:.4f} ({mse_drop:.1f}%)</text>',
+            "",
+            f'    <text x="24" y="341" fill="#64748b" font-size="11">{esc(footer_left)}</text>',
+            f'    <text x="836" y="341" text-anchor="end" fill="#64748b" font-size="11">{esc(footer_right)}</text>',
+            "  </g>",
+            "</svg>",
+            "",
+        ]
+    )
 
 
 def format_json(report: DiagnosticReport) -> str:

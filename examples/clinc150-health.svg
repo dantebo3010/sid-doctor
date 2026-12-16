@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 360" width="860" height="360" role="img" aria-labelledby="sid-title sid-desc">
+  <title id="sid-title">sid-doctor | CLINC150 (val) — 3,000 Real Utterances (150 Intents)</title>
+  <desc id="sid-desc">Health score 68.0/100 (Grade C). Invalid-ID rates: unconstrained uniform 83.60%, unconstrained temp 78.40%, trie-constrained 0.00%.</desc>
+  <defs>
+    <linearGradient id="hdr" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1e1b4b"/>
+      <stop offset="55%" stop-color="#312e81"/>
+      <stop offset="100%" stop-color="#0f766e"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="860" height="360" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+  <rect x="0" y="0" width="860" height="76" rx="14" fill="url(#hdr)"/>
+  <rect x="0" y="60" width="860" height="16" fill="url(#hdr)"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+    <text x="24" y="34" fill="#ffffff" font-size="17" font-weight="800">sid-doctor | CLINC150 (val) — 3,000 Real Utterances (150 Intents)</text>
+    <text x="24" y="57" fill="#cbd5e1" font-size="12.5" font-weight="500">L=3 · K=24 (space 13,824) · hashed TF-IDF dim=64 (not neural) · seed=42</text>
+    <rect x="652" y="16" width="184" height="44" rx="10" fill="#fffbeb" stroke="#d97706" stroke-width="1.5"/>
+    <text x="744" y="35" text-anchor="middle" fill="#d97706" font-size="11" font-weight="700">HEALTH SCORE</text>
+    <text x="744" y="53" text-anchor="middle" fill="#d97706" font-size="16" font-weight="800">68.0/100 (Grade C)</text>
+
+    <!-- Left Panel: Decoding Invalid-ID Rate -->
+    <rect x="20" y="94" width="415" height="222" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+    <text x="36" y="119" fill="#0f172a" font-size="14" font-weight="700">Decoding Invalid-ID Rate (500 samples)</text>
+    <text x="36" y="137" fill="#64748b" font-size="11.5">Catalog covers 17.90% of 13,824 possible base IDs</text>
+
+    <text x="36" y="168" fill="#334155" font-size="12.5" font-weight="600">Unconstrained (uniform)</text>
+    <rect x="36" y="176" width="270" height="18" rx="5" fill="#f1f5f9"/>
+    <rect x="36" y="176" width="225.7" height="18" rx="5" fill="#e11d48"/>
+    <text x="318" y="190" fill="#be123c" font-size="13" font-weight="800">83.60% invalid</text>
+
+    <text x="36" y="220" fill="#334155" font-size="12.5" font-weight="600">Unconstrained (temp=0.7)</text>
+    <rect x="36" y="228" width="270" height="18" rx="5" fill="#f1f5f9"/>
+    <rect x="36" y="228" width="211.7" height="18" rx="5" fill="#d97706"/>
+    <text x="318" y="242" fill="#b45309" font-size="13" font-weight="800">78.40% invalid</text>
+
+    <text x="36" y="272" fill="#334155" font-size="12.5" font-weight="600">Trie-constrained decoding</text>
+    <rect x="36" y="280" width="270" height="18" rx="5" fill="#f1f5f9"/>
+    <rect x="36" y="280" width="3.0" height="18" rx="5" fill="#059669"/>
+    <text x="318" y="294" fill="#047857" font-size="13" font-weight="800">0.00% invalid</text>
+
+    <!-- Right Panel: Core Codebook & Geometry Metrics -->
+    <rect x="451" y="94" width="389" height="222" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+    <text x="467" y="119" fill="#0f172a" font-size="14" font-weight="700">Codebook &amp; Prefix Diagnostics</text>
+    <text x="467" y="137" fill="#64748b" font-size="11.5">Unsupervised Residual K-Means (RK-Means) on real text vectors</text>
+
+    <text x="467" y="166" fill="#475569" font-size="12">Pre-suffix collision rate</text>
+    <text x="824" y="166" text-anchor="end" fill="#0f172a" font-size="12.5" font-weight="700">17.53% (526/3000, max 6)</text>
+    <line x1="467" y1="175" x2="824" y2="175" stroke="#f1f5f9"/>
+
+    <text x="467" y="196" fill="#475569" font-size="12">Unique base / full IDs</text>
+    <text x="824" y="196" text-anchor="end" fill="#0f172a" font-size="12.5" font-weight="700">2,474 base · 3,000 full (100%)</text>
+    <line x1="467" y1="205" x2="824" y2="205" stroke="#f1f5f9"/>
+
+    <text x="467" y="226" fill="#475569" font-size="12">Mean codebook utilization</text>
+    <text x="824" y="226" text-anchor="end" fill="#059669" font-size="12.5" font-weight="700">100.00% (dead: 0/72)</text>
+    <line x1="467" y1="235" x2="824" y2="235" stroke="#f1f5f9"/>
+
+    <text x="467" y="256" fill="#475569" font-size="12">L0 prefix imbalance / entropy</text>
+    <text x="824" y="256" text-anchor="end" fill="#0f172a" font-size="12.5" font-weight="700">1.40x · 4.55/4.58 bits</text>
+    <line x1="467" y1="265" x2="824" y2="265" stroke="#f1f5f9"/>
+
+    <text x="467" y="286" fill="#475569" font-size="12">Reconstruction MSE drop</text>
+    <text x="824" y="286" text-anchor="end" fill="#0f172a" font-size="12.5" font-weight="700">1.0000 -&gt; 0.6566 (34.3%)</text>
+
+    <text x="24" y="341" fill="#64748b" font-size="11">Measured CPU-only run (20282.2 ms) · Python 3.10+ stdlib · data_full.json sha256:36923c3705a59e08...</text>
+    <text x="836" y="341" text-anchor="end" fill="#64748b" font-size="11">No downstream Recall@K / NDCG claim</text>
+  </g>
+</svg>

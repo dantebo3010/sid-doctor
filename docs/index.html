@@ -216,7 +216,8 @@ footer h3 { color: #fff; margin-top: 0; }
     <li><a href="#sec-6">6. Decoding &amp; Beam Search</a></li>
     <li><a href="#sec-7">7. Prefix Trie Decoding</a></li>
     <li><a href="#sec-8">8. Wins, Failure Modes &amp; GRID</a></li>
-    <li><a href="#sec-9">9. sid-doctor Diagnostics</a></li>
+    <li><a href="#sec-9">9. sid-doctor (Synthetic)</a></li>
+    <li><a href="#sec-10">10. Real Data: CLINC150</a></li>
   </ul>
 </nav>
 
@@ -613,9 +614,54 @@ footer h3 { color: #fff; margin-top: 0; }
   <div class="callout warn">
     <strong>Honest Limitations of <code>sid-doctor</code>:</strong>
     <ul>
-      <li><strong>Synthetic default:</strong> The demo above uses deterministic clustered Gaussian-like vectors; real document/item embeddings have messier hubs and long-tail geometry.</li>
+      <li><strong>Synthetic default:</strong> The demo above uses deterministic clustered Gaussian-like vectors; real document/item embeddings have messier hubs and long-tail geometry (see Section 10 below for real public text).</li>
       <li><strong>RK-Means, not RQ-VAE:</strong> <code>sid-doctor</code> runs pure-Python Residual K-Means rather than neural RQ-VAEs with learned encoders and commitment losses.</li>
       <li><strong>Heuristic score, not downstream recall:</strong> The 0&ndash;100 health score is a transparent heuristic for codebook hygiene. Healthy SIDs are necessary for sanity, <em>not</em> sufficient to guarantee strong downstream Recall@K or NDCG@K.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- SECTION 10 -->
+<section id="sec-10" class="card" style="--accent: var(--emerald);">
+  <div class="sec-head">
+    <span class="badge">10</span>
+    <h2>Real Public Text: CLINC150 (<code>val</code>, 3,000 Utterances)</h2>
+  </div>
+  <p>Synthetic Gaussians are forgiving. What happens when we run <code>PYTHONPATH=src python3 -m sid_doctor clinc150</code> on a <strong>real public text catalog</strong> &mdash; the in-scope validation split (<code>val</code>: <code>3,000</code> utterances across <code>150</code> intents) of <strong>CLINC150</strong> (Larson et al., 2019), encoded with deterministic <code>64</code>-dim signed hashed TF-IDF (word unigrams + bigrams, corpus IDF, L2-normalized; <strong>real text, NOT neural embeddings</strong>; unsupervised &mdash; intent labels used only for provenance/counts) and tokenized with <code>3</code> RK-Means levels, <code>K=24</code> (<code>13,824</code> ID space), seed <code>42</code>? <span class="tag tag-real">Real Public Text &middot; CPU-Only (20.3 s)</span></p>
+
+  <div class="stat-grid">
+    <div class="stat"><div class="k">Health Score</div><div class="v" style="color:var(--amber);">68.0 / 100 (C)</div></div>
+    <div class="stat"><div class="k">Pre-Suffix Collisions</div><div class="v" style="color:var(--rose);">17.53%</div></div>
+    <div class="stat"><div class="k">Residual MSE Left</div><div class="v" style="color:var(--amber);">65.7%</div></div>
+    <div class="stat"><div class="k">Unconstrained Invalid</div><div class="v" style="color:var(--rose);">83.60%</div></div>
+    <div class="stat"><div class="k">Trie-Constrained</div><div class="v" style="color:var(--emerald);">0.00%</div></div>
+  </div>
+
+  <table>
+    <thead>
+      <tr><th>Diagnostic Metric</th><th>CLINC150 <code>val</code> (Real Text)</th><th>Synthetic Demo</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><strong>Health Score</strong></td><td><code>68.0 / 100</code> (Grade <strong>C</strong>)</td><td><code>81.7 / 100</code> (Grade <strong>B</strong>)</td></tr>
+      <tr><td><strong>Collision rate (pre-suffix)</strong></td><td><code>17.53%</code> (526/3,000 dupes, max bucket 6)</td><td><code>10.67%</code> (32/300 dupes, max bucket 3)</td></tr>
+      <tr><td><strong>Unique full IDs (w/ suffix)</strong></td><td><code>3,000 / 3,000</code> (100.0%)</td><td><code>300 / 300</code> (100.0%)</td></tr>
+      <tr><td><strong>Codebook utilization (L0/L1/L2)</strong></td><td><code>100.0%</code> each (0/24 dead codes)</td><td><code>100.0%</code> each (0/12 dead codes)</td></tr>
+      <tr><td><strong>L0 Prefix imbalance / entropy</strong></td><td><code>1.40&times;</code> &middot; <code>4.55 / 4.58 bits</code> (99.3%)</td><td><code>2.04&times;</code> &middot; <code>3.36 / 3.58 bits</code> (93.8%)</td></tr>
+      <tr><td><strong>Reconstruction MSE drop</strong></td><td><code>1.0000 &rarr; 0.8582 &rarr; 0.7501 &rarr; 0.6566</code> (34.3% drop)</td><td><code>25.3763 &rarr; 1.6016</code> (93.7% drop)</td></tr>
+      <tr><td><strong>Catalog coverage</strong></td><td><code>17.90%</code> (2,474 / 13,824)</td><td><code>15.51%</code> (268 / 1,728)</td></tr>
+      <tr><td><strong>Unconstrained (uniform)</strong></td><td><code>83.60%</code> invalid <span class="metric-bar" style="width:84px;background:#e11d48;"></span></td><td><code>84.60%</code> invalid</td></tr>
+      <tr><td><strong>Unconstrained (temp=0.7)</strong></td><td><code>78.40%</code> invalid <span class="metric-bar" style="width:78px;background:#f59e0b;"></span></td><td><code>69.20%</code> invalid</td></tr>
+      <tr><td><strong>Trie-constrained decoding</strong></td><td><code>0.00%</code> invalid <span class="metric-bar" style="width:6px;background:#059669;"></span></td><td><code>0.00%</code> invalid</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout info">
+    <strong>Exact Provenance &amp; Disclosure (No Dataset Bundled):</strong>
+    <ul>
+      <li><strong>Dataset:</strong> CLINC150, Larson et al. (2019), <em>An Evaluation Dataset for Intent Classification and Out-of-Scope Prediction</em> &middot; Authors repo: <a href="https://github.com/clinc/oos-eval/">github.com/clinc/oos-eval</a> &middot; License: <a href="https://github.com/clinc/oos-eval/blob/master/LICENSE">CC BY 3.0</a></li>
+      <li><strong>UCI mirror / citation:</strong> CLINC150 [Dataset]. (2020). UCI Machine Learning Repository. <a href="https://doi.org/10.24432/C5MP58">https://doi.org/10.24432/C5MP58</a></li>
+      <li><strong>Exact URL &amp; integrity:</strong> <code>https://raw.githubusercontent.com/clinc/oos-eval/master/data/data_full.json</code> (master rev <code>828f8093932c8fe6ca7936c3d2e52903b1c523de</code>, blob SHA <code>7a7b26c5f2dfbbf213f3e67d2dd0727e1af545aa</code>, <code>2,495,390</code> bytes, observed runtime SHA-256 <code>36923c3705a59e08fe9c3883d8bc2dd966ef93e22cb78ac41171782a698d56e0</code>).</li>
+      <li><strong>Honest scope:</strong> Vectors are deterministic <code>blake2b</code> hashed TF-IDF over real utterances (<em>not</em> neural embeddings); tokenizer is unsupervised; no downstream Recall@K or NDCG@K claims are made.</li>
     </ul>
   </div>
 </section>
@@ -631,7 +677,7 @@ footer h3 { color: #fff; margin-top: 0; }
       <li><strong>GRID:</strong> <em>GRID Practitioner's Handbook</em> (2025), <a href="https://arxiv.org/abs/2507.22224">arXiv:2507.22224</a></li>
       <li><strong>Code:</strong> <a href="https://github.com/deep1blue/sid-doctor">github.com/deep1blue/sid-doctor</a> (Apache-2.0, pure Python 3.10+ stdlib)</li>
     </ul>
-    <p style="margin-top:14px;color:#94a3b8;"><strong>AI-Assistance Disclosure:</strong> This explainer page and the <code>sid-doctor</code> repository were authored with AI assistance and human-reviewed. All examples use generic documents/books and published papers only; demo numbers are from the repo's deterministic synthetic benchmark.</p>
+    <p style="margin-top:14px;color:#94a3b8;"><strong>AI-Assistance Disclosure:</strong> This explainer page and the <code>sid-doctor</code> repository were authored with AI assistance and human-reviewed. Examples use generic documents/books, published papers, and measured CLI runs on both the repo's synthetic benchmark and the public CLINC150 dataset (CC BY 3.0, fetched at runtime, never bundled).</p>
   </div>
 </footer>
 
