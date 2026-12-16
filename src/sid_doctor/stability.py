@@ -1,4 +1,4 @@
-"""Seed-stability analysis (ARI) and preregistered experiments E1 & E2 runners."""
+"""Seed-stability analysis (ARI) and preregistered experiments E1, E2 & E3 runners."""
 
 from __future__ import annotations
 
@@ -201,19 +201,19 @@ def _aggregate_tokenizer_runs(
     }
 
 
-def run_e1_experiment(
+def _run_tokenizer_seed_sweep(
     dataset: Dataset,
     *,
-    levels: int = 3,
-    codebook_size: int = 24,
-    max_iter: int = 20,
-    seeds: Sequence[int] = (0, 1, 2, 3, 4),
-    provenance: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Run preregistered experiment E1 across RK-Means, PQ, and Random tokenizers."""
+    levels: int,
+    codebook_size: int,
+    max_iter: int,
+    seeds: Sequence[int],
+    progress_cb: Callable[[str], None] | None = None,
+) -> tuple[dict[str, Any], list[int], list[tuple[int, int]], float]:
+    """Run RK-Means, PQ, and Random tokenizers across seeds and aggregate metrics + ARI."""
     seed_list = list(seeds)
     if len(seed_list) < 2:
-        raise ValueError("E1 requires at least 2 seeds.")
+        raise ValueError("Seed-stability sweep requires at least 2 seeds.")
     if len(set(seed_list)) != len(seed_list):
         raise ValueError(f"Seeds must be distinct, got {seed_list}.")
 
@@ -244,7 +244,7 @@ def run_e1_experiment(
     for name, factory in tokenizer_factories.items():
         per_seed_runs: list[dict[str, Any]] = []
         codes_by_seed: dict[int, list[tuple[int, ...]]] = {}
-        for seed in seed_list:
+        for idx, seed in enumerate(seed_list, start=1):
             t0 = time.perf_counter()
             tok_result = factory(seed).fit_transform(dataset)
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -253,6 +253,15 @@ def run_e1_experiment(
             per_seed_runs.append(run_metrics)
             codes_by_seed[seed] = tok_result.base_codes
 
+            if progress_cb is not None:
+                mse = run_metrics["final_reconstruction_mse"]
+                mse_str = f"{mse:.6f}" if mse is not None else "null"
+                progress_cb(
+                    f"[{name:7s} {idx}/{len(seed_list)}] seed={seed} "
+                    f"uniq={run_metrics['uniqueness']:.4f} mse={mse_str} "
+                    f"({elapsed_ms / 1000.0:.1f}s)"
+                )
+
         results_by_tokenizer[name] = _aggregate_tokenizer_runs(
             per_seed_runs,
             codes_by_seed,
@@ -260,6 +269,28 @@ def run_e1_experiment(
         )
 
     total_runtime_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+    return results_by_tokenizer, seed_list, pq_slices, total_runtime_ms
+
+
+def run_e1_experiment(
+    dataset: Dataset,
+    *,
+    levels: int = 3,
+    codebook_size: int = 24,
+    max_iter: int = 20,
+    seeds: Sequence[int] = (0, 1, 2, 3, 4),
+    provenance: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Run preregistered experiment E1 across RK-Means, PQ, and Random tokenizers."""
+    results_by_tokenizer, seed_list, pq_slices, total_runtime_ms = (
+        _run_tokenizer_seed_sweep(
+            dataset,
+            levels=levels,
+            codebook_size=codebook_size,
+            max_iter=max_iter,
+            seeds=seeds,
+        )
+    )
     hypothesis = evaluate_e1_hypothesis(results_by_tokenizer["rkmeans"])
 
     return {
@@ -277,7 +308,90 @@ def run_e1_experiment(
             "id_space_size": codebook_size**levels,
             "max_iter": max_iter,
             "seeds": seed_list,
-            "tokenizers": list(tokenizer_factories.keys()),
+            "tokenizers": list(results_by_tokenizer.keys()),
+            "pq_subspace_slices": [list(sl) for sl in pq_slices],
+            "pq_subspace_dims": [end - start for start, end in pq_slices],
+        },
+        "provenance": provenance,
+        "hypothesis": hypothesis,
+        "tokenizers": results_by_tokenizer,
+        "total_runtime_ms": total_runtime_ms,
+    }
+
+
+def evaluate_e3_hypothesis(
+    rkmeans_result: dict[str, Any],
+    *,
+    uniqueness_range_threshold: float = 0.05,
+    prefix1_ari_max_threshold: float = 0.30,
+) -> dict[str, Any]:
+    """Evaluate the preregistered E3 replication hypothesis on RK-Means results.
+
+    Primary hypothesis:
+      1. RK-Means uniqueness range across seeds < 0.05, AND
+      2. RK-Means mean prefix-1 ARI <= 0.30.
+    Falsified if either fails.
+    """
+    uniqueness_range = float(rkmeans_result["metrics_summary"]["uniqueness"]["range"])
+    mean_prefix1_ari = float(rkmeans_result["stability_ari"]["prefix_1"]["summary"]["mean"])
+    mean_full_ari = float(rkmeans_result["stability_ari"]["full_base"]["summary"]["mean"])
+
+    uniqueness_stable = uniqueness_range < uniqueness_range_threshold
+    prefix1_ari_low = mean_prefix1_ari <= prefix1_ari_max_threshold
+    supported = uniqueness_stable and prefix1_ari_low
+
+    return {
+        "status": "supported" if supported else "falsified",
+        "supported": supported,
+        "rkmeans_uniqueness_range": uniqueness_range,
+        "uniqueness_range_threshold": uniqueness_range_threshold,
+        "uniqueness_stable": uniqueness_stable,
+        "rkmeans_mean_prefix1_ari": mean_prefix1_ari,
+        "prefix1_ari_max_threshold": prefix1_ari_max_threshold,
+        "prefix1_ari_within_threshold": prefix1_ari_low,
+        "rkmeans_mean_full_code_ari": mean_full_ari,
+    }
+
+
+def run_e3_experiment(
+    dataset: Dataset,
+    *,
+    levels: int = 3,
+    codebook_size: int = 24,
+    max_iter: int = 20,
+    seeds: Sequence[int] = (0, 1, 2, 3, 4),
+    provenance: dict[str, Any] | None = None,
+    progress_cb: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Run preregistered experiment E3 (BANKING77 replication of E1)."""
+    results_by_tokenizer, seed_list, pq_slices, total_runtime_ms = (
+        _run_tokenizer_seed_sweep(
+            dataset,
+            levels=levels,
+            codebook_size=codebook_size,
+            max_iter=max_iter,
+            seeds=seeds,
+            progress_cb=progress_cb,
+        )
+    )
+    hypothesis = evaluate_e3_hypothesis(results_by_tokenizer["rkmeans"])
+
+    return {
+        "experiment": "E3",
+        "question": (
+            "Does E1's pattern (tight aggregate diagnostics, churning item assignments) "
+            "replicate on a second public corpus, single-domain instead of 150 intents?"
+        ),
+        "config": {
+            "source": dataset.source,
+            "n_items": dataset.n_items,
+            "dim": dataset.dim,
+            "levels": levels,
+            "codebook_size": codebook_size,
+            "id_space_size": codebook_size**levels,
+            "max_iter": max_iter,
+            "seeds": seed_list,
+            "tokenizers": list(results_by_tokenizer.keys()),
             "pq_subspace_slices": [list(sl) for sl in pq_slices],
             "pq_subspace_dims": [end - start for start, end in pq_slices],
         },

@@ -17,7 +17,7 @@ git clone https://github.com/deep1blue/sid-doctor.git && cd sid-doctor && PYTHON
 
 Prefer an instant offline synthetic sanity check (~0.2s)? Run `PYTHONPATH=src python3 -m sid_doctor demo`.
 
-> **Links:** [Copy-Paste Recipes (`examples/README.md`)](examples/README.md) · [Real CLINC150 Report Card (`examples/clinc150-report-card.md`)](examples/clinc150-report-card.md) · [Synthetic Report Card (`examples/report-card.md`)](examples/report-card.md) · [Seed-Stability Experiments E1 & E2 (`experiments/README.md`)](experiments/README.md) · [Interactive First-Principles Guide (GitHub Pages)](https://deep1blue.github.io/sid-doctor/) (offline fallback: [`docs/index.html`](docs/index.html))
+> **Links:** [Copy-Paste Recipes (`examples/README.md`)](examples/README.md) · [Real CLINC150 Report Card (`examples/clinc150-report-card.md`)](examples/clinc150-report-card.md) · [Synthetic Report Card (`examples/report-card.md`)](examples/report-card.md) · [Seed-Stability Experiments E1–E3 (`experiments/README.md`)](experiments/README.md) · [Interactive First-Principles Guide (GitHub Pages)](https://deep1blue.github.io/sid-doctor/) (offline fallback: [`docs/index.html`](docs/index.html))
 
 `sid-doctor` is a CPU-only, standard-library-only diagnostic tool for **semantic IDs (SIDs)**—the coarse-to-fine discrete token sequences used in generative retrieval for documents, catalogs, and items (as introduced in DSI and TIGER). Before spending GPU hours training a seq2seq retriever over broken discrete IDs, check your ID space for collisions, dead codebook entries, prefix imbalance, reconstruction error, sparse catalog coverage, and unconstrained vs. trie-constrained invalid-ID rates.
 
@@ -50,15 +50,14 @@ All numbers below are from actual CPU-only runs (seed `42`, 500 decoding samples
 
 Notice why real text matters: synthetic Gaussians compress cleanly (`93.7%` MSE reduction), whereas real sparse utterance vectors retain `65.7%` residual MSE and suffer `17.53%` pre-suffix collisions even with `K=24`.
 
-## Seed-Stability Check (Preregistered Experiment E2)
+## Seed-Stability Checks (Preregistered Experiments E1–E3)
 
-In E1 (`experiments/README.md`), RK-Means aggregate metrics were tight across seeds while cross-seed item assignments churned (`prefix_1` ARI `0.1911`). Preregistered **Experiment E2** tested whether that low ARI on CLINC150 `val` (`3,000` utterances, 64-dim hashed TF-IDF—*not neural*, RK-Means `L=3, K=24`, 25 runs, 619.9 s CPU) is caused by under-convergence / bad local minima or many near-equal partitions:
+In E1 (`experiments/README.md`), RK-Means aggregate metrics on CLINC150 `val` (`N=3,000`, 150 intents) were tight across seeds (`uniqueness` range `0.0190`) while cross-seed item assignments churned (`prefix_1` ARI `0.1911`, `full_base` `0.0990`).
 
-- **Verdict: `FALSIFIED`** (`BEST4` lowered mean final MSE from `0.6525` to `0.6489`, but `prefix_1` ARI moved from `0.1850` to `0.1540`, gain `-0.0310 < 0.10`).
-- Running `5×` more Lloyd iterations (`LONG`, `max_iter=100`) also lowered MSE (`0.6493`) while keeping cross-seed `prefix_1` ARI at `0.1945` (`full_base` `0.1131`); same-seed `FIRST` vs `LONG` `prefix_1` ARI was `0.9275` (`full_base` `0.1526`).
-- On these vectors, this supports **partition ambiguity** over bad local minima as the main driver (single dataset, hashed TF-IDF, replication/resource evidence only, no downstream Recall/MRR claim). See [`experiments/README.md`](experiments/README.md) and [`experiments/results/e2_clinc150_val.json`](experiments/results/e2_clinc150_val.json).
+- **E2 (`FALSIFIED`, CLINC150 `val`, 25 RK-Means runs, 619.9 s CPU):** Testing bad local minima vs. partition ambiguity, `BEST4` lowered mean final MSE (`0.6525 -> 0.6489`), but `prefix_1` ARI moved from `0.1850` to `0.1540` (gain `-0.0310 < 0.10`). `LONG` (`max_iter=100`) also lowered MSE (`0.6493`) while keeping cross-seed `prefix_1` ARI at `0.1945` (`full_base` `0.1131`; same-seed `FIRST` vs `LONG` `prefix_1` ARI `0.9275`, `full_base` `0.1526`), supporting **partition ambiguity** over bad local minima on these hashed TF-IDF vectors ([`e2_clinc150_val.json`](experiments/results/e2_clinc150_val.json)).
+- **E3 (`SUPPORTED`, BANKING77 `test`, CC-BY-4.0, `N=3,080`, 77 single-domain intents, 150.6 s CPU):** Replicating E1's protocol (`dim=64` hashed TF-IDF—*not neural*, `L=3, K=24`, seeds `0..4`), RK-Means uniqueness stayed tight across seeds (mean `0.8467`, range `0.0182 < 0.05`; MSE `0.6579`) while assignments churned (`prefix_1` ARI `0.1565 <= 0.30`, `full_base` `0.0865`; PQ `prefix_1` `0.3172`, `full_base` `0.0972`; random `~0.0000`). Replication/resource evidence only; no downstream Recall/MRR/NDCG claim. See [`experiments/README.md`](experiments/README.md) and [`e3_banking77_test.json`](experiments/results/e3_banking77_test.json).
 
-![sid-doctor E2 bad local minima vs partition ambiguity visual](examples/e2-partition-ambiguity.svg)
+![sid-doctor E3 BANKING77 test vs CLINC150 val replication visual](examples/e3-banking77-replication.svg)
 
 ### CLINC150 Provenance & Reproduction
 

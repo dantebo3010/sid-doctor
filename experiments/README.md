@@ -143,7 +143,74 @@ Raw per-restart outputs, selected seeds per group, pairwise/same-seed ARI tables
 
 **Reading E2 accurately:** Both 4-restart selection (`BEST4`, MSE `0.6489`) and 5× longer Lloyd runs (`LONG`, MSE `0.6493`) shaved ~`0.003` off `FIRST`'s mean final MSE (`0.6525`), yet cross-seed `prefix_1` ARI did not jump (`0.1540` for `BEST4`, `0.1945` for `LONG` vs `0.1850` for `FIRST`) and `full_base` ARI remained around `0.10–0.11`. Meanwhile, same-seed `FIRST` vs `LONG` `prefix_1` ARI was high (`0.9275`), showing Level-0 partitions were already largely converged by `max_iter=20`—even though small Level-0 residual shifts still cascaded into low same-seed `full_base` ARI (`0.1526`). Together, this supports **partition ambiguity** (many near-equal-MSE partitions) over bad local minima / under-convergence as the main driver of low cross-seed ARI on these 64-dim hashed TF-IDF vectors.
 
+---
+
+## Preregistered Experiment E3
+
+### Research Question
+
+Does E1's pattern (tight aggregate diagnostics, churning item assignments) replicate on a second public corpus, single-domain instead of 150 intents?
+
+### Fixed Protocol
+
+- **Dataset & Attribution:** **BANKING77** `test` split — Casanueva et al. (2020), *"Efficient Intent Detection with Dual Sentence Encoders"*, [arXiv:2003.04807](https://arxiv.org/abs/2003.04807).
+  - Source repo: [PolyAI-LDN/task-specific-datasets](https://github.com/PolyAI-LDN/task-specific-datasets) · License: [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/) (never bundled or redistributed).
+  - Exact URL: `https://raw.githubusercontent.com/PolyAI-LDN/task-specific-datasets/master/banking_data/test.csv`
+  - Master revision: `57ec275d8078af65b7731c2a98be812d844a6d6b` · GitHub blob SHA: `799687a8367359432985b8b13d85a2baf73f92dd` · Verified size: `239,961` bytes · Observed runtime SHA-256: `d12d6e3bc4c3103966ae786dc435913c0c563dfa328f5a3646d0e62cfeeb474d`.
+  - Parsed via Python stdlib `csv` inspecting the header (`['text', 'category']`, `text_column='text'`, `label_column='category'`): **`3,080` rows** across **`77` single-domain banking intents**, every row kept as an item (**not deduplicated**), labels used strictly for provenance/counts (unsupervised tokenizer).
+- **Embeddings:** Same `sid-doctor` deterministic `blake2b` signed hashed TF-IDF code path as CLINC150 (`dim=64`, word unigrams + bigrams, corpus IDF, L2-normalized) — **real text, NOT neural embeddings**.
+- **Codebook Geometry, Seeds & Tokenizers:** Matched to E1 — `L=3`, `K=24` (`13,824` base ID space), `max_iter=20`, seeds `0, 1, 2, 3, 4`; `rkmeans`, `pq` (3 subspaces `[0:22]`, `[22:43]`, `[43:64]`), and `random` (final reconstruction MSE `null`).
+- **Metrics & Stability:** Same E1 per-run metrics (`uniqueness`, `pre_suffix_collision_rate`, `mean_codebook_utilization`, `level0_normalized_entropy`, `final_reconstruction_mse`) and pairwise Hubert-Arabie ARI across all `C(5, 2) = 10` seed pairs for `prefix_1`, `prefix_2`, and `full_base`.
+- **Preregistered Primary Hypothesis (fixed prior to running):**
+  1. RK-Means uniqueness range across seeds `< 0.05`, **AND**
+  2. RK-Means mean `prefix_1` ARI `<= 0.30` (CLINC150 E1 `prefix_1` ARI was `0.1911`).
+  - Falsified if either fails.
+
+### Reproduction Commands
+
+```bash
+# Fetches test.csv once into gitignored .cache/banking77/test.csv (239,961 bytes verified):
+PYTHONPATH=src python3 experiments/run_e3.py --output experiments/results/e3_banking77_test.json
+# Re-run strictly offline using cache or a local copy:
+PYTHONPATH=src python3 experiments/run_e3.py --offline --output experiments/results/e3_banking77_test.json
+PYTHONPATH=src python3 experiments/run_e3.py --input /path/to/test.csv --offline
+# Regenerate comparison SVG strictly from real E3 & E1 JSON:
+python3 experiments/make_e3_svg.py \
+  --e3-input experiments/results/e3_banking77_test.json \
+  --e1-input experiments/results/e1_clinc150_val.json \
+  --output examples/e3-banking77-replication.svg
+```
+
+Raw per-seed outputs, pairwise ARI tables, runtime, and full provenance are recorded in [`results/e3_banking77_test.json`](results/e3_banking77_test.json).
+
+![sid-doctor E3 BANKING77 test vs CLINC150 val replication visual](../examples/e3-banking77-replication.svg)
+
+### Measured Results (BANKING77 `test`, `N=3,080`, 5 seeds, CPU runtime 150.6 s)
+
+**Preregistered Hypothesis Verdict: `SUPPORTED`**
+
+- Conjunct 1 (`RK-Means uniqueness range < 0.05`): **True** — measured range `0.0182` (`0.8338` to `0.8519`).
+- Conjunct 2 (`RK-Means mean prefix_1 ARI <= 0.30`): **True** — measured mean `0.1565` (`[0.1360, 0.1730]`).
+
+#### Aggregate Diagnostics (Mean ± Std [Range] across seeds `0..4`)
+
+| Tokenizer | Uniqueness | Pre-Suffix Collision | Mean Util. | L0 Norm. Entropy | Final Recon. MSE | Runtime (5 seeds) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `rkmeans` | `0.8467 ± 0.0074` [`0.0182`] | `0.1533 ± 0.0074` [`0.0182`] | `1.0000 ± 0.0000` [`0.0000`] | `0.9959 ± 0.0009` [`0.0024`] | `0.6579 ± 0.0015` [`0.0039`] | `109.5 s` |
+| `pq` | `0.8200 ± 0.0064` [`0.0153`] | `0.1800 ± 0.0064` [`0.0153`] | `1.0000 ± 0.0000` [`0.0000`] | `0.9803 ± 0.0043` [`0.0100`] | `0.6622 ± 0.0028` [`0.0067`] | `40.7 s` |
+| `random` | `0.8960 ± 0.0048` [`0.0107`] | `0.1040 ± 0.0048` [`0.0107`] | `1.0000 ± 0.0000` [`0.0000`] | `0.9989 ± 0.0004` [`0.0010`] | `null` | `0.04 s` |
+
+#### Pairwise Seed Stability — Adjusted Rand Index (Mean ± Std [Min, Max], 10 seed pairs)
+
+| Tokenizer | `prefix_1` ARI | `prefix_2` ARI | `full_base` ARI |
+| --- | --- | --- | --- |
+| `rkmeans` | `0.1565 ± 0.0110` [`0.1360`, `0.1730`] | `0.0540 ± 0.0039` [`0.0491`, `0.0595`] | `0.0865 ± 0.0076` [`0.0779`, `0.1037`] |
+| `pq` | `0.3172 ± 0.0548` [`0.2381`, `0.4382`] | `0.1339 ± 0.0322` [`0.0902`, `0.2098`] | `0.0972 ± 0.0179` [`0.0668`, `0.1265`] |
+| `random` | `0.0000 ± 0.0004` [`-0.0007`, `0.0005`] | `-0.0002 ± 0.0004` [`-0.0010`, `0.0005`] | `0.0005 ± 0.0018` [`-0.0001`, `0.0055`] |
+
+**Reading E3 accurately:** On single-domain BANKING77 `test` (`N=3,080`, 77 intents), E1's qualitative pattern replicates closely: aggregate metrics stay tightly clustered across seeds (RK-Means uniqueness range `0.0182`, MSE range `0.0039`, L0 entropy range `0.0024`), while per-item assignments churn heavily (`rkmeans` `prefix_1` ARI `0.1565`, `full_base` `0.0865`; `pq` `prefix_1` `0.3172`, `full_base` `0.0972`; `random` `~0.000`). Note the same limitations apply: 64-dim hashed TF-IDF vectors are **not** neural embeddings, both E1 and E3 are short-utterance intent corpora, no downstream Recall/MRR/NDCG claim is made, and this is replication/resource evidence rather than a novelty claim on SID stability/churn.
+
 ## Next Steps
 
-1. Repeat E1/E2 on dense public neural embeddings (e.g., sentence-transformer vectors) and additional public corpora to check whether `prefix_1` ARI starts higher and whether multi-restart selection behaves differently on dense semantic geometry.
+1. Repeat E1–E3 on dense public neural embeddings (e.g., sentence-transformer vectors) to check whether `prefix_1` ARI starts higher and whether multi-restart selection behaves differently on dense semantic geometry.
 2. If downstream training is added in future work, test whether cross-seed assignment churn affects seq2seq training convergence or checkpoint compatibility under identical aggregate diagnostics.
