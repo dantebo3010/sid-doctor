@@ -270,3 +270,55 @@ Load your own embeddings or pre-computed semantic IDs using stdlib-only parsers 
   Writes base semantic IDs (length `L`, pre-suffix) as JSONL (`.jsonl`/`.ndjson` extension required) suitable for `load_sids` / `audit_sids` / `compare_sids`.
 - `parse_code(raw, *, context) -> tuple[int, ...]`
   Parses a single SID from a list of non-negative ints/digit-strings or a delimited string (`-`, `_`, `/`, `:`, or whitespace).
+
+---
+
+## 7. Trie-Constrained Beam Search
+
+Standard-library-only Python reference for decoding fixed-length semantic IDs with your own conditional scorer against a `PrefixTrie` (including tries loaded via `load_trie`), plus an unconstrained baseline for side-by-side comparison. (Python API only; there is no CLI command because a score callable cannot be supplied on a CLI.)
+
+For a runnable offline script using a synthetic hand-written scorer, see [`examples/constrained_decoding.py`](examples/constrained_decoding.py).
+
+### Key Exports & Signatures
+
+- `BeamResult(code, score)`
+  Frozen dataclass holding a decoded `code: tuple[int, ...]` and summed `score: float`.
+- `constrained_beam_search(trie, score_fn, beam_width=8, num_results=None) -> list[BeamResult]`
+  Expands only trie-valid next tokens (`trie.valid_next_tokens(prefix)`) across a validated non-empty, fixed-length `PrefixTrie`. Every returned code is guaranteed to satisfy `trie.contains(code)` with no duplicates.
+- `unconstrained_beam_search(levels, codebook_size, score_fn, beam_width=8, num_results=None) -> list[BeamResult]`
+  Expands all tokens `0..codebook_size - 1` at each level for honest comparison; returned codes **may be invalid semantic IDs** that do not exist in any catalog trie.
+- `DEFAULT_BEAM_WIDTH` (`8`), `MAX_BEAM_WIDTH` (`10_000`), `MAX_DECODE_LEVELS` (`256`), `MAX_DECODE_CODEBOOK_SIZE` (`100_000`), `DECODE_HONESTY_CAVEAT`
+  Defaults, safety caps, and honesty caveat constant.
+
+### `score_fn` Contract & Validation
+
+- `score_fn(prefix)` receives a `tuple[int, ...]` (starting with `()` at level 0) and must return a `Mapping` from integer token to conditional score (e.g., log-probability) for the next level.
+- Every token actually needed at that step (`trie.valid_next_tokens(prefix)` for constrained search; `0..codebook_size - 1` for unconstrained search) must be present with a finite real number (`bool`, `NaN`, `Inf`, `-Inf`, and non-numbers raise `ValueError` naming the prefix and token). Extra tokens in the mapping (such as a full model vocabulary) are ignored.
+- `beam_width`, `num_results`, `levels`, and `codebook_size` must be strict positive ints (rejecting `bool`s) within the documented caps. `num_results` defaults to `beam_width`, cannot exceed `beam_width`, and returns fewer items without duplicates if the trie contains fewer than `num_results` codes.
+- Deterministic ordering everywhere (including during beam pruning): higher total score first, breaking ties by lexicographically smaller `code`.
+
+### Example Output (Synthetic Hand-Written Scorer)
+
+Actual output from running `PYTHONPATH=src python3 examples/constrained_decoding.py` (6 valid codes out of `4^3 = 64`, `beam_width=4`, `num_results=4`, using a **synthetic hand-written scorer, not a trained model**):
+
+```text
+Unconstrained beam search (tokens 0..3, may return INVALID IDs):
+  #1 code=(1, 3, 2)  score=-0.40  [INVALID]
+  #2 code=(0, 1, 2)  score=-1.00  [VALID]
+  #3 code=(1, 2, 3)  score=-1.20  [VALID]
+  #4 code=(0, 1, 3)  score=-1.30  [VALID]
+
+Trie-constrained beam search (valid next tokens only):
+  #1 code=(0, 1, 2)  score=-1.00  [VALID]
+  #2 code=(1, 2, 3)  score=-1.20  [VALID]
+  #3 code=(0, 1, 3)  score=-1.30  [VALID]
+  #4 code=(1, 0, 1)  score=-1.60  [VALID]
+
+Summary: unconstrained invalid=1/4, constrained invalid=0/4.
+```
+
+### Honesty Caveats
+
+- **Approximate search:** beam search is approximate; a narrow `beam_width` can prune the globally highest-scoring code before the final level.
+- **Raw score summation:** step scores are summed directly as supplied by `score_fn` with no normalization (no log-softmax) and no length penalty (all semantic IDs in this project have fixed length).
+- **Validity scope & no quality claim:** `unconstrained_beam_search` may return invalid IDs; `constrained_beam_search` guarantees 0% invalid IDs only because every step is restricted to trie-valid next tokens. No model training and no downstream retrieval quality (Recall@K, NDCG@K, or MRR) is claimed.

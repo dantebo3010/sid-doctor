@@ -487,6 +487,7 @@ Actual measured numbers on `examples/sids_before.jsonl` (`12` items, `3` levels)
 ### Checked-In Example Artifacts
 
 - [`python_api.py`](python_api.py) — offline, stdlib-only end-to-end Python API example on tiny synthetic data (see [`../PYTHON_API.md`](../PYTHON_API.md))
+- [`constrained_decoding.py`](constrained_decoding.py) — offline, stdlib-only trie-constrained vs. unconstrained beam search example using a synthetic hand-written scorer (see [`../PYTHON_API.md`](../PYTHON_API.md#7-trie-constrained-beam-search))
 - [`sids_before.jsonl`](sids_before.jsonl), [`sids_after.jsonl`](sids_after.jsonl) — tiny 12-item synthetic SID illustrations for `audit` and `compare`
 - [`predictions_cce.jsonl`](predictions_cce.jsonl) — tiny 5-query synthetic predictions illustration paired with `sids_before.jsonl` for `evaluate` (CCE)
 - [`sids-before-audit.svg`](sids-before-audit.svg) — data-driven exact audit SVG generated from `audit examples/sids_before.jsonl --codebook-size 4 --svg examples/sids-before-audit.svg`

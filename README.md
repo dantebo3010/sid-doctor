@@ -495,7 +495,7 @@ PYTHONPATH=src python3 -m sid_doctor check --input embeddings.json --levels 3 --
 
 ### Python API
 
-Using `sid-doctor` from a notebook or Python script? See [`PYTHON_API.md`](PYTHON_API.md) for the documented public API (`diagnose`, `audit_sids`, `compare_sids`, `repair_sids`, `plan_codebook`, `evaluate_predictions`, `evaluate_gates`, and file loaders) and [`examples/python_api.py`](examples/python_api.py) for an end-to-end offline synthetic example.
+Using `sid-doctor` from a notebook or Python script? See [`PYTHON_API.md`](PYTHON_API.md) for the documented public API (`diagnose`, `audit_sids`, `compare_sids`, `repair_sids`, `plan_codebook`, `evaluate_predictions`, `evaluate_gates`, `constrained_beam_search` / `unconstrained_beam_search`, and file loaders), [`examples/python_api.py`](examples/python_api.py) for an end-to-end offline synthetic example, and [`examples/constrained_decoding.py`](examples/constrained_decoding.py) for trie-constrained vs. unconstrained beam search with a synthetic scorer.
 
 ## Health Score Formula (0–100)
 
