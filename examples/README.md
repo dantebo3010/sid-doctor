@@ -462,6 +462,28 @@ PYTHONPATH=src python3 -m sid_doctor demo --seed 42 \
 
 Thresholds are user-chosen policy; `health_score` is heuristic only; ARI is label-permutation invariant on common items only; stable assignments and passing gates guarantee nothing about downstream Recall/NDCG, and churn does not by itself prove a worse tokenizer.
 
+### 11. Portable Constrained-Decoding Trie Export (`trie`)
+
+Export a versioned, deterministic JSON prefix trie (`sid-doctor.trie`, v1) of unique semantic IDs for constrained decoding in Python or other languages:
+
+```bash
+# Export trie artifact (.json required) and print concise terminal summary:
+PYTHONPATH=src python3 -m sid_doctor trie examples/sids_before.jsonl --out /tmp/sids_trie.json
+
+# Overwrite with --force and emit machine-readable JSON summary (not the whole trie) to stdout:
+PYTHONPATH=src python3 -m sid_doctor trie examples/sids_before.jsonl --out /tmp/sids_trie.json --force --json
+```
+
+Actual measured numbers on `examples/sids_before.jsonl` (`12` items, `3` levels):
+- **Format / version:** `sid-doctor.trie` (`v1`)
+- **Input items:** `12`
+- **Unique codes in trie:** `9`
+- **Collisions collapsed:** `3`
+- **Levels (uniform depth):** `3`
+- **Total trie nodes (w/ root):** `20`
+
+- **Honest framing:** the exported trie stores **unique codes only** (colliding items collapse to a single code—run `sid-doctor repair` first if unique per-item IDs are needed). Constrained decoding guarantees `0%` invalid IDs **only** if the decoder actually restricts every decoding step to valid next tokens from the trie. No downstream retrieval quality (Recall/NDCG/MRR) is claimed; tries are built and loaded in memory.
+
 ### Checked-In Example Artifacts
 
 - [`python_api.py`](python_api.py) — offline, stdlib-only end-to-end Python API example on tiny synthetic data (see [`../PYTHON_API.md`](../PYTHON_API.md))

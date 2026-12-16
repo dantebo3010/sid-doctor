@@ -81,6 +81,12 @@ Tokenize a `Dataset` of item embeddings and compute collision, utilization, pref
   Computes full diagnostics for a `TokenizationResult`.
 - `PrefixTrie(codes=())`
   Prefix trie over discrete SID tuples with `.insert(code)`, `.contains(code)`, `.valid_next_tokens(prefix=())`, and `.sample_constrained(rng, temperature=1.0, level_logits=None)`.
+- `trie_to_dict(trie, *, n_items=None) -> dict[str, Any]` / `serialize_trie(trie, *, n_items=None) -> str`
+  Serialize a non-empty fixed-length `PrefixTrie` to a versioned (`TRIE_FORMAT = "sid-doctor.trie"`, `TRIE_FORMAT_VERSION = 1`), deterministic dict or formatted JSON string with numerically sorted canonical integer token keys.
+- `trie_from_dict(data) -> PrefixTrie` / `load_trie(path) -> PrefixTrie`
+  Strictly validate a portable trie artifact (format/version, canonical non-negative integer token keys, no duplicate JSON keys or non-finite constants, uniform depth `1..MAX_TRIE_LEVELS`, exact `n_unique_codes` and `n_nodes` counts, `MAX_SID_ITEMS` cap) and reconstruct a `PrefixTrie` preserving `contains()` and `valid_next_tokens()` for all prefixes.
+- `export_trie_json(trie, output_path, *, n_items=None, force=False) -> Path` / `export_trie_file(input_path, output_path, *, force=False) -> TrieExportReport` / `validate_trie_output_path(output_path, *, input_path=None, force=False, flag="--out") -> Path`
+  Export a `PrefixTrie` or SID file (via `load_sids`) to a `.json` trie artifact; validates `.json` extension and overwrite rules before loading input, creates parent directories, and returns a `TrieExportReport` (`format`, `version`, `source`, `output_path`, `n_items`, `n_unique_codes`, `collisions_collapsed`, `levels`, `n_nodes`, `honesty_caveat`, `runtime_ms`).
 - `diff_report_files(before_path, after_path) -> DiffReport` / `load_diagnostic_report(path) -> LoadedDiagnosticReport` / `diff_reports(before, after, *, runtime_ms=0.0) -> DiffReport`
   Validate and compute exact `after - before` deltas between two saved `--json` `DiagnosticReport` files.
 
@@ -93,7 +99,7 @@ Tokenize a `Dataset` of item embeddings and compute collision, utilization, pref
 
 - `health_score` (0–100) is a transparent heuristic summary, not a universal quality metric.
 - `RKMeansTokenizer` is pure-Python Residual K-Means, not a neural RQ-VAE. Per-level `balanced=True` bounds cluster size per level only; it does not guarantee unique full IDs and typically increases reconstruction MSE.
-- Diagnostic metrics and report diffs make **no downstream retrieval quality claim** (Recall@K, NDCG@K, or MRR).
+- Diagnostic metrics, report diffs, and exported prefix tries make **no downstream retrieval quality claim** (Recall@K, NDCG@K, or MRR). Portable trie artifacts store **unique codes only** (colliding items collapse to one code; run `repair_sids` first if unique per-item IDs are needed), guarantee `0%` invalid IDs only if the decoder actually restricts every step to valid next tokens from the trie, and are built/loaded in memory.
 
 ---
 

@@ -19,10 +19,10 @@ src/sid_doctor/
 ├── banking77.py     # Reproducible BANKING77 fetcher/cache/parser (CC-BY-4.0, shared hashed TF-IDF)
 ├── calculator.py    # Uniform-random occupancy codebook size planner (reference baseline)
 ├── tokenizer.py     # Residual K-Means (RK-Means) SID tokenizer with collision suffix
-├── trie.py          # PrefixTrie for valid SID membership & trie-constrained decoding
+├── trie.py          # PrefixTrie for valid SID membership, constrained decoding & portable JSON export
 ├── diagnostics.py   # Metric computations, 0-100 health score, plain-English findings
 ├── report.py        # ASCII terminal formatter, Markdown report card, SVG visual, JSON serializer
-└── cli.py           # argparse CLI (`demo`, `check`, `clinc150`, `banking77`, `plan`, `audit`, `compare`, `repair`, `diff`, `evaluate`)
+└── cli.py           # argparse CLI (`demo`, `check`, `clinc150`, `banking77`, `plan`, `audit`, `compare`, `repair`, `trie`, `diff`, `evaluate`)
 ```
 
 ## 1. Data & Safety Caps (`data.py`)
@@ -55,6 +55,7 @@ For each level `l` in `0 .. levels - 1`:
 - **Unconstrained uniform decoding**: draws `L` tokens independently and uniformly from `[0, K)`.
 - **Unconstrained temperature decoding**: draws `L` tokens independently from `[0, K)` using temperature-scaled softmax over per-level empirical log-frequency logits (`log(count + 0.1)`).
 - **Trie-constrained decoding**: walks from `root` to a leaf, restricting each step's softmax distribution strictly to `sorted(node.children.keys())`. Because every edge exists in the trie and all fixed-length IDs terminate at leaves, the invalid-ID rate is **0.0% by construction** (and verified empirically on every run).
+- **Portable JSON export & strict loader (`sid-doctor trie`)**: serializes a non-empty fixed-length `PrefixTrie` into a versioned, deterministic JSON artifact (`format: "sid-doctor.trie"`, `version: 1`, `levels`, `n_items`, `n_unique_codes`, `n_nodes`, and nested `root` object mapping canonical base-10 non-negative integer string token keys in ascending numeric order to child objects, with `{}` leaves at depth `levels`). The loader (`load_trie` / `trie_from_dict`) rejects duplicate JSON keys, non-finite constants, booleans, negative/non-integer or leading-zero token keys, inconsistent depths, empty tries, count mismatches (`n_unique_codes`, `n_nodes`, `n_items < n_unique_codes`), and caps (`MAX_SID_ITEMS`, `MAX_TRIE_LEVELS`). CLI `sid-doctor trie <file> --out <path.json> [--force] [--json]` validates `.json` extension and overwrite rules before loading input, builds and writes the trie in memory, and prints a concise summary (or JSON summary with `--json`). Caveats: stores unique codes only (colliding items collapse; run `repair` first for unique item IDs), 0% invalid IDs hold only if the decoder actually restricts every step to valid next tokens, and no downstream retrieval quality is claimed.
 
 ## 4. Exact Metric Definitions (`diagnostics.py`)
 

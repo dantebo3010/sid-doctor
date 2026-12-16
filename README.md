@@ -15,7 +15,7 @@ On real public text (**CLINC150 `val`**, 3,000 utterances across 150 intents, un
 git clone https://github.com/deep1blue/sid-doctor.git && cd sid-doctor && PYTHONPATH=src python3 -m sid_doctor clinc150
 ```
 
-Prefer an instant offline synthetic sanity check (~0.2s)? Run `PYTHONPATH=src python3 -m sid_doctor demo`. Already have RQ-VAE / TIGER / custom semantic IDs? Run `sid-doctor audit <file>`, `sid-doctor compare <before> <after>`, `sid-doctor repair <file> --out repaired.jsonl`, or `sid-doctor evaluate --sids <file> --predictions <file>` ([details below](#already-have-semantic-ids-audit-and-compare-them)).
+Prefer an instant offline synthetic sanity check (~0.2s)? Run `PYTHONPATH=src python3 -m sid_doctor demo`. Already have RQ-VAE / TIGER / custom semantic IDs? Run `sid-doctor audit <file>`, `sid-doctor compare <before> <after>`, `sid-doctor repair <file> --out repaired.jsonl`, `sid-doctor trie <file> --out trie.json`, or `sid-doctor evaluate --sids <file> --predictions <file>` ([details below](#already-have-semantic-ids-audit-and-compare-them)).
 
 > **Links:** [Copy-Paste Recipes (`examples/README.md`)](examples/README.md) · [Real CLINC150 Report Card (`examples/clinc150-report-card.md`)](examples/clinc150-report-card.md) · [Synthetic Report Card (`examples/report-card.md`)](examples/report-card.md) · [Seed-Stability Experiments E1–E5 (`experiments/README.md`)](experiments/README.md) · [RK-Means CPU Scaling Benchmark (`benchmarks/README.md`)](benchmarks/README.md) · [Interactive First-Principles Guide (GitHub Pages)](https://deep1blue.github.io/sid-doctor/) (offline fallback: [`docs/index.html`](docs/index.html))
 
@@ -273,6 +273,19 @@ Ordering & Honesty Caveat
 ```
 
 Running `sid-doctor audit /tmp/sids_repaired.jsonl --codebook-sizes 4,4,4,3` confirms `12 / 12` unique codes (`0.00%` collision rate, max bucket `1`).
+
+### Portable Constrained-Decoding Trie Export (`trie`)
+
+Export a versioned, deterministic JSON prefix trie (`sid-doctor.trie`, v1) of unique semantic IDs so decoders in Python or other languages can query valid next tokens at every step:
+
+```bash
+PYTHONPATH=src python3 -m sid_doctor trie examples/sids_before.jsonl --out /tmp/sids_trie.json
+PYTHONPATH=src python3 -m sid_doctor trie examples/sids_before.jsonl --out /tmp/sids_trie.json --force --json
+```
+
+On `examples/sids_before.jsonl` (`12` items, `3` levels), this writes `9` unique codes (`3` collisions collapsed) across `20` trie nodes (including root). Refuses non-`.json` outputs, refuses overwriting input or existing files without `--force`, and prints a concise summary (`--json` emits the summary, not the full trie).
+
+- **Honesty caveats:** the exported trie stores **unique codes only**—colliding items collapse to a single code (run `sid-doctor repair` first if unique per-item IDs are needed). Constrained decoding guarantees `0%` invalid IDs **only** if the decoder actually restricts every step to valid next tokens from the trie. No downstream retrieval quality (Recall/NDCG/MRR) is claimed; tries are built and loaded in memory.
 
 ### What Codebook Size Do I Need? (Uniform-Random Reference)
 

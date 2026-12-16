@@ -54,9 +54,12 @@ from .report import (
     format_repair_terminal,
     format_svg,
     format_terminal,
+    format_trie_json,
+    format_trie_terminal,
 )
 from .sidfiles import export_sids_jsonl, load_sids, validate_export_sids_path
 from .tokenizer import RKMeansTokenizer, TokenizationResult
+from .trie import export_trie_file
 
 
 def _run_pipeline(
@@ -1057,6 +1060,46 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write a Markdown evaluation report to PATH (use '-' for stdout).",
     )
 
+    # `sid-doctor trie`
+    trie_cmd = subparsers.add_parser(
+        "trie",
+        help=(
+            "Export a versioned, deterministic JSON prefix trie of unique semantic IDs "
+            "for constrained decoding."
+        ),
+        description=(
+            "Build and export a versioned, deterministic JSON prefix trie of unique "
+            "semantic ID codes for portable constrained decoding across languages. "
+            "Colliding items collapse to one code (run `sid-doctor repair` first if "
+            "unique per-item IDs are needed)."
+        ),
+    )
+    trie_cmd.add_argument(
+        "file",
+        type=str,
+        help="Path to input semantic ID file (.json, .jsonl, .ndjson, or .csv).",
+    )
+    trie_cmd.add_argument(
+        "--out",
+        type=str,
+        required=True,
+        metavar="PATH",
+        help=(
+            "Output JSON path (.json; refuses to overwrite input or existing file "
+            "unless --force is passed)."
+        ),
+    )
+    trie_cmd.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite an existing --out file (still refuses to overwrite the input file).",
+    )
+    trie_cmd.add_argument(
+        "--json",
+        action="store_true",
+        help="Output machine-readable export summary (not the trie body) as JSON to stdout.",
+    )
+
     return parser
 
 
@@ -1322,6 +1365,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 as_json=args.json,
                 report_path=args.report,
             )
+            return 0
+
+        if args.command == "trie":
+            trie_report = export_trie_file(
+                args.file,
+                args.out,
+                force=args.force,
+            )
+            if args.json:
+                print(format_trie_json(trie_report))
+            else:
+                print(format_trie_terminal(trie_report))
             return 0
 
         parser.error(f"Unknown command: {args.command}")

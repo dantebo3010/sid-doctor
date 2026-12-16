@@ -15,6 +15,7 @@ from .diff import DiffReport, INT_SCALAR_METRICS
 from .evaluate import EvaluationReport
 from .gates import GateEvaluation
 from .repair import RepairReport
+from .trie import TrieExportReport
 
 
 def ascii_bar(fraction: float, width: int = 20) -> str:
@@ -1657,6 +1658,45 @@ def format_evaluate_markdown(report: EvaluationReport) -> str:
 
 def format_evaluate_json(report: EvaluationReport) -> str:
     """Serialize EvaluationReport as formatted JSON."""
+    return json.dumps(report.to_dict(), indent=2)
+
+
+def format_trie_terminal(report: TrieExportReport) -> str:
+    """Render a concise terminal summary for `sid-doctor trie`."""
+    lines: list[str] = []
+    lines.append("=" * 68)
+    lines.append("  sid-doctor  |  Portable Prefix-Trie Export")
+    lines.append("=" * 68)
+    lines.append(
+        f"Source: {report.source} | Output: {report.output_path} | "
+        f"Runtime: {report.runtime_ms:.1f} ms"
+    )
+    lines.append("")
+    lines.append("Trie Summary")
+    lines.append("-" * 68)
+    lines.append(f"  Format / version            : {report.format} (v{report.version})")
+    lines.append(f"  Input items                 : {report.n_items:,}")
+    lines.append(f"  Unique codes in trie        : {report.n_unique_codes:,}")
+    if report.collisions_collapsed > 0:
+        collapse_note = (
+            f"{report.collisions_collapsed:,} "
+            "(unique codes only; run `sid-doctor repair` first for unique item IDs)"
+        )
+    else:
+        collapse_note = "0 (all input codes unique)"
+    lines.append(f"  Collisions collapsed        : {collapse_note}")
+    lines.append(f"  Levels (uniform depth)      : {report.levels}")
+    lines.append(f"  Total trie nodes (w/ root)  : {report.n_nodes:,}")
+    lines.append("")
+    lines.append("Notes & Caveats")
+    lines.append("-" * 68)
+    lines.append(f"  * {report.honesty_caveat}")
+    lines.append("=" * 68)
+    return "\n".join(lines)
+
+
+def format_trie_json(report: TrieExportReport) -> str:
+    """Serialize TrieExportReport summary (not the trie body) as JSON."""
     return json.dumps(report.to_dict(), indent=2)
 
 
