@@ -17,7 +17,7 @@ git clone https://github.com/deep1blue/sid-doctor.git && cd sid-doctor && PYTHON
 
 Prefer an instant offline synthetic sanity check (~0.2s)? Run `PYTHONPATH=src python3 -m sid_doctor demo`.
 
-> **Links:** [Real CLINC150 Report Card (`examples/clinc150-report-card.md`)](examples/clinc150-report-card.md) · [Synthetic Report Card (`examples/report-card.md`)](examples/report-card.md) · [Interactive First-Principles Guide (GitHub Pages)](https://deep1blue.github.io/sid-doctor/) (offline fallback: [`docs/index.html`](docs/index.html))
+> **Links:** [Real CLINC150 Report Card (`examples/clinc150-report-card.md`)](examples/clinc150-report-card.md) · [Synthetic Report Card (`examples/report-card.md`)](examples/report-card.md) · [Seed-Stability Experiment E1 (`experiments/README.md`)](experiments/README.md) · [Interactive First-Principles Guide (GitHub Pages)](https://deep1blue.github.io/sid-doctor/) (offline fallback: [`docs/index.html`](docs/index.html))
 
 `sid-doctor` is a CPU-only, standard-library-only diagnostic tool for **semantic IDs (SIDs)**—the coarse-to-fine discrete token sequences used in generative retrieval for documents, catalogs, and items (as introduced in DSI and TIGER). Before spending GPU hours training a seq2seq retriever over broken discrete IDs, check your ID space for collisions, dead codebook entries, prefix imbalance, reconstruction error, sparse catalog coverage, and unconstrained vs. trie-constrained invalid-ID rates.
 

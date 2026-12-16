@@ -124,6 +124,41 @@ def _fit_kmeans_level(
     return assignments, centroids
 
 
+def _append_collision_suffix(
+    base_codes: list[tuple[int, ...]],
+) -> list[tuple[int, ...]]:
+    """Append deterministic collision suffix token (0, 1, 2, ...) to guarantee uniqueness."""
+    seen_counts: dict[tuple[int, ...], int] = {}
+    full_codes: list[tuple[int, ...]] = []
+    for code in base_codes:
+        suffix = seen_counts.get(code, 0)
+        seen_counts[code] = suffix + 1
+        full_codes.append((*code, suffix))
+    return full_codes
+
+
+def subspace_slices(dim: int, subspaces: int) -> list[tuple[int, int]]:
+    """Deterministically partition `dim` dimensions into `subspaces` contiguous slices.
+
+    When `dim` is not evenly divisible by `subspaces`, the first `dim % subspaces`
+    subspaces receive `dim // subspaces + 1` dimensions and the rest receive
+    `dim // subspaces` (e.g., dim=64, subspaces=3 -> [(0, 22), (22, 43), (43, 64)]).
+    """
+    if subspaces < 1:
+        raise ValueError(f"subspaces must be >= 1, got {subspaces}.")
+    if dim < subspaces:
+        raise ValueError(f"dim ({dim}) must be >= subspaces ({subspaces}).")
+
+    base, rem = divmod(dim, subspaces)
+    slices: list[tuple[int, int]] = []
+    start = 0
+    for idx in range(subspaces):
+        width = base + (1 if idx < rem else 0)
+        slices.append((start, start + width))
+        start += width
+    return slices
+
+
 class RKMeansTokenizer:
     """Coarse-to-fine Residual K-Means (RK-Means) Semantic ID tokenizer.
 
@@ -182,14 +217,7 @@ class RKMeansTokenizer:
             level_mse.append(_mean_sq_norm(residuals))
 
         base_codes = [tuple(tokens) for tokens in per_item_tokens]
-
-        # Append deterministic collision suffix token (0, 1, 2, ...) to guarantee uniqueness.
-        seen_counts: dict[tuple[int, ...], int] = {}
-        full_codes: list[tuple[int, ...]] = []
-        for code in base_codes:
-            suffix = seen_counts.get(code, 0)
-            seen_counts[code] = suffix + 1
-            full_codes.append((*code, suffix))
+        full_codes = _append_collision_suffix(base_codes)
 
         return TokenizationResult(
             item_ids=list(dataset.item_ids),
@@ -198,6 +226,123 @@ class RKMeansTokenizer:
             codebooks=codebooks,
             level_mse=level_mse,
             initial_mse=initial_mse,
+            levels=self.levels,
+            codebook_size=self.codebook_size,
+            source=dataset.source,
+        )
+
+
+class ProductQuantizationTokenizer:
+    """Product Quantization (PQ) semantic ID tokenizer with matched L subspaces and K codes.
+
+    Partitions the input dimensions into `levels` deterministic contiguous subspaces
+    via `subspace_slices(dim, levels)` and runs Lloyd's k-means independently on
+    each subspace. Appends a deterministic collision-disambiguation suffix token.
+    """
+
+    def __init__(
+        self,
+        levels: int = 3,
+        codebook_size: int = 12,
+        max_iter: int = 20,
+        seed: int = 42,
+    ) -> None:
+        if levels < 1:
+            raise ValueError(f"levels must be >= 1, got {levels}.")
+        if codebook_size < 2:
+            raise ValueError(f"codebook_size must be >= 2, got {codebook_size}.")
+        if max_iter < 1:
+            raise ValueError(f"max_iter must be >= 1, got {max_iter}.")
+
+        self.levels = levels
+        self.codebook_size = codebook_size
+        self.max_iter = max_iter
+        self.seed = seed
+
+    def fit_transform(self, dataset: Dataset) -> TokenizationResult:
+        """Fit independent subspace codebooks and return base + disambiguated SIDs."""
+        slices = subspace_slices(dataset.dim, self.levels)
+        rng = random.Random(self.seed)
+        residuals = [list(vec) for vec in dataset.vectors]
+        initial_mse = _mean_sq_norm(residuals)
+
+        per_item_tokens: list[list[int]] = [[] for _ in range(dataset.n_items)]
+        codebooks: list[list[list[float]]] = []
+        level_mse: list[float] = []
+
+        for start, end in slices:
+            sub_vectors = [vec[start:end] for vec in dataset.vectors]
+            assignments, centroids = _fit_kmeans_level(
+                residuals=sub_vectors,
+                k=self.codebook_size,
+                max_iter=self.max_iter,
+                rng=rng,
+            )
+            codebooks.append(centroids)
+
+            for i, c_idx in enumerate(assignments):
+                per_item_tokens[i].append(c_idx)
+                centroid = centroids[c_idx]
+                res = residuals[i]
+                for offset, val in enumerate(centroid):
+                    res[start + offset] -= val
+
+            level_mse.append(_mean_sq_norm(residuals))
+
+        base_codes = [tuple(tokens) for tokens in per_item_tokens]
+        full_codes = _append_collision_suffix(base_codes)
+
+        return TokenizationResult(
+            item_ids=list(dataset.item_ids),
+            base_codes=base_codes,
+            full_codes=full_codes,
+            codebooks=codebooks,
+            level_mse=level_mse,
+            initial_mse=initial_mse,
+            levels=self.levels,
+            codebook_size=self.codebook_size,
+            source=dataset.source,
+        )
+
+
+class RandomCodeTokenizer:
+    """Uniform random semantic ID baseline with matched L levels and K codebook size.
+
+    Assigns each item `levels` i.i.d. uniform tokens in `0..codebook_size-1`.
+    Reconstruction MSE is undefined (level_mse is empty).
+    """
+
+    def __init__(
+        self,
+        levels: int = 3,
+        codebook_size: int = 12,
+        seed: int = 42,
+    ) -> None:
+        if levels < 1:
+            raise ValueError(f"levels must be >= 1, got {levels}.")
+        if codebook_size < 2:
+            raise ValueError(f"codebook_size must be >= 2, got {codebook_size}.")
+
+        self.levels = levels
+        self.codebook_size = codebook_size
+        self.seed = seed
+
+    def fit_transform(self, dataset: Dataset) -> TokenizationResult:
+        """Sample uniform random base codes and append collision suffixes."""
+        rng = random.Random(self.seed)
+        base_codes = [
+            tuple(rng.randrange(self.codebook_size) for _ in range(self.levels))
+            for _ in range(dataset.n_items)
+        ]
+        full_codes = _append_collision_suffix(base_codes)
+
+        return TokenizationResult(
+            item_ids=list(dataset.item_ids),
+            base_codes=base_codes,
+            full_codes=full_codes,
+            codebooks=[],
+            level_mse=[],
+            initial_mse=0.0,
             levels=self.levels,
             codebook_size=self.codebook_size,
             source=dataset.source,
