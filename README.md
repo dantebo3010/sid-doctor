@@ -230,7 +230,7 @@ Planned improvements, scoped to keeping `sid-doctor` lightweight and honest:
 
 ## AI-Assistance Disclosure
 
-This repository was built with AI assistance and human-reviewed.
+This repository was built with AI assistance. Test results and measured runs are stated as run; see the experiments section for scope and limits.
 
 ## License
 
