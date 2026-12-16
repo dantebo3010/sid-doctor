@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 
 from .audit import AuditReport, CompareReport, PairRetention
 from .calculator import CodebookEstimate, PlanResult
+from .codebooks import EncodeReport
 from .diagnostics import DiagnosticReport
 from .diff import DiffReport, INT_SCALAR_METRICS
 from .evaluate import EvaluationReport
@@ -1740,6 +1741,52 @@ def format_trie_terminal(report: TrieExportReport) -> str:
 
 def format_trie_json(report: TrieExportReport) -> str:
     """Serialize TrieExportReport summary (not the trie body) as JSON."""
+    return json.dumps(report.to_dict(), indent=2)
+
+
+def format_encode_terminal(report: EncodeReport) -> str:
+    """Render a concise terminal summary for `sid-doctor encode`."""
+    lines: list[str] = []
+    lines.append("=" * 68)
+    lines.append("  sid-doctor  |  Encode New Items (Base SIDs Only)")
+    lines.append("=" * 68)
+    lines.append(
+        f"Embeddings: {report.embeddings_source} | Codebooks: {report.codebooks_source}"
+    )
+    lines.append(f"Output: {report.output_path} | Runtime: {report.runtime_ms:.1f} ms")
+    lines.append("")
+    lines.append("Encode Summary")
+    lines.append("-" * 68)
+    tok_desc = (
+        f"{report.tokenizer} (balanced={str(report.balanced).lower()})"
+        if report.tokenizer == "rkmeans"
+        else report.tokenizer
+    )
+    lines.append(f"  Tokenizer                   : {tok_desc}")
+    lines.append(
+        f"  Codebook shape              : L={report.levels}, K={report.codebook_size}, dim={report.dim}"
+    )
+    lines.append(f"  Items encoded               : {report.n_items:,}")
+    lines.append(
+        f"  Code type                   : base codes only (length {report.levels}, no collision suffix)"
+    )
+    lines.append(
+        f"  Unique codes (batch-only)   : {report.batch_unique_codes:,} / {report.n_items:,}"
+    )
+    lines.append(
+        f"  Collisions (batch-only)     : {report.batch_collision_count:,} "
+        f"({report.batch_collision_rate * 100.0:.2f}% within this batch; not catalog-wide)"
+    )
+    lines.append("")
+    lines.append("Notes & Caveats")
+    lines.append("-" * 68)
+    lines.append(f"  * {report.honesty_caveat}")
+    lines.append("=" * 68)
+    return "\n".join(lines)
+
+
+def format_encode_json(report: EncodeReport) -> str:
+    """Serialize EncodeReport summary as JSON."""
     return json.dumps(report.to_dict(), indent=2)
 
 

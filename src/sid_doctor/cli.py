@@ -17,6 +17,11 @@ from .banking77 import (
 )
 from .calculator import plan_codebook
 from .clinc150 import DEFAULT_CACHE_DIR, load_clinc150_catalog
+from .codebooks import (
+    encode_file,
+    export_codebooks_json,
+    validate_codebooks_output_path,
+)
 from .data import apply_item_ids, generate_synthetic_embeddings, load_embeddings, load_item_ids
 from .diagnostics import DiagnosticReport, diagnose
 from .diff import diff_report_files
@@ -42,6 +47,8 @@ from .report import (
     format_diff_json,
     format_diff_markdown,
     format_diff_terminal,
+    format_encode_json,
+    format_encode_terminal,
     format_evaluate_json,
     format_evaluate_markdown,
     format_evaluate_terminal,
@@ -356,11 +363,23 @@ def _emit_output(
     report_path: str | None,
     svg_path: str | None = None,
     export_sids_path: str | None = None,
+    export_codebooks_path: str | None = None,
+    input_path: str | None = None,
+    force: bool = False,
     tok_result: TokenizationResult | None = None,
     gate_evaluation: GateEvaluation | None = None,
 ) -> None:
     if export_sids_path is not None and tok_result is not None:
         export_sids_jsonl(tok_result.item_ids, tok_result.base_codes, export_sids_path)
+
+    if export_codebooks_path is not None and tok_result is not None:
+        export_codebooks_json(
+            tok_result,
+            export_codebooks_path,
+            input_path=input_path,
+            force=force,
+            flag="--export-codebooks",
+        )
 
     if svg_path is not None:
         svg = format_svg(report)
@@ -393,9 +412,34 @@ def _emit_output(
             print(f"SVG visual written to: {svg_path}")
         if export_sids_path is not None:
             print(f"Semantic IDs (base codes, pre-suffix) written to: {export_sids_path}")
+        if export_codebooks_path is not None:
+            print(f"Codebooks (sid-doctor.codebooks v1) written to: {export_codebooks_path}")
         if gate_evaluation is not None:
             print("")
             print(format_gates_terminal(gate_evaluation))
+
+
+def _add_export_codebooks_args(subparser: argparse.ArgumentParser) -> None:
+    """Attach --export-codebooks and --force flags to a fitting command."""
+    subparser.add_argument(
+        "--export-codebooks",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help=(
+            "Write fitted codebooks as a versioned JSON artifact "
+            "(sid-doctor.codebooks v1, .json only; refuses to overwrite an "
+            "existing file unless --force is passed) for `sid-doctor encode`."
+        ),
+    )
+    subparser.add_argument(
+        "--force",
+        action="store_true",
+        help=(
+            "Overwrite an existing --export-codebooks file "
+            "(still refuses to overwrite the input file)."
+        ),
+    )
 
 
 def _add_tokenizer_arg(subparser: argparse.ArgumentParser) -> None:
@@ -609,6 +653,7 @@ def build_parser() -> argparse.ArgumentParser:
             "as JSONL to PATH (.jsonl or .ndjson) for sid-doctor audit/compare."
         ),
     )
+    _add_export_codebooks_args(demo)
     _add_diagnostic_gate_args(demo)
 
     # `sid-doctor check`
@@ -728,6 +773,7 @@ def build_parser() -> argparse.ArgumentParser:
             "as JSONL to PATH (.jsonl or .ndjson) for sid-doctor audit/compare."
         ),
     )
+    _add_export_codebooks_args(check)
     _add_diagnostic_gate_args(check)
 
     # `sid-doctor clinc150`
@@ -838,6 +884,7 @@ def build_parser() -> argparse.ArgumentParser:
             "as JSONL to PATH (.jsonl or .ndjson) for sid-doctor audit/compare."
         ),
     )
+    _add_export_codebooks_args(clinc)
     _add_diagnostic_gate_args(clinc)
 
     # `sid-doctor banking77`
@@ -948,6 +995,7 @@ def build_parser() -> argparse.ArgumentParser:
             "as JSONL to PATH (.jsonl or .ndjson) for sid-doctor audit/compare."
         ),
     )
+    _add_export_codebooks_args(banking)
     _add_diagnostic_gate_args(banking)
 
     # `sid-doctor plan`
@@ -1300,6 +1348,68 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output machine-readable export summary (not the trie body) as JSON to stdout.",
     )
 
+    # `sid-doctor encode`
+    encode_cmd = subparsers.add_parser(
+        "encode",
+        help=(
+            "Encode new item embeddings into base semantic IDs (no collision suffix) "
+            "using exported RK-Means or PQ codebooks."
+        ),
+        description=(
+            "Assign base semantic IDs (length L, no collision-disambiguation suffix) "
+            "to new item embeddings using a versioned sid-doctor.codebooks JSON artifact. "
+            "Collision counts reported are batch-only; merge with an existing catalog and "
+            "run `sid-doctor audit` / `sid-doctor repair` after merging."
+        ),
+    )
+    encode_cmd.add_argument(
+        "file",
+        type=str,
+        help=(
+            "Path to embeddings file (.json, .jsonl/.ndjson, .csv, .tsv, 2-D C-contiguous "
+            "numeric .npy, or .npz with embeddings.npy)."
+        ),
+    )
+    encode_cmd.add_argument(
+        "--codebooks",
+        type=str,
+        required=True,
+        metavar="PATH",
+        help="Path to versioned codebooks JSON artifact (sid-doctor.codebooks v1).",
+    )
+    encode_cmd.add_argument(
+        "--out",
+        type=str,
+        required=True,
+        metavar="PATH",
+        help=(
+            "Output JSONL path (.jsonl or .ndjson; writes base SIDs in the same format "
+            "as --export-sids; refuses to overwrite inputs or existing file unless --force)."
+        ),
+    )
+    encode_cmd.add_argument(
+        "--ids",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help=(
+            "Path to UTF-8 item IDs sidecar (plain text: one ID per line; or .json: "
+            "JSON list of strings) for positional embedding inputs (.npy, .npz without "
+            "ids.npy, matrix JSON, positional JSONL/NDJSON, numeric-only CSV/TSV). "
+            "Rejects inputs that already carry explicit IDs."
+        ),
+    )
+    encode_cmd.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite an existing --out file (still refuses to overwrite input files).",
+    )
+    encode_cmd.add_argument(
+        "--json",
+        action="store_true",
+        help="Output machine-readable encode summary as JSON to stdout.",
+    )
+
     return parser
 
 
@@ -1317,6 +1427,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             if args.export_sids is not None:
                 validate_export_sids_path(args.export_sids)
+            if args.export_codebooks is not None:
+                validate_codebooks_output_path(
+                    args.export_codebooks,
+                    force=args.force,
+                    flag="--export-codebooks",
+                )
             report, tok_result = _run_pipeline(
                 input_path=None,
                 items=300,
@@ -1340,6 +1456,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 report_path=args.report,
                 svg_path=args.svg,
                 export_sids_path=args.export_sids,
+                export_codebooks_path=args.export_codebooks,
+                force=args.force,
                 tok_result=tok_result,
                 gate_evaluation=gate_eval,
             )
@@ -1354,6 +1472,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             if args.export_sids is not None:
                 validate_export_sids_path(args.export_sids)
+            if args.export_codebooks is not None:
+                validate_codebooks_output_path(
+                    args.export_codebooks,
+                    input_path=args.input,
+                    force=args.force,
+                    flag="--export-codebooks",
+                )
             external_ids = load_item_ids(args.ids) if args.ids is not None else None
             if (
                 external_ids is not None
@@ -1388,6 +1513,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 report_path=args.report,
                 svg_path=args.svg,
                 export_sids_path=args.export_sids,
+                export_codebooks_path=args.export_codebooks,
+                input_path=args.input,
+                force=args.force,
                 tok_result=tok_result,
                 gate_evaluation=gate_eval,
             )
@@ -1402,6 +1530,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             if args.export_sids is not None:
                 validate_export_sids_path(args.export_sids)
+            if args.export_codebooks is not None:
+                validate_codebooks_output_path(
+                    args.export_codebooks,
+                    input_path=args.input,
+                    force=args.force,
+                    flag="--export-codebooks",
+                )
             report, tok_result = _run_clinc150_pipeline(
                 split=args.split,
                 dim=args.dim,
@@ -1425,6 +1560,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 report_path=args.report,
                 svg_path=args.svg,
                 export_sids_path=args.export_sids,
+                export_codebooks_path=args.export_codebooks,
+                input_path=args.input,
+                force=args.force,
                 tok_result=tok_result,
                 gate_evaluation=gate_eval,
             )
@@ -1439,6 +1577,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             if args.export_sids is not None:
                 validate_export_sids_path(args.export_sids)
+            if args.export_codebooks is not None:
+                validate_codebooks_output_path(
+                    args.export_codebooks,
+                    input_path=args.input,
+                    force=args.force,
+                    flag="--export-codebooks",
+                )
             report, tok_result = _run_banking77_pipeline(
                 dim=args.dim,
                 include_bigrams=not args.unigrams_only,
@@ -1461,6 +1606,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 report_path=args.report,
                 svg_path=args.svg,
                 export_sids_path=args.export_sids,
+                export_codebooks_path=args.export_codebooks,
+                input_path=args.input,
+                force=args.force,
                 tok_result=tok_result,
                 gate_evaluation=gate_eval,
             )
@@ -1600,6 +1748,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(format_trie_json(trie_report))
             else:
                 print(format_trie_terminal(trie_report))
+            return 0
+
+        if args.command == "encode":
+            encode_report = encode_file(
+                args.file,
+                args.codebooks,
+                args.out,
+                ids_path=args.ids,
+                force=args.force,
+            )
+            if args.json:
+                print(format_encode_json(encode_report))
+            else:
+                print(format_encode_terminal(encode_report))
             return 0
 
         parser.error(f"Unknown command: {args.command}")

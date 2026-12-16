@@ -265,6 +265,38 @@ Measured output highlights from the commands above:
 - `audit /tmp/sid_doctor_s42.jsonl --codebook-size 4`: `12/24` unique base codes, `50.00%` pre-suffix collision rate (`19/24` [`79.17%`] items in colliding buckets, max bucket `3`, min suffix alphabet `3`), `75.0000%` exact catalog coverage (`12/16`), `25.0000%` exact uniform unconstrained invalid rate vs. `0.00%` trie-constrained.
 - `compare /tmp/sid_doctor_s42.jsonl /tmp/sid_doctor_s43.jsonl`: `24` common items, `Prefix length 1 ARI = +1.0000` (`50.00%` exact prefix-1 match), `Full-code ARI (L=2) = +0.5731` (`20.83%` exact full-code match), `Full-code pair retention: before=17, after=10, both=8 | P=0.8000, R=0.4706, F1=0.5926`.
 
+### Export Codebooks (`--export-codebooks`) & Encode New Items (`encode`)
+
+Export fitted RK-Means or PQ codebooks as a versioned JSON artifact (`sid-doctor.codebooks` v1, `.json` only) and encode new embeddings in the same vector space without refitting:
+
+```bash
+PYTHONPATH=src python3 -m sid_doctor demo --seed 42 \
+  --export-codebooks /tmp/sid_doc_demo_cb.json \
+  --export-sids /tmp/sid_doc_demo_train.jsonl
+
+PYTHONPATH=src python3 -c "
+import json
+from sid_doctor import generate_synthetic_embeddings
+ds = generate_synthetic_embeddings(n_items=50, dim=16, n_clusters=8, cluster_std=0.45, skew=0.9, seed=99)
+with open('/tmp/sid_doc_new.jsonl', 'w', encoding='utf-8') as f:
+    for item_id, vec in zip(ds.item_ids, ds.vectors):
+        f.write(json.dumps({'id': f'new_{item_id}', 'embedding': vec}) + '\n')
+"
+
+PYTHONPATH=src python3 -m sid_doctor encode /tmp/sid_doc_new.jsonl \
+  --codebooks /tmp/sid_doc_demo_cb.json \
+  --out /tmp/sid_doc_new_sids.jsonl
+
+PYTHONPATH=src python3 -m sid_doctor audit /tmp/sid_doc_new_sids.jsonl --codebook-size 12
+
+rm -f /tmp/sid_doc_demo_cb.json /tmp/sid_doc_demo_train.jsonl /tmp/sid_doc_new.jsonl /tmp/sid_doc_new_sids.jsonl
+```
+
+Measured output highlights from the commands above:
+- `demo --seed 42`: `Health Score: 81.7/100 (Grade B)`, `10.67%` pre-suffix collisions (`32/300` dupes), writes `sid-doctor.codebooks` v1 (`rkmeans`, `balanced=false`, `L=3, K=12, dim=16`).
+- `encode` (`50` new items, `seed=99`): `22 / 50` unique base codes, `28` collisions (`56.00%` within this batch; **batch-only, not catalog-wide**).
+- **Honesty caveats:** Emits **base codes only** (no collision suffix—merge with the existing catalog and run `audit`/`repair` after merging); new embeddings must come from the same embedding model and preprocessing pipeline as training (only dimension is verified); for `--balanced` RK-Means, nearest-centroid `encode` does not enforce training `ceil(n/k)` capacity constraints and may differ from training assignments; for unbalanced RK-Means and PQ fits that stop at `max_iter` before Lloyd assignments stabilize, centroids are updated after the final training assignments so nearest-centroid `encode` of training embeddings may differ from fitted training base codes; processed in memory with no downstream Recall/NDCG claim.
+
 ---
 
 ## 4. Real Public Dataset Demos (`clinc150`, `banking77`)

@@ -390,6 +390,26 @@ sid-doctor audit sids_42.jsonl --codebook-size 16
 sid-doctor compare sids_42.jsonl sids_43.jsonl
 ```
 
+### Export codebooks & encode new items (`--export-codebooks`, `encode`)
+
+Pass `--export-codebooks PATH` (`.json` only; refuses to overwrite an existing file unless `--force` is passed) to `demo`, `check`, `clinc150`, or `banking77` to save fitted RK-Means or PQ codebooks as a versioned JSON artifact (`format: "sid-doctor.codebooks"`, `version: 1`), then assign base semantic IDs to new item embeddings in the same space without refitting:
+
+```bash
+sid-doctor demo --seed 42 --export-codebooks codebooks.json --export-sids train_sids.jsonl
+sid-doctor encode new_items.jsonl --codebooks codebooks.json --out new_sids.jsonl
+sid-doctor audit new_sids.jsonl --codebook-size 12
+```
+
+- **Formats & IDs:** `encode` accepts the same embedding formats and `--ids PATH` rules as `check` (`.npy`, `.npz`, `.json`, `.jsonl`/`.ndjson`, `.csv`, `.tsv`), and writes `.jsonl`/`.ndjson` base SIDs in the same schema as `--export-sids` (refusing to overwrite inputs or existing `--out` files unless `--force` is passed; `--json` emits a machine-readable summary).
+- **Encoding rules:** RK-Means assigns sequential residual nearest centroids; PQ assigns independent subspace nearest centroids (`subspace_slices(dim, levels)`). Ties break deterministically to the lowest centroid index. Dimension mismatches are rejected. For converged default (unbalanced) RK-Means and PQ fits, encoding the training embeddings reproduces the fitted base codes.
+- **Honesty caveats:**
+  - **Base codes only (no collision suffix):** Suffixes depend on the full catalog; merge newly encoded SIDs with your existing catalog and run `sid-doctor audit` / `sid-doctor repair` after merging.
+  - **Batch-only collisions:** Collision counts printed by `encode` measure collisions *within the newly encoded batch only*—new items may also collide with existing catalog items.
+  - **Embedding compatibility:** New embeddings must come from the exact same embedding model and preprocessing pipeline used to fit the codebooks; `sid-doctor` verifies vector dimension only and cannot verify model/preprocessing identity.
+  - **Balanced RK-Means caveat:** For `--balanced` codebooks (`balanced: true`), nearest-centroid encoding does not enforce training-time `ceil(n/k)` capacity constraints and may differ from capacity-constrained training assignments.
+  - **Non-converged fits caveat:** For unbalanced RK-Means and PQ fits that stop at `max_iter` before Lloyd assignments stabilize, centroids are updated after the final training assignments, so nearest-centroid encoding of training embeddings with the exported final codebooks may differ from the fitted training base codes.
+  - **Scope:** In-memory processing only; no downstream retrieval quality (Recall@K, NDCG@K, or MRR) is claimed.
+
 ### Opt-in balanced RK-Means assignment (`--balanced`)
 
 By default, `RKMeansTokenizer` uses standard unconstrained Lloyd assignment (`balanced=False`). Pass `--balanced` to `demo`, `check`, `clinc150`, or `banking77` (or `RKMeansTokenizer(..., balanced=True)` in Python) to cap each cluster at `ceil(n / k)` items at every RK-Means level:
