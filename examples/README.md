@@ -1,6 +1,6 @@
 # sid-doctor Examples & Copy-Paste Recipes
 
-Every recipe below is **CPU-only** and uses only the **Python 3.10+ standard library** (zero external dependencies). Run commands from the repository root (or replace `PYTHONPATH=src python3 -m sid_doctor` with `sid-doctor` after `pip install -e . --no-build-isolation`).
+Every recipe below is **CPU-only** and uses only the **Python 3.10+ standard library** (no runtime dependencies). Not on PyPI yet—install directly from git with `pip install git+https://github.com/deep1blue/sid-doctor.git` and replace `PYTHONPATH=src python3 -m sid_doctor` with `sid-doctor` (or for contributors working from a clone, run from the repository root or use `pip install -e . --no-build-isolation`).
 
 ---
 

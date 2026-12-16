@@ -1,0 +1,87 @@
+{
+  "benchmark": "rkmeans_scaling",
+  "code_path": "sid_doctor.tokenizer.RKMeansTokenizer.fit_transform",
+  "timing_scope": "fit_transform_only (excludes synthetic dataset generation)",
+  "data_generator": {
+    "function": "sid_doctor.data.generate_synthetic_embeddings",
+    "n_clusters": 16,
+    "cluster_std": 0.45,
+    "skew": 0.0,
+    "synthetic": true
+  },
+  "environment": {
+    "python_version": "3.12.3",
+    "platform": "Linux-7.0.0-57-generic-x86_64-with-glibc2.39",
+    "machine": "x86_64",
+    "cpu_count": 4
+  },
+  "results": [
+    {
+      "n": 300,
+      "dim": 64,
+      "L": 3,
+      "K": 24,
+      "seed": 42,
+      "max_iter": 20,
+      "wall_seconds": 1.1274,
+      "python_version": "3.12.3",
+      "platform": "Linux-7.0.0-57-generic-x86_64-with-glibc2.39"
+    },
+    {
+      "n": 1000,
+      "dim": 64,
+      "L": 3,
+      "K": 24,
+      "seed": 42,
+      "max_iter": 20,
+      "wall_seconds": 5.2705,
+      "python_version": "3.12.3",
+      "platform": "Linux-7.0.0-57-generic-x86_64-with-glibc2.39"
+    },
+    {
+      "n": 3000,
+      "dim": 64,
+      "L": 3,
+      "K": 24,
+      "seed": 42,
+      "max_iter": 20,
+      "wall_seconds": 25.0882,
+      "python_version": "3.12.3",
+      "platform": "Linux-7.0.0-57-generic-x86_64-with-glibc2.39"
+    },
+    {
+      "n": 300,
+      "dim": 384,
+      "L": 3,
+      "K": 24,
+      "seed": 42,
+      "max_iter": 20,
+      "wall_seconds": 3.61,
+      "python_version": "3.12.3",
+      "platform": "Linux-7.0.0-57-generic-x86_64-with-glibc2.39"
+    },
+    {
+      "n": 1000,
+      "dim": 384,
+      "L": 3,
+      "K": 24,
+      "seed": 42,
+      "max_iter": 20,
+      "wall_seconds": 24.6375,
+      "python_version": "3.12.3",
+      "platform": "Linux-7.0.0-57-generic-x86_64-with-glibc2.39"
+    },
+    {
+      "n": 3000,
+      "dim": 384,
+      "L": 3,
+      "K": 24,
+      "seed": 42,
+      "max_iter": 20,
+      "wall_seconds": 118.7581,
+      "python_version": "3.12.3",
+      "platform": "Linux-7.0.0-57-generic-x86_64-with-glibc2.39"
+    }
+  ],
+  "skipped": []
+}

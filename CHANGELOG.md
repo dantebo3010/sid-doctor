@@ -9,6 +9,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Measured RK-Means CPU scaling benchmark (`benchmarks/rkmeans_scaling.py`, `benchmarks/results/rkmeans_scaling.json`, `benchmarks/README.md`)**:
+  - Stdlib-only benchmark timing `RKMeansTokenizer.fit_transform` on deterministic synthetic vectors (`generate_synthetic_embeddings`) across `n=300, 1000, 3000` and `dim=64, 384` (`L=3, K=24, max_iter=20, seed=42`), recording per-config wall seconds, Python version, and platform to JSON and printing a table.
+  - Documented measured CPU timings (single run per config, synthetic vectors, pure Python; timings vary run to run: `n=300`: `1.13 s` at `dim=64`, `3.61 s` at `dim=384`; `n=1,000`: `5.27 s` at `dim=64`, `24.64 s` at `dim=384`; `n=3,000`: `25.09 s` at `dim=64`, `118.76 s` at `dim=384`) and plain-language practical limits for pure-Python execution in `benchmarks/README.md`, linked from `README.md`.
+- **One-command git install docs (`README.md`, `examples/README.md`)**:
+  - Made `pip install git+https://github.com/deep1blue/sid-doctor.git` (noting not on PyPI yet, Python >=3.10, no runtime dependencies) the primary install option while keeping the clone/editable workflow for contributors.
+
 - **External item-IDs file option (`--ids PATH`) for `check`** (`src/sid_doctor/data.py`, `src/sid_doctor/cli.py`, `src/sid_doctor/__init__.py`):
   - Added `load_item_ids` and `apply_item_ids` (stdlib-only, UTF-8, `MAX_ITEMS=50,000` cap) supporting plain text (one ID per line; strips only `\r`/`\n` line endings, preserving spaces/tabs on non-empty IDs) and `.json` (JSON list of strings) so positional embedding inputs (`.npy`, matrix JSON, numeric-only CSV) can carry real item IDs into `--export-sids`, `audit`, and `compare`.
   - Fails fast before `RKMeansTokenizer.fit_transform` on empty/whitespace-only IDs, duplicates, non-string JSON entries, count mismatches, and conflicts with inputs that already carry explicit IDs.
