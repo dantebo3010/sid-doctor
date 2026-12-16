@@ -1164,9 +1164,16 @@ def format_compare_markdown(report: CompareReport) -> str:
     return "\n".join(lines)
 
 
-def format_compare_json(report: CompareReport) -> str:
+def format_compare_json(
+    report: CompareReport,
+    *,
+    gate_evaluation: GateEvaluation | None = None,
+) -> str:
     """Serialize CompareReport as formatted JSON."""
-    return json.dumps(report.to_dict(), indent=2)
+    data = report.to_dict()
+    if gate_evaluation is not None:
+        data["gates"] = gate_evaluation.to_dict()
+    return json.dumps(data, indent=2)
 
 
 def format_repair_terminal(report: RepairReport) -> str:
@@ -1668,7 +1675,7 @@ def format_gates_terminal(evaluation: GateEvaluation) -> str:
     ]
     for res in evaluation.results:
         tag = "PASS" if res.passed else "FAIL"
-        if res.metric == "health_score":
+        if res.metric in {"health_score", "prefix1_ari", "full_code_ari"}:
             actual_str = f"{res.actual:.6g}"
             thresh_str = f"{res.threshold:.6g}"
         else:

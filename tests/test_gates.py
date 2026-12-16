@@ -13,9 +13,12 @@ from types import SimpleNamespace
 
 from sid_doctor import (
     GATE_FAILURE_EXIT_CODE,
+    PrefixAri,
     build_audit_gates,
+    build_compare_gates,
     build_diagnostic_gates,
     evaluate_gates,
+    validate_ari_threshold,
     validate_health_score_threshold,
     validate_rate_threshold,
     validate_report_dict,
@@ -24,6 +27,7 @@ from sid_doctor.cli import main
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SIDS_BEFORE = REPO_ROOT / "examples" / "sids_before.jsonl"
+SIDS_AFTER = REPO_ROOT / "examples" / "sids_after.jsonl"
 
 
 def _run_cli(args: list[str]) -> tuple[int, str, str]:
@@ -56,6 +60,48 @@ class TestGateValidationAndEvaluation(unittest.TestCase):
         for bad in (-0.1, 100.1, float("nan"), float("inf"), float("-inf"), True, False):
             with self.assertRaises(ValueError):
                 validate_health_score_threshold(bad)  # type: ignore[arg-type]
+
+    def test_validate_ari_threshold_valid_and_invalid(self) -> None:
+        self.assertIsNone(validate_ari_threshold(None, "--min-prefix1-ari"))
+        self.assertEqual(validate_ari_threshold(-1.0, "--min-prefix1-ari"), -1.0)
+        self.assertEqual(validate_ari_threshold(-0.25, "--min-prefix1-ari"), -0.25)
+        self.assertEqual(validate_ari_threshold(-0.0, "--min-prefix1-ari"), 0.0)
+        self.assertEqual(validate_ari_threshold(0.0, "--min-prefix1-ari"), 0.0)
+        self.assertEqual(validate_ari_threshold(1.0, "--min-prefix1-ari"), 1.0)
+
+        for bad in (-1.001, 1.001, float("nan"), float("inf"), float("-inf"), True, False):
+            with self.assertRaises(ValueError):
+                validate_ari_threshold(bad, "--min-prefix1-ari")  # type: ignore[arg-type]
+
+    def test_compare_gate_evaluation_mapping_nested_and_missing_prefix1(self) -> None:
+        # Mapping evaluation works cleanly
+        specs = build_compare_gates(min_prefix1_ari=0.5, min_full_code_ari=-0.2)
+        ev_map = evaluate_gates({"prefix1_ari": 0.5, "full_code_ari": -0.2}, specs)
+        self.assertTrue(ev_map.passed)
+        self.assertEqual(ev_map.failed_count, 0)
+
+        # Nested prefix_ari lookup on CompareReport-shaped object
+        cmp_obj = SimpleNamespace(
+            prefix_ari=[PrefixAri(prefix_len=2, ari=0.9), PrefixAri(prefix_len=1, ari=0.4)],
+            full_code_ari=-0.3,
+        )
+        ev_fail = evaluate_gates(cmp_obj, specs)
+        self.assertFalse(ev_fail.passed)
+        self.assertEqual(ev_fail.failed_count, 2)
+        self.assertEqual([r.actual for r in ev_fail.results], [0.4, -0.3])
+
+        # Missing prefix_len=1 raises clean ValueError (never silent pass or IndexError)
+        missing_p1 = SimpleNamespace(prefix_ari=[], full_code_ari=0.8)
+        with self.assertRaises(ValueError):
+            evaluate_gates(missing_p1, build_compare_gates(min_prefix1_ari=0.5))
+
+        # Non-finite metric raises clean ValueError (never silent pass on NaN)
+        nan_metric = SimpleNamespace(
+            prefix_ari=[PrefixAri(prefix_len=1, ari=float("nan"))],
+            full_code_ari=0.8,
+        )
+        with self.assertRaises(ValueError):
+            evaluate_gates(nan_metric, build_compare_gates(min_prefix1_ari=0.5))
 
     def test_inclusive_pass_boundaries_and_all_failures_reported(self) -> None:
         dummy_report = SimpleNamespace(
@@ -376,6 +422,197 @@ class TestEmbeddingCLIGates(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertEqual(out, "")
             self.assertIn(expected_range, err)
+
+
+class TestCompareCLIGates(unittest.TestCase):
+    def test_compare_defaults_unchanged_without_gates(self) -> None:
+        code, out, err = _run_cli(["compare", str(SIDS_BEFORE), str(SIDS_AFTER)])
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+        self.assertNotIn("Quality Gates", out)
+
+        code_j, out_j, err_j = _run_cli(
+            ["compare", str(SIDS_BEFORE), str(SIDS_AFTER), "--json"]
+        )
+        self.assertEqual(code_j, 0)
+        self.assertEqual(err_j, "")
+        data = json.loads(out_j)
+        self.assertNotIn("gates", data)
+
+    def test_compare_pass_inclusive_boundary_and_negative_threshold(self) -> None:
+        # Retrieve exact full_code_ari from examples/sids_before.jsonl vs sids_after.jsonl
+        code_j, out_j, _ = _run_cli(
+            ["compare", str(SIDS_BEFORE), str(SIDS_AFTER), "--json"]
+        )
+        self.assertEqual(code_j, 0)
+        exact_full_ari = json.loads(out_j)["full_code_ari"]
+
+        # Exact inclusive boundary passes for both gates
+        code, out, err = _run_cli(
+            [
+                "compare",
+                str(SIDS_BEFORE),
+                str(SIDS_AFTER),
+                "--min-prefix1-ari",
+                "1.0",
+                "--min-full-code-ari",
+                repr(exact_full_ari),
+            ]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+        self.assertIn("Quality Gates (PASS: 2/2 passed)", out)
+        self.assertIn("PASS  --min-prefix1-ari", out)
+        self.assertIn("PASS  --min-full-code-ari", out)
+        # ARI is not a percent - must not render '%' on gate lines
+        gate_section = out.split("Quality Gates", 1)[1]
+        self.assertNotIn("%", gate_section)
+
+        # Negative ARI thresholds in [-1, 1] are accepted
+        code_neg, out_neg, err_neg = _run_cli(
+            [
+                "compare",
+                str(SIDS_BEFORE),
+                str(SIDS_AFTER),
+                "--min-prefix1-ari",
+                "-0.5",
+                "--min-full-code-ari",
+                "-1.0",
+            ]
+        )
+        self.assertEqual(code_neg, 0)
+        self.assertEqual(err_neg, "")
+        self.assertIn("Quality Gates (PASS: 2/2 passed)", out_neg)
+
+    def test_compare_both_gates_fail_and_report_written(self) -> None:
+        # Construct two tiny catalogs with low/negative ARI so both gates fail
+        with tempfile.TemporaryDirectory() as tmp:
+            before_p = Path(tmp) / "before.jsonl"
+            after_p = Path(tmp) / "after.jsonl"
+            md_path = Path(tmp) / "compare.md"
+            before_p.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"id": "a", "sid": [0, 0]}),
+                        json.dumps({"id": "b", "sid": [0, 0]}),
+                        json.dumps({"id": "c", "sid": [1, 1]}),
+                        json.dumps({"id": "d", "sid": [1, 1]}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            after_p.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"id": "a", "sid": [0, 0]}),
+                        json.dumps({"id": "b", "sid": [1, 1]}),
+                        json.dumps({"id": "c", "sid": [0, 0]}),
+                        json.dumps({"id": "d", "sid": [1, 1]}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            code, out, err = _run_cli(
+                [
+                    "compare",
+                    str(before_p),
+                    str(after_p),
+                    "--min-prefix1-ari",
+                    "0.2",
+                    "--min-full-code-ari",
+                    "0.2",
+                    "--report",
+                    str(md_path),
+                ]
+            )
+            self.assertEqual(code, GATE_FAILURE_EXIT_CODE)
+            self.assertEqual(err, "")
+            self.assertIn("Quality Gates (FAIL: 2/2 failed)", out)
+            self.assertIn("FAIL  --min-prefix1-ari", out)
+            self.assertIn("FAIL  --min-full-code-ari", out)
+            gate_section = out.split("Quality Gates", 1)[1]
+            self.assertNotIn("%", gate_section)
+            self.assertTrue(md_path.exists())
+            self.assertIn(
+                "# sid-doctor Semantic ID Comparison",
+                md_path.read_text(encoding="utf-8"),
+            )
+
+    def test_compare_json_parseable_on_failure_and_report_stdout_stderr(self) -> None:
+        code, out, err = _run_cli(
+            [
+                "compare",
+                str(SIDS_BEFORE),
+                str(SIDS_AFTER),
+                "--min-prefix1-ari",
+                "0.80",
+                "--min-full-code-ari",
+                "0.80",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, GATE_FAILURE_EXIT_CODE)
+        self.assertEqual(err, "")
+        data = json.loads(out)
+        self.assertIn("gates", data)
+        self.assertFalse(data["gates"]["passed"])
+        self.assertEqual(data["gates"]["failed_count"], 1)
+        self.assertEqual(data["gates"]["total_count"], 2)
+        results = data["gates"]["results"]
+        self.assertTrue(results[0]["passed"])
+        self.assertEqual(results[0]["flag"], "--min-prefix1-ari")
+        self.assertEqual(results[0]["metric"], "prefix1_ari")
+        self.assertFalse(results[1]["passed"])
+        self.assertEqual(results[1]["flag"], "--min-full-code-ari")
+        self.assertEqual(results[1]["metric"], "full_code_ari")
+
+        # --report - keeps Markdown on stdout and sends gate lines to stderr
+        code_r, out_r, err_r = _run_cli(
+            [
+                "compare",
+                str(SIDS_BEFORE),
+                str(SIDS_AFTER),
+                "--min-full-code-ari",
+                "0.80",
+                "--report",
+                "-",
+            ]
+        )
+        self.assertEqual(code_r, GATE_FAILURE_EXIT_CODE)
+        self.assertIn("# sid-doctor Semantic ID Comparison", out_r)
+        self.assertNotIn("Quality Gates", out_r)
+        self.assertIn("Quality Gates (FAIL: 1/1 failed)", err_r)
+
+    def test_compare_invalid_thresholds_fail_before_file_io(self) -> None:
+        for flag, argv in [
+            (
+                "--min-prefix1-ari",
+                ["compare", "/nonexistent/before.jsonl", "/nonexistent/after.jsonl", "--min-prefix1-ari", "1.5"],
+            ),
+            (
+                "--min-prefix1-ari",
+                ["compare", "/nonexistent/before.jsonl", "/nonexistent/after.jsonl", "--min-prefix1-ari", "-1.5"],
+            ),
+            (
+                "--min-prefix1-ari",
+                ["compare", "/nonexistent/before.jsonl", "/nonexistent/after.jsonl", "--min-prefix1-ari", "nan"],
+            ),
+            (
+                "--min-full-code-ari",
+                ["compare", "/nonexistent/before.jsonl", "/nonexistent/after.jsonl", "--min-full-code-ari", "inf"],
+            ),
+            (
+                "--min-full-code-ari",
+                ["compare", "/nonexistent/before.jsonl", "/nonexistent/after.jsonl", "--min-full-code-ari=-inf"],
+            ),
+        ]:
+            code, out, err = _run_cli(argv)
+            self.assertEqual(code, 1)
+            self.assertEqual(out, "")
+            self.assertIn(flag, err)
+            self.assertIn("[-1, 1]", err)
 
 
 if __name__ == "__main__":

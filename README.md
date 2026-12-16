@@ -425,11 +425,12 @@ PYTHONPATH=src python3 -m sid_doctor evaluate \
 Optional threshold flags let CI pipelines fail on metric regressions while still emitting the full requested report/JSON/SVG/SID artifact:
 
 - **`audit`:** `--max-collision-rate FLOAT` (`[0, 1]`), `--min-codebook-utilization FLOAT` (`[0, 1]`, mean utilization), `--max-uniform-invalid-rate FLOAT` (`[0, 1]`, exact `1 - coverage`).
+- **`compare`:** `--min-prefix1-ari FLOAT` (`[-1, 1]`, prefix-1 ARI on common items), `--min-full-code-ari FLOAT` (`[-1, 1]`, full-code ARI on common items).
 - **`demo`, `check`, `clinc150`, `banking77`:** `--max-collision-rate FLOAT` (`[0, 1]`), `--min-health-score FLOAT` (`[0, 100]`), `--min-codebook-utilization FLOAT` (`[0, 1]`, mean utilization).
 - **Semantics & exit codes:** all flags default to `None` (behavior and output unchanged). Thresholds are validated as finite numbers in range before heavy work/IO. Boundaries are **inclusive-pass** (a max gate fails only when `actual > threshold`; a min gate only when `actual < threshold`), and every supplied gate is evaluated so all failures are reported. Exit codes: `0` pass (or no gates), `1` runtime/IO/validation error, `2` CLI usage error (`argparse`), **`3` quality gate failure**.
 - **Output:** reports (`--report`, `--svg`, `--export-sids`, terminal, `--json`) are still written/printed on failure. `--json` stays valid single-object JSON with an additive `"gates"` object only when gates are supplied; terminal mode appends PASS/FAIL lines (`--report -` writes gate lines to stderr).
 
-Real example run (exits `3` with full audit report printed above):
+Real example runs (each exits `3` with the full report printed above):
 
 ```bash
 PYTHONPATH=src python3 -m sid_doctor audit examples/sids_before.jsonl \
@@ -447,7 +448,20 @@ Quality Gates (FAIL: 1/3 failed)
   PASS  --max-uniform-invalid-rate  actual=0.859375 (85.94%)  threshold <= 0.9 (90.00%)
 ```
 
-- **Honesty:** thresholds are user-chosen policy, `health_score` is a heuristic summary (not a universal quality metric), and passing gates guarantees nothing about downstream Recall or NDCG.
+```bash
+PYTHONPATH=src python3 -m sid_doctor compare examples/sids_before.jsonl examples/sids_after.jsonl \
+  --min-prefix1-ari 0.80 \
+  --min-full-code-ari 0.80
+```
+
+```text
+Quality Gates (FAIL: 1/2 failed)
+--------------------------------------------------------------------
+  PASS  --min-prefix1-ari           actual=1  threshold >= 0.8
+  FAIL  --min-full-code-ari         actual=0.649682  threshold >= 0.8
+```
+
+- **Honesty:** thresholds are user-chosen policy; `health_score` is a heuristic summary (not a universal quality metric); ARI is label-permutation invariant and computed on common items only (`~0` is chance-level agreement, negative is worse than chance); stable assignments and passing gates guarantee nothing about downstream Recall or NDCG, and churn does not by itself prove a worse tokenizer.
 
 ### Custom synthetic benchmarks
 

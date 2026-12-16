@@ -1,8 +1,9 @@
-"""Opt-in CI quality gates for sid-doctor diagnostics and audits."""
+"""Opt-in CI quality gates for sid-doctor diagnostics, audits, and comparisons."""
 
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from typing import Any, Sequence
 
@@ -10,8 +11,10 @@ GATE_FAILURE_EXIT_CODE = 3
 
 GATES_HONESTY_CAVEAT = (
     "Quality-gate thresholds are user-chosen policy, not universal standards. "
-    "The 0-100 health_score is a heuristic summary, and passing gates "
-    "guarantees nothing about downstream retrieval quality (Recall/NDCG/MRR)."
+    "The 0-100 health_score is a heuristic summary, ARI is label-permutation "
+    "invariant on common items only, stable assignments do not guarantee "
+    "downstream retrieval quality (Recall/NDCG/MRR), and churn does not by "
+    "itself prove a worse tokenizer."
 )
 
 
@@ -23,7 +26,7 @@ class GateSpec:
     metric: str
     operator: str  # "<=" for max gates, ">=" for min gates
     threshold: float
-    unit: str  # "rate" or "score"
+    unit: str  # "rate", "score", or "ari"
 
 
 @dataclass(frozen=True)
@@ -90,6 +93,22 @@ def validate_health_score_threshold(
     if not math.isfinite(fval) or fval < 0.0 or fval > 100.0:
         raise ValueError(
             f"{flag} must be a finite number in [0, 100], got {value!r}."
+        )
+    return 0.0 if fval == 0.0 else fval
+
+
+def validate_ari_threshold(value: float | None, flag: str) -> float | None:
+    """Validate an optional ARI threshold is finite and in [-1, 1]."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(
+            f"{flag} must be a finite number in [-1, 1], got {value!r}."
+        )
+    fval = float(value)
+    if not math.isfinite(fval) or fval < -1.0 or fval > 1.0:
+        raise ValueError(
+            f"{flag} must be a finite number in [-1, 1], got {value!r}."
         )
     return 0.0 if fval == 0.0 else fval
 
@@ -190,16 +209,87 @@ def build_diagnostic_gates(
     return specs
 
 
+def build_compare_gates(
+    *,
+    min_prefix1_ari: float | None = None,
+    min_full_code_ari: float | None = None,
+) -> list[GateSpec]:
+    """Validate and construct churn gate specs for `sid-doctor compare`."""
+    specs: list[GateSpec] = []
+    min_p1 = validate_ari_threshold(min_prefix1_ari, "--min-prefix1-ari")
+    if min_p1 is not None:
+        specs.append(
+            GateSpec(
+                flag="--min-prefix1-ari",
+                metric="prefix1_ari",
+                operator=">=",
+                threshold=min_p1,
+                unit="ari",
+            )
+        )
+    min_full = validate_ari_threshold(min_full_code_ari, "--min-full-code-ari")
+    if min_full is not None:
+        specs.append(
+            GateSpec(
+                flag="--min-full-code-ari",
+                metric="full_code_ari",
+                operator=">=",
+                threshold=min_full,
+                unit="ari",
+            )
+        )
+    return specs
+
+
+def _read_metric(report: Any, metric: str) -> float:
+    """Resolve a scalar metric from a mapping, report attribute, or CompareReport prefix_ari."""
+    if isinstance(report, Mapping):
+        if metric not in report:
+            raise ValueError(f"Metric {metric!r} is missing from report metrics.")
+        raw = report[metric]
+    elif hasattr(report, metric):
+        raw = getattr(report, metric)
+    elif metric == "prefix1_ari" and hasattr(report, "prefix_ari"):
+        matches = [
+            entry.ari
+            for entry in report.prefix_ari
+            if getattr(entry, "prefix_len", None) == 1
+        ]
+        if len(matches) != 1:
+            raise ValueError(
+                "CompareReport must contain exactly one prefix_len=1 entry in prefix_ari "
+                f"to evaluate {metric!r}, found {len(matches)}."
+            )
+        raw = matches[0]
+    else:
+        raise ValueError(
+            f"Metric {metric!r} is not available on {type(report).__name__}."
+        )
+
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ValueError(
+            f"Metric {metric!r} has non-numeric or undefined value: {raw!r}."
+        )
+    actual = float(raw)
+    if not math.isfinite(actual):
+        raise ValueError(
+            f"Metric {metric!r} has non-finite value: {raw!r}."
+        )
+    return actual
+
+
 def evaluate_gates(report: Any, specs: Sequence[GateSpec]) -> GateEvaluation:
     """Evaluate all supplied gates against report metrics (inclusive-pass boundary).
 
+    Accepts a report object (AuditReport, DiagnosticReport, CompareReport, namespace)
+    or a metric mapping.
     A max gate (`<=`) fails only when actual > threshold.
     A min gate (`>=`) fails only when actual < threshold.
     Every supplied gate is evaluated so all failures are reported.
     """
     results: list[GateResult] = []
     for spec in specs:
-        actual = float(getattr(report, spec.metric))
+        actual = _read_metric(report, spec.metric)
         if spec.operator == "<=":
             passed = not (actual > spec.threshold)
         elif spec.operator == ">=":

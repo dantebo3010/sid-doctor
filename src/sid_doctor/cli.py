@@ -25,6 +25,7 @@ from .gates import (
     GATE_FAILURE_EXIT_CODE,
     GateEvaluation,
     build_audit_gates,
+    build_compare_gates,
     build_diagnostic_gates,
     evaluate_gates,
 )
@@ -406,6 +407,32 @@ def _add_audit_gate_args(subparser: argparse.ArgumentParser) -> None:
         help=(
             "Opt-in CI gate: fail (exit 3) if exact uniform unconstrained invalid rate "
             "(1 - coverage) > FLOAT (finite number in [0, 1]; inclusive pass)."
+        ),
+    )
+
+
+def _add_compare_gate_args(subparser: argparse.ArgumentParser) -> None:
+    """Attach opt-in CI churn-gate flags to `sid-doctor compare`."""
+    subparser.add_argument(
+        "--min-prefix1-ari",
+        type=float,
+        default=None,
+        metavar="FLOAT",
+        help=(
+            "Opt-in CI churn gate: fail (exit 3) if prefix-1 ARI (on common items) "
+            "< FLOAT (finite number in [-1, 1]; inclusive pass; label-permutation "
+            "invariant; user-chosen policy)."
+        ),
+    )
+    subparser.add_argument(
+        "--min-full-code-ari",
+        type=float,
+        default=None,
+        metavar="FLOAT",
+        help=(
+            "Opt-in CI churn gate: fail (exit 3) if full-code ARI (on common items) "
+            "< FLOAT (finite number in [-1, 1]; inclusive pass; label-permutation "
+            "invariant; user-chosen policy)."
         ),
     )
 
@@ -899,6 +926,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="Write a Markdown comparison report to PATH (use '-' for stdout).",
     )
+    _add_compare_gate_args(compare)
 
     # `sid-doctor repair`
     repair = subparsers.add_parser(
@@ -1237,20 +1265,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0 if (gate_eval is None or gate_eval.passed) else GATE_FAILURE_EXIT_CODE
 
         if args.command == "compare":
+            gate_specs = build_compare_gates(
+                min_prefix1_ari=args.min_prefix1_ari,
+                min_full_code_ari=args.min_full_code_ari,
+            )
             t0 = time.perf_counter()
             before_cat = load_sids(args.before)
             after_cat = load_sids(args.after)
             cmp_rep = compare_sids(before_cat, after_cat)
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             cmp_rep = replace(cmp_rep, runtime_ms=elapsed_ms)
+            gate_eval = evaluate_gates(cmp_rep, gate_specs) if gate_specs else None
             _emit_text_report(
                 format_compare_terminal(cmp_rep),
                 format_compare_markdown(cmp_rep),
-                format_compare_json(cmp_rep),
+                format_compare_json(cmp_rep, gate_evaluation=gate_eval),
                 as_json=args.json,
                 report_path=args.report,
+                gate_evaluation=gate_eval,
             )
-            return 0
+            return 0 if (gate_eval is None or gate_eval.passed) else GATE_FAILURE_EXIT_CODE
 
         if args.command == "repair":
             rep_report = repair_sid_file(
