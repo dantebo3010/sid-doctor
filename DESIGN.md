@@ -12,13 +12,14 @@ src/sid_doctor/
 ├── sidfiles.py      # Pre-computed SID file parser (.json, .jsonl/.ndjson, .csv) & JSONL export
 ├── audit.py         # Exact pre-computed SID audit & before/after comparison metrics
 ├── repair.py        # Deterministic collision-suffix repair & exact cost report
+├── diff.py          # Strict schema-validated diff between two --json DiagnosticReports
 ├── clinc150.py      # Reproducible CLINC150 fetcher/cache/parser + deterministic hashed TF-IDF
 ├── calculator.py    # Uniform-random occupancy codebook size planner (reference baseline)
 ├── tokenizer.py     # Residual K-Means (RK-Means) SID tokenizer with collision suffix
 ├── trie.py          # PrefixTrie for valid SID membership & trie-constrained decoding
 ├── diagnostics.py   # Metric computations, 0-100 health score, plain-English findings
 ├── report.py        # ASCII terminal formatter, Markdown report card, SVG visual, JSON serializer
-└── cli.py           # argparse CLI (`demo`, `check`, `clinc150`, `plan`, `audit`, `compare`, `repair`)
+└── cli.py           # argparse CLI (`demo`, `check`, `clinc150`, `plan`, `audit`, `compare`, `repair`, `diff`)
 ```
 
 ## 1. Data & Safety Caps (`data.py`)
@@ -126,3 +127,11 @@ Provides an honest, deterministic uniqueness-repair path for existing semantic I
 - **Path & format safety (validated before loading input):** `--out` must have a `.jsonl` or `.ndjson` extension, refuses to overwrite the input file (checked via `os.path.samefile` and resolved paths, even with `--force`), and refuses to overwrite an existing `--out` unless `--force` is passed.
 - **Deterministic suffixing:** sorts `(item_id, base_code)` pairs lexicographically by `item_id` and appends one 0-based within-bucket rank token (`0, 1, 2, ...`) to every item so all repaired codes have consistent length `L + 1` and both assigned codes and emitted row order are invariant to input row order. Post-repair uniqueness (`unique_repaired_codes == n_items`, `1.0`) is verified in code before writing JSONL.
 - **Exact cost report & caveats:** reports `n_items`, `levels_before`/`levels_after`, `unique_base_codes`, `pre_repair_collision_rate = (n - unique) / n`, `colliding_buckets`, `max_bucket_size`, `suffix_vocab_size = max_bucket_size`, `items_needing_nonzero_suffix`, `colliding_item_fraction`, `extra_tokens_total = n_items`, and `post_repair_uniqueness = 1.0`. Explicitly discloses that within-bucket item-ID ordering is deterministic but semantically arbitrary, suffix repair guarantees unique IDs only (does not fix semantic crowding; the suffix token is hard to predict from a query), and no downstream retrieval quality is claimed.
+
+## 8. Diagnostic Report Diff (`diff.py`)
+
+Compares two saved `--json` `DiagnosticReport` files (`before`, `after`) from `demo`, `check`, or `clinc150` using only the Python standard library:
+
+- **Strict validation:** `load_diagnostic_report` / `validate_report_dict` rejects missing/directory/non-UTF-8/malformed JSON inputs, missing required fields, wrong types (rejecting booleans as numbers/ints), and non-finite floats (`NaN`/`Inf`). Optional fields (`runtime_ms`, `balanced`, `metadata`) are handled gracefully when absent in older reports.
+- **Exact `after - before` deltas:** computes exact numeric deltas for scalar metrics, elementwise per-level lists (`dead_codes_per_level`, `codebook_utilization_per_level`, `reconstruction_error_per_level`, marked `comparable=False` with a length-mismatch reason when `levels` differ), and key-aligned `score_breakdown` heuristic penalties.
+- **Warnings & honesty caveats:** emits config-change warnings whenever `source`, `n_items`, `levels`, `codebook_size`, `balanced`, `decoding_samples`, or `decoding_temperature` differ; notes that sampled invalid-ID rates depend on `decoding_samples`, `decoding_temperature`, and RNG seed; and states explicitly that `diff` issues no better/worse verdict, `health_score` is heuristic only, and no downstream Recall/NDCG/MRR claim is made. Formatted in ASCII, Markdown (`--report PATH`), and JSON (`--json`).

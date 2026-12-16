@@ -362,6 +362,21 @@ PYTHONPATH=src python3 -m sid_doctor check --input embeddings.npy --levels 3 --c
 - **Honest caveats:** Per-level capacity caps bound **per-level** cluster size only. Balanced assignment does **not** guarantee unique full semantic IDs (tokens across levels can still combine into collisions), does **not** guarantee better reconstruction (expect an MSE trade-off), and makes **no** downstream Recall/MRR/NDCG/quality claim.
 - **Measured synthetic CPU comparison** (`PYTHONPATH=src python3 -m sid_doctor demo --seed 42` vs. `demo --seed 42 --balanced`; synthetic Gaussians, `300` items, `16` dims, `8` clusters, `skew=0.9`, `L=3`, `K=12`, `max_iter=20`, `seed=42`, `500` samples, `temp=0.7`): `--balanced` lowered L0 prefix imbalance from `2.04x` (`3.36/3.58` bits) to `1.00x` (`3.58/3.58` bits, cap `25` per cluster), while pre-suffix collisions rose from `10.67%` (`32/300`, max bucket `3`) to `21.67%` (`65/300`, max bucket `9`), final MSE rose from `1.6016` to `3.1508`, and Health Score moved from `81.7` to `75.7`.
 
+### Diff two diagnostic JSON reports (`diff`)
+
+Compare two saved `--json` `DiagnosticReport` files from `demo`, `check`, or `clinc150` (distinct from `compare`, which compares pre-computed SID files):
+
+```bash
+PYTHONPATH=src python3 -m sid_doctor demo --seed 42 --json > /tmp/before.json
+PYTHONPATH=src python3 -m sid_doctor demo --seed 42 --balanced --json > /tmp/after.json
+PYTHONPATH=src python3 -m sid_doctor diff /tmp/before.json /tmp/after.json
+PYTHONPATH=src python3 -m sid_doctor diff /tmp/before.json /tmp/after.json --report diff.md --json
+```
+
+- **What it reports:** strictly validates both JSON files and computes exact `after - before` deltas for scalar metrics, per-level lists (marked non-comparable if `levels` differ), and heuristic `score_breakdown` penalties, with ASCII, `--json`, and `--report PATH` (Markdown, `-` for stdout) outputs.
+- **Config-change warnings & caveats:** warns when `source`, `n_items`, `levels`, `codebook_size`, `balanced`, `decoding_samples`, or `decoding_temperature` differ across runs, and notes that sampled invalid-ID rates depend on `decoding_samples`, `decoding_temperature`, and RNG seed.
+- **Honesty:** reports numeric deltas only—no better/worse verdict, `health_score` is the existing `sid-doctor` heuristic summary only, and no downstream retrieval quality (Recall/NDCG/MRR) is claimed.
+
 ### Custom synthetic benchmarks
 
 ```bash
@@ -412,7 +427,6 @@ Grades: **A** (`>=85`), **B** (`>=70`), **C** (`>=55`), **D** (`>=40`), **F** (`
 
 Planned improvements, scoped to keeping `sid-doctor` lightweight and honest:
 
-- **Side-by-side diagnostic run diffing:** diff two embedding diagnostic JSON reports (e.g., `K=16` vs. `K=32`, or before/after codebook tweaks).
 - **Optional NumPy acceleration:** keep the zero-dependency stdlib path as default while allowing an optional fast path for larger catalogs (>50k items).
 - **CI test workflow:** add automated multi-version Python testing once the repo enables GitHub Actions.
 

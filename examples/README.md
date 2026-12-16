@@ -343,6 +343,29 @@ Measured output highlights on the tiny synthetic illustration files:
 - `compare examples/sids_before.jsonl examples/sids_after.jsonl`: `11` common items (`1` only in before, `1` only in after), `Prefix length 1 ARI = +1.0000`, `Prefix length 2 ARI = +1.0000`, `Full-code ARI = +0.6497`, `Exact full-code match = 0.00% (0/11)` (relabeling caveat), `Full-code pair retention: before=4, after=2, both=2 | P=1.0000, R=0.5000, F1=0.6667`.
 - `repair examples/sids_before.jsonl --out /tmp/sids_repaired.jsonl`: `12` items, `L = 3 -> 4`, `9/12` unique base codes (`25.00%` pre-repair collision rate), `2` colliding buckets, max bucket `3`, suffix vocabulary size `3` (`0..2`), `3/12` items needing a nonzero suffix, `41.67%` (`5/12`) items in colliding buckets, `12` extra tokens total, and verified `100.00%` (`12/12`) post-repair uniqueness. Auditing `/tmp/sids_repaired.jsonl` with `--codebook-sizes 4,4,4,3` confirms `0.00%` collisions (`12/12` unique). Note: suffix repair guarantees unique IDs only; the item-ID suffix order is deterministic but semantically arbitrary, does not fix semantic crowding, and carries no downstream retrieval quality claim.
 
+---
+
+## 7. Diff Two Diagnostic JSON Reports (`diff`)
+
+Compare two saved `--json` `DiagnosticReport` files from `demo`, `check`, or `clinc150` (distinct from `compare`, which compares pre-computed SID files):
+
+```bash
+PYTHONPATH=src python3 -m sid_doctor demo --seed 42 --json > /tmp/sid_demo_before.json
+PYTHONPATH=src python3 -m sid_doctor demo --seed 42 --balanced --json > /tmp/sid_demo_after.json
+PYTHONPATH=src python3 -m sid_doctor diff /tmp/sid_demo_before.json /tmp/sid_demo_after.json
+PYTHONPATH=src python3 -m sid_doctor diff /tmp/sid_demo_before.json /tmp/sid_demo_after.json --report -
+PYTHONPATH=src python3 -m sid_doctor diff /tmp/sid_demo_before.json /tmp/sid_demo_after.json --json
+rm -f /tmp/sid_demo_before.json /tmp/sid_demo_after.json
+```
+
+Measured output highlights (`synthetic`, `N=300`, `L=3`, `K=12`, `seed=42`, `500` decoding samples, `temp=0.7`; standard vs. `--balanced`):
+- **Config-change warning:** `balanced differs (before=False, after=True); deltas may not be apples-to-apples.` (`diff` also warns on changes to `source`, `n_items`, `levels`, `codebook_size`, `decoding_samples`, or `decoding_temperature`.)
+- **Collisions & buckets (`after - before`):** `unique_base_codes` `268 -> 235` (`-33`), `collision_count` `32 -> 65` (`+33`), `collision_rate` `0.1067 -> 0.2167` (`+0.1100`), `colliding_item_rate` `0.1967 -> 0.3367` (`+0.1400`), `max_bucket_size` `3 -> 9` (`+6`).
+- **Prefix balance & reconstruction:** `prefix_imbalance` `2.0408 -> 1.0000` (`-1.0408`), `prefix_entropy_normalized` `0.9379 -> 1.0000` (`+0.0621`), `final_relative_mse` `0.0631 -> 0.1242` (`+0.0610`), `reconstruction_error_per_level` L0 `2.9881 -> 5.6155` (`+2.6274`), L1 `2.2205 -> 4.2016` (`+1.9811`), L2 `1.6016 -> 3.1508` (`+1.5492`).
+- **Coverage & sampled invalid-ID rates:** `catalog_coverage` `0.1551 -> 0.1360` (`-0.0191`), `unconstrained_uniform_invalid_rate` `0.8460 -> 0.8780` (`+0.0320`), `unconstrained_temp_invalid_rate` `0.6920 -> 0.8680` (`+0.1760`), `trie_constrained_invalid_rate` `0.0000 -> 0.0000` (`+0.0000`).
+- **Heuristic health score & penalties:** `health_score` `81.7 -> 75.7` (`-6.0`, Grade `B -> B`); `score_breakdown` deltas: `collision_penalty` `+6.60`, `imbalance_penalty` `-2.16`, `recon_mse_penalty` `+1.22`, `invalid_id_penalty` `+0.32`, `dead_codes_penalty` `+0.00`.
+- **Honesty & sampling caveats:** `diff` reports exact numeric deltas (`after - before`) only—it issues **no better/worse verdict**, `health_score` is the existing `sid-doctor` heuristic summary only, sampled invalid-ID rates depend on `decoding_samples`, `decoding_temperature`, and RNG seed, and no downstream retrieval quality (Recall/NDCG/MRR) is claimed.
+
 ### Checked-In Example Artifacts
 
 - [`sids_before.jsonl`](sids_before.jsonl), [`sids_after.jsonl`](sids_after.jsonl) — tiny 12-item synthetic SID illustrations for `audit` and `compare`

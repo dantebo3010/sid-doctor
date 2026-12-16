@@ -15,6 +15,7 @@ from .calculator import plan_codebook
 from .clinc150 import DEFAULT_CACHE_DIR, load_clinc150_catalog
 from .data import apply_item_ids, generate_synthetic_embeddings, load_embeddings, load_item_ids
 from .diagnostics import DiagnosticReport, diagnose
+from .diff import diff_report_files
 from .repair import repair_sid_file
 from .report import (
     format_audit_json,
@@ -24,6 +25,9 @@ from .report import (
     format_compare_json,
     format_compare_markdown,
     format_compare_terminal,
+    format_diff_json,
+    format_diff_markdown,
+    format_diff_terminal,
     format_json,
     format_markdown,
     format_plan_json,
@@ -677,6 +681,34 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write a Markdown repair cost report card to PATH (use '-' for stdout).",
     )
 
+    # `sid-doctor diff`
+    diff = subparsers.add_parser(
+        "diff",
+        help="Diff two saved --json DiagnosticReport files (exact after - before deltas).",
+    )
+    diff.add_argument(
+        "before",
+        type=str,
+        help="Path to baseline ('before') --json DiagnosticReport file.",
+    )
+    diff.add_argument(
+        "after",
+        type=str,
+        help="Path to candidate ('after') --json DiagnosticReport file.",
+    )
+    diff.add_argument(
+        "--json",
+        action="store_true",
+        help="Output diff report as machine-readable JSON.",
+    )
+    diff.add_argument(
+        "--report",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help="Write a Markdown diff report to PATH (use '-' for stdout).",
+    )
+
     return parser
 
 
@@ -848,6 +880,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 format_repair_terminal(rep_report),
                 format_repair_markdown(rep_report),
                 format_repair_json(rep_report),
+                as_json=args.json,
+                report_path=args.report,
+            )
+            return 0
+
+        if args.command == "diff":
+            diff_rep = diff_report_files(args.before, args.after)
+            _emit_text_report(
+                format_diff_terminal(diff_rep),
+                format_diff_markdown(diff_rep),
+                format_diff_json(diff_rep),
                 as_json=args.json,
                 report_path=args.report,
             )

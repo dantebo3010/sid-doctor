@@ -8,6 +8,7 @@ import json
 from .audit import AuditReport, CompareReport, PairRetention
 from .calculator import CodebookEstimate, PlanResult
 from .diagnostics import DiagnosticReport
+from .diff import DiffReport, INT_SCALAR_METRICS
 from .repair import RepairReport
 
 
@@ -1200,4 +1201,224 @@ def format_repair_markdown(report: RepairReport) -> str:
 
 def format_repair_json(report: RepairReport) -> str:
     """Serialize RepairReport as formatted JSON."""
+    return json.dumps(report.to_dict(), indent=2)
+
+
+def _fmt_diff_assignment(balanced: bool | None) -> str:
+    if balanced is None:
+        return "unspecified"
+    return "balanced" if balanced else "standard"
+
+
+def _fmt_diff_value(metric: str, val: int | float) -> str:
+    if metric in INT_SCALAR_METRICS or (isinstance(val, int) and not isinstance(val, bool)):
+        return f"{int(val)}"
+    if metric == "health_score":
+        return f"{val:.1f}"
+    return f"{val:.4f}"
+
+
+def _fmt_diff_delta(metric: str, val: int | float) -> str:
+    if metric in INT_SCALAR_METRICS or (isinstance(val, int) and not isinstance(val, bool)):
+        return f"{int(val):+d}"
+    if metric == "health_score":
+        return f"{val:+.1f}"
+    return f"{val:+.4f}"
+
+
+def _diff_metric_label(metric: str) -> str:
+    if metric == "health_score":
+        return "health_score (heuristic)"
+    return metric
+
+
+def format_diff_terminal(report: DiffReport) -> str:
+    """Render a terminal diff table for `sid-doctor diff`."""
+    lines: list[str] = []
+    lines.append("=" * 78)
+    lines.append("  sid-doctor  |  Diagnostic Report Diff (after - before)")
+    lines.append("=" * 78)
+    lines.append(
+        f"Before : {report.before.path} "
+        f"(source={report.before.source}, n={report.before.n_items}, "
+        f"L={report.before.levels}, K={report.before.codebook_size}, "
+        f"assignment={_fmt_diff_assignment(report.before.balanced)})"
+    )
+    lines.append(
+        f"After  : {report.after.path} "
+        f"(source={report.after.source}, n={report.after.n_items}, "
+        f"L={report.after.levels}, K={report.after.codebook_size}, "
+        f"assignment={_fmt_diff_assignment(report.after.balanced)})"
+    )
+    lines.append(
+        f"Samples: before={report.before.decoding_samples} (temp={report.before.decoding_temperature:g}) | "
+        f"after={report.after.decoding_samples} (temp={report.after.decoding_temperature:g}) | "
+        f"Runtime: {report.runtime_ms:.1f} ms"
+    )
+    lines.append("")
+
+    if report.warnings:
+        lines.append("Config-Change Warnings (deltas may not be apples-to-apples)")
+        lines.append("-" * 78)
+        for warning in report.warnings:
+            lines.append(f"  ! {warning}")
+        lines.append("")
+
+    lines.append("Scalar Metric Deltas (after - before)")
+    lines.append("-" * 78)
+    lines.append(f"  {'Metric':<36} {'Before':>11} {'After':>11} {'Delta':>12}")
+    lines.append(f"  {'-' * 36} {'-' * 11} {'-' * 11} {'-' * 12}")
+    for item in report.scalar_deltas:
+        label = _diff_metric_label(item.metric)
+        b_str = _fmt_diff_value(item.metric, item.before)
+        a_str = _fmt_diff_value(item.metric, item.after)
+        d_str = _fmt_diff_delta(item.metric, item.delta)
+        lines.append(f"  {label:<36} {b_str:>11} {a_str:>11} {d_str:>12}")
+    lines.append("")
+
+    lines.append("Per-Level Deltas (after - before)")
+    lines.append("-" * 78)
+    for pl in report.per_level_diffs:
+        lines.append(f"  {pl.metric}:")
+        if not pl.comparable or pl.deltas is None:
+            lines.append(f"    Not comparable ({pl.reason}).")
+            continue
+        for lvl, (b_v, a_v, d_v) in enumerate(zip(pl.before, pl.after, pl.deltas)):
+            is_int = pl.metric == "dead_codes_per_level"
+            if is_int:
+                lines.append(
+                    f"    Level {lvl:<3} : {int(b_v):>10d} -> {int(a_v):>10d}  (delta {int(d_v):+d})"
+                )
+            else:
+                lines.append(
+                    f"    Level {lvl:<3} : {b_v:>10.4f} -> {a_v:>10.4f}  (delta {d_v:+.4f})"
+                )
+    lines.append("")
+
+    lines.append("Score Breakdown Deltas (Heuristic Penalties, after - before)")
+    lines.append("-" * 78)
+    if report.score_breakdown_diff.deltas:
+        lines.append(f"  {'Penalty':<36} {'Before':>11} {'After':>11} {'Delta':>12}")
+        lines.append(f"  {'-' * 36} {'-' * 11} {'-' * 11} {'-' * 12}")
+        for item in report.score_breakdown_diff.deltas:
+            lines.append(
+                f"  {item.metric:<36} {item.before:>11.2f} {item.after:>11.2f} {item.delta:>+12.2f}"
+            )
+    else:
+        lines.append("  No common score_breakdown penalty keys.")
+    if report.score_breakdown_diff.only_in_before:
+        lines.append(
+            "  Only in before: " + ", ".join(report.score_breakdown_diff.only_in_before)
+        )
+    if report.score_breakdown_diff.only_in_after:
+        lines.append(
+            "  Only in after : " + ", ".join(report.score_breakdown_diff.only_in_after)
+        )
+    lines.append("")
+
+    lines.append("Notes & Caveats")
+    lines.append("-" * 78)
+    lines.append(f"  * {report.honesty_caveat}")
+    lines.append(f"  * {report.sampling_note}")
+    lines.append("=" * 78)
+    return "\n".join(lines)
+
+
+def format_diff_markdown(report: DiffReport) -> str:
+    """Render a Markdown diff report for `sid-doctor diff --report`."""
+    lines: list[str] = []
+    lines.append("# sid-doctor Diagnostic Report Diff")
+    lines.append("")
+    lines.append(
+        f"- **Before:** `{report.before.path}` "
+        f"(source: `{report.before.source}`, items: {report.before.n_items:,}, "
+        f"L={report.before.levels}, K={report.before.codebook_size}, "
+        f"assignment: {_fmt_diff_assignment(report.before.balanced)}, "
+        f"samples: {report.before.decoding_samples}, temp: {report.before.decoding_temperature:g})"
+    )
+    lines.append(
+        f"- **After:** `{report.after.path}` "
+        f"(source: `{report.after.source}`, items: {report.after.n_items:,}, "
+        f"L={report.after.levels}, K={report.after.codebook_size}, "
+        f"assignment: {_fmt_diff_assignment(report.after.balanced)}, "
+        f"samples: {report.after.decoding_samples}, temp: {report.after.decoding_temperature:g})"
+    )
+    lines.append(f"- **Runtime:** {report.runtime_ms:.2f} ms")
+    lines.append("")
+
+    if report.warnings:
+        lines.append("## Config-Change Warnings")
+        lines.append("")
+        lines.append("> **Warning:** Configuration differs between reports; deltas may not be apples-to-apples.")
+        lines.append("")
+        for warning in report.warnings:
+            lines.append(f"- {warning}")
+        lines.append("")
+
+    lines.append("## Scalar Metric Deltas (`after - before`)")
+    lines.append("")
+    lines.append("| Metric | Before | After | Delta |")
+    lines.append("| --- | ---: | ---: | ---: |")
+    for item in report.scalar_deltas:
+        label = _diff_metric_label(item.metric)
+        b_str = _fmt_diff_value(item.metric, item.before)
+        a_str = _fmt_diff_value(item.metric, item.after)
+        d_str = _fmt_diff_delta(item.metric, item.delta)
+        lines.append(f"| `{label}` | {b_str} | {a_str} | {d_str} |")
+    lines.append("")
+
+    lines.append("## Per-Level Deltas (`after - before`)")
+    lines.append("")
+    for pl in report.per_level_diffs:
+        lines.append(f"### `{pl.metric}`")
+        lines.append("")
+        if not pl.comparable or pl.deltas is None:
+            lines.append(f"_Not comparable ({pl.reason})._")
+            lines.append("")
+            continue
+        lines.append("| Level | Before | After | Delta |")
+        lines.append("| ---: | ---: | ---: | ---: |")
+        is_int = pl.metric == "dead_codes_per_level"
+        for lvl, (b_v, a_v, d_v) in enumerate(zip(pl.before, pl.after, pl.deltas)):
+            if is_int:
+                lines.append(f"| {lvl} | {int(b_v)} | {int(a_v)} | {int(d_v):+d} |")
+            else:
+                lines.append(f"| {lvl} | {b_v:.4f} | {a_v:.4f} | {d_v:+.4f} |")
+        lines.append("")
+
+    lines.append("## Score Breakdown Deltas (Heuristic Penalties)")
+    lines.append("")
+    if report.score_breakdown_diff.deltas:
+        lines.append("| Penalty | Before | After | Delta |")
+        lines.append("| --- | ---: | ---: | ---: |")
+        for item in report.score_breakdown_diff.deltas:
+            lines.append(
+                f"| `{item.metric}` | {item.before:.2f} | {item.after:.2f} | {item.delta:+.2f} |"
+            )
+    else:
+        lines.append("_No common `score_breakdown` penalty keys._")
+    if report.score_breakdown_diff.only_in_before:
+        lines.append("")
+        lines.append(
+            "- **Only in before:** "
+            + ", ".join(f"`{k}`" for k in report.score_breakdown_diff.only_in_before)
+        )
+    if report.score_breakdown_diff.only_in_after:
+        lines.append("")
+        lines.append(
+            "- **Only in after:** "
+            + ", ".join(f"`{k}`" for k in report.score_breakdown_diff.only_in_after)
+        )
+    lines.append("")
+
+    lines.append("## Notes & Caveats")
+    lines.append("")
+    lines.append(f"- {report.honesty_caveat}")
+    lines.append(f"- {report.sampling_note}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def format_diff_json(report: DiffReport) -> str:
+    """Serialize DiffReport as formatted JSON."""
     return json.dumps(report.to_dict(), indent=2)
