@@ -464,6 +464,7 @@ Thresholds are user-chosen policy; `health_score` is heuristic only; ARI is labe
 
 ### Checked-In Example Artifacts
 
+- [`python_api.py`](python_api.py) — offline, stdlib-only end-to-end Python API example on tiny synthetic data (see [`../PYTHON_API.md`](../PYTHON_API.md))
 - [`sids_before.jsonl`](sids_before.jsonl), [`sids_after.jsonl`](sids_after.jsonl) — tiny 12-item synthetic SID illustrations for `audit` and `compare`
 - [`predictions_cce.jsonl`](predictions_cce.jsonl) — tiny 5-query synthetic predictions illustration paired with `sids_before.jsonl` for `evaluate` (CCE)
 - [`sids-before-audit.svg`](sids-before-audit.svg) — data-driven exact audit SVG generated from `audit examples/sids_before.jsonl --codebook-size 4 --svg examples/sids-before-audit.svg`
@@ -472,4 +473,4 @@ Thresholds are user-chosen policy; `health_score` is heuristic only; ARI is labe
 - [`clinc150-health.svg`](clinc150-health.svg) — data-driven SVG diagnostic summary from `clinc150`
 - [`e2-partition-ambiguity.svg`](e2-partition-ambiguity.svg) — E2 partition-ambiguity summary visual (see [`../experiments/README.md`](../experiments/README.md))
 
-See also: [`../README.md`](../README.md) · [`../DESIGN.md`](../DESIGN.md) · [`../experiments/README.md`](../experiments/README.md)
+See also: [`../README.md`](../README.md) · [`../PYTHON_API.md`](../PYTHON_API.md) · [`../DESIGN.md`](../DESIGN.md) · [`../experiments/README.md`](../experiments/README.md)

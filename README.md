@@ -480,6 +480,10 @@ PYTHONPATH=src python3 -m sid_doctor demo --svg /tmp/sid_doctor_demo.svg
 PYTHONPATH=src python3 -m sid_doctor check --input embeddings.json --levels 3 --codebook-size 16 --svg /tmp/sid_doctor_check.svg
 ```
 
+### Python API
+
+Using `sid-doctor` from a notebook or Python script? See [`PYTHON_API.md`](PYTHON_API.md) for the documented public API (`diagnose`, `audit_sids`, `compare_sids`, `repair_sids`, `plan_codebook`, `evaluate_predictions`, `evaluate_gates`, and file loaders) and [`examples/python_api.py`](examples/python_api.py) for an end-to-end offline synthetic example.
+
 ## Health Score Formula (0–100)
 
 The health score is a transparent, heuristic starting point—not an absolute truth. It starts at **100** and subtracts five bounded penalties:

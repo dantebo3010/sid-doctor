@@ -9,6 +9,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Public Python API guide & runnable example (`PYTHON_API.md`, `examples/python_api.py`, `tests/test_python_api_example.py`)**:
+  - Added `PYTHON_API.md` documenting the top-level `sid_doctor` exports across embedding diagnostics, exact SID audit/compare/repair, uniform-random codebook planning, collision-corrected evaluation (CCE), opt-in quality gates, and file loaders, including real signatures, return fields, verified snippets, and honesty caveats.
+  - Added offline, deterministic, stdlib-only `examples/python_api.py` demonstrating the end-to-end library loop on tiny synthetic data (`60` items, `12` dims, `6` skewed clusters, `L=3, K=6`), plus unit tests in `tests/test_python_api_example.py` checking output determinism and that documented top-level exports exist in `sid_doctor.__all__`.
+  - Linked `PYTHON_API.md` from `README.md` and `examples/README.md`.
+
 - **Opt-in CI quality gates (`src/sid_doctor/gates.py`, `src/sid_doctor/cli.py`, `src/sid_doctor/report.py`, `src/sid_doctor/__init__.py`, `tests/test_gates.py`)**:
   - Added optional threshold flags: `--max-collision-rate`, `--min-codebook-utilization`, and `--max-uniform-invalid-rate` on `audit`; `--min-prefix1-ari` and `--min-full-code-ari` on `compare` (churn gates over common items); `--max-collision-rate`, `--min-health-score`, and `--min-codebook-utilization` on `demo`, `check`, `clinc150`, and `banking77` (all default `None`, leaving default behavior and outputs unchanged).
   - Validates finite ranges (`[0, 1]` for rates, `[0, 100]` for health score, `[-1, 1]` for ARI) before heavy work/IO (exit `1`), evaluates all supplied gates with inclusive-pass boundaries (supporting report attributes, metric mappings, and nested `CompareReport.prefix_ari` lookup), emits all requested reports/JSON/SVG/SID artifacts even on failure, appends PASS/FAIL lines in terminal mode (`stderr` for `--report -`; ARI rendered without `%`), includes an additive `"gates"` object in `--json` only when gates are supplied, and exits with distinct code `3` (`GATE_FAILURE_EXIT_CODE`) on gate failure (`0` pass, `1` runtime/IO/validation error, `2` argparse usage error).

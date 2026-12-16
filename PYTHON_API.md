@@ -1,0 +1,266 @@
+# sid-doctor Python API Guide
+
+`sid-doctor` exports a public, CPU-only, Python 3.10+ standard-library-only API from the top-level `sid_doctor` package (`src/sid_doctor/__init__.py`). Every function and class below runs offline with zero runtime dependencies.
+
+For a complete runnable script covering the core library loop, see [`examples/python_api.py`](examples/python_api.py).
+
+---
+
+## Install & Import
+
+Not on PyPI yet—install directly from git or run from a checkout:
+
+```bash
+pip install git+https://github.com/deep1blue/sid-doctor.git
+```
+
+Or from a local clone without installing:
+
+```bash
+PYTHONPATH=src python3 examples/python_api.py
+```
+
+All public symbols documented in this guide are imported directly from `sid_doctor`:
+
+```python
+import sid_doctor
+```
+
+---
+
+## Quickstart
+
+This snippet (adapted from [`examples/python_api.py`](examples/python_api.py)) generates tiny synthetic embeddings, tokenizes them with Residual K-Means, runs diagnostics, and prints the resulting metrics:
+
+```python
+from sid_doctor import RKMeansTokenizer, diagnose, generate_synthetic_embeddings
+
+dataset = generate_synthetic_embeddings(
+    n_items=60, dim=12, n_clusters=6, cluster_std=0.45, skew=0.8, seed=42
+)
+tok = RKMeansTokenizer(levels=3, codebook_size=6, max_iter=20, seed=42).fit_transform(dataset)
+diag = diagnose(tok, n_samples=200, temperature=0.7, seed=42)
+
+print(f"health_score={diag.health_score}/100 (grade={diag.health_grade})")
+print(f"pre_suffix_collisions={diag.collision_count}/{diag.n_items} ({diag.collision_rate:.2%})")
+print(
+    f"invalid_rate: uniform={diag.unconstrained_uniform_invalid_rate:.2%}, "
+    f"trie={diag.trie_constrained_invalid_rate:.2%}"
+)
+```
+
+Actual output from running `PYTHONPATH=src python3 examples/python_api.py` on that exact synthetic setup (`60` items, `12` dims, `6` skewed Gaussian clusters, `cluster_std=0.45`, `skew=0.8`, `L=3`, `K=6`, `max_iter=20`, `seed=42`, `n_samples=200`, `temperature=0.7`):
+
+```text
+[2] Diagnostics (L=3, K=6, seed=42):
+    health_score=75.4/100 (grade=B)
+    pre_suffix_collisions=14/60 (23.33%), max_bucket=3
+    mean_codebook_utilization=100.00%
+    mse=19.4194 -> 1.1879 (final_relative_mse=0.0612)
+    invalid_rate: uniform=78.50%, temp=69.00%, trie=0.00%
+```
+
+---
+
+## 1. Diagnose Embeddings
+
+Tokenize a `Dataset` of item embeddings and compute collision, utilization, prefix-imbalance, reconstruction-MSE, and decoding-validity diagnostics.
+
+### Key Exports & Signatures
+
+- `generate_synthetic_embeddings(n_items=300, dim=16, n_clusters=10, cluster_std=0.45, skew=0.0, seed=42) -> Dataset`
+  Deterministic clustered Gaussian-like synthetic embeddings.
+- `RKMeansTokenizer(levels=3, codebook_size=12, max_iter=20, seed=42, balanced=False)`
+  Pure-Python Residual K-Means tokenizer. Call `.fit_transform(dataset) -> TokenizationResult`.
+  Setting `balanced=True` enables a greedy per-level capacity cap (`ceil(n / k)` per cluster); it is a greedy heuristic (not optimal transport / Sinkhorn).
+- `ProductQuantizationTokenizer(levels=3, codebook_size=12, max_iter=20, seed=42)`
+  Independent subspace k-means baseline using `subspace_slices(dim, levels)`. Call `.fit_transform(dataset) -> TokenizationResult`.
+- `RandomCodeTokenizer(levels=3, codebook_size=12, seed=42)`
+  Uniform-random baseline (`level_mse` is empty, `initial_mse=0.0`). Call `.fit_transform(dataset) -> TokenizationResult`.
+- `diagnose(result, n_samples=500, temperature=0.7, seed=42, runtime_ms=0.0, metadata=None) -> DiagnosticReport`
+  Computes full diagnostics for a `TokenizationResult`.
+- `PrefixTrie(codes=())`
+  Prefix trie over discrete SID tuples with `.insert(code)`, `.contains(code)`, `.valid_next_tokens(prefix=())`, and `.sample_constrained(rng, temperature=1.0, level_logits=None)`.
+- `diff_report_files(before_path, after_path) -> DiffReport` / `load_diagnostic_report(path) -> LoadedDiagnosticReport` / `diff_reports(before, after, *, runtime_ms=0.0) -> DiffReport`
+  Validate and compute exact `after - before` deltas between two saved `--json` `DiagnosticReport` files.
+
+### Key Return Fields
+
+- `TokenizationResult`: `item_ids`, `base_codes` (length `L`), `full_codes` (length `L + 1` with collision suffix), `codebooks`, `level_mse`, `initial_mse`, `levels`, `codebook_size`, `source`, `balanced`, and property `n_items`.
+- `DiagnosticReport`: `n_items`, `levels`, `codebook_size`, `id_space_size`, `unique_base_codes`, `unique_full_codes`, `collision_count`, `collision_rate`, `colliding_item_rate`, `max_bucket_size`, `dead_codes_per_level`, `codebook_utilization_per_level`, `mean_codebook_utilization`, `prefix_imbalance`, `prefix_entropy`, `prefix_entropy_normalized`, `initial_mse`, `reconstruction_error_per_level`, `final_relative_mse`, `catalog_coverage`, `unconstrained_uniform_invalid_rate`, `unconstrained_temp_invalid_rate`, `trie_constrained_invalid_rate`, `health_score`, `health_grade`, `score_breakdown`, `findings`, `balanced`, plus `.to_dict()`.
+
+### Honesty Caveats
+
+- `health_score` (0–100) is a transparent heuristic summary, not a universal quality metric.
+- `RKMeansTokenizer` is pure-Python Residual K-Means, not a neural RQ-VAE. Per-level `balanced=True` bounds cluster size per level only; it does not guarantee unique full IDs and typically increases reconstruction MSE.
+- Diagnostic metrics and report diffs make **no downstream retrieval quality claim** (Recall@K, NDCG@K, or MRR).
+
+---
+
+## 2. Audit, Compare & Repair Existing Semantic IDs
+
+Use these functions when you already have semantic IDs (from RQ-VAE, TIGER, RK-Means, or any custom tokenizer) and do not need embeddings.
+
+### Key Exports & Signatures
+
+- `SidCatalog(item_ids, codes, source)`
+  Frozen dataclass holding validated `item_ids: list[str]` and `codes: list[tuple[int, ...]]` with properties `n_items` and `levels`.
+- `audit_sids(catalog, *, codebook_sizes=None, runtime_ms=0.0) -> AuditReport`
+  Computes exact (non-sampled) collision, per-level utilization/entropy, per-prefix imbalance, and exact coverage/uniform-invalid metrics.
+- `compare_sids(before, after, *, runtime_ms=0.0) -> CompareReport`
+  Compares two `SidCatalog` instances on their common item IDs using prefix/full Adjusted Rand Index (`adjusted_rand_index`) and `O(n)` co-membership pair retention (`compute_pair_retention`).
+- `repair_sids(catalog, *, output_path="", runtime_ms=0.0) -> tuple[SidCatalog, RepairReport]`
+  Appends one deterministic 0-based suffix token per item (length `L -> L + 1`), sorting items lexicographically by `item_id` within each base-code bucket so output is invariant to input row order.
+- `repair_sid_file(input_path, output_path, *, force=False) -> RepairReport`
+  Loads a SID file, repairs collisions, and writes JSONL (`.jsonl`/`.ndjson` only; refuses to overwrite input, and requires `force=True` to overwrite an existing output file).
+
+### Example (from `examples/python_api.py`)
+
+```python
+from sid_doctor import SidCatalog, audit_sids, compare_sids, repair_sids
+
+catalog_a = SidCatalog(item_ids=tok_a.item_ids, codes=tok_a.base_codes, source="synthetic:rkmeans_seed42")
+catalog_b = SidCatalog(item_ids=tok_b.item_ids, codes=tok_b.base_codes, source="synthetic:rkmeans_seed7")
+
+audit = audit_sids(catalog_a, codebook_sizes=[6, 6, 6])
+cmp = compare_sids(catalog_a, catalog_b)
+repaired_catalog, repair = repair_sids(catalog_a)
+```
+
+Actual values on the 60-item synthetic setup in `examples/python_api.py` (`L=3, K=6`, `seed=42` vs `seed=7`):
+- `audit`: `unique_base_codes=46/60`, `collision_rate=23.33%`, `items_needing_suffix=25`, `min_suffix_alphabet_size=3`, `catalog_coverage=21.30%`, `exact_uniform_unconstrained_invalid_rate=78.70%`.
+- `cmp`: `common_items=60`, `prefix_ari[0].ari=0.7663`, `full_code_ari=0.0707`, `exact_full_code_match_rate=1.67%`, `pair_retention_prefix1.f1=0.8087`.
+- `repair`: `levels_before=3 -> levels_after=4`, `pre_repair_collision_count=14/60`, `colliding_buckets=11`, `suffix_vocab_size=3`, `post_repair_uniqueness=1.0000`.
+
+### Key Return Fields
+
+- `AuditReport`: `n_items`, `levels`, `codebook_sizes`, `codebook_size_source` (`"user"` or `"inferred"`), `codebook_inferred`, `unique_base_codes`, `collision_count`, `collision_rate`, `colliding_items`, `colliding_item_rate`, `max_bucket_size`, `bucket_size_histogram`, `items_needing_suffix`, `min_suffix_alphabet_size`, `per_level` (`list[LevelAudit]`), `mean_codebook_utilization`, `per_prefix` (`list[PrefixAudit]`), `id_space_size`, `catalog_coverage`, `exact_uniform_unconstrained_invalid_rate`, `trie_constrained_invalid_rate` (`0.0`), `findings`, plus `.to_dict()`.
+- `CompareReport`: `before` / `after` (`FileSummary`), `only_in_before`, `only_in_after`, `common_items`, `prefix_ari` (`list[PrefixAri]`), `full_code_ari`, `exact_full_code_matches`, `exact_full_code_match_rate`, `exact_prefix1_matches`, `exact_prefix1_match_rate`, `pair_retention_prefix1` / `pair_retention_full` (`PairRetention`), `interpretation`, `exact_match_caveat`, plus `.to_dict()`.
+- `RepairReport`: `n_items`, `levels_before`, `levels_after`, `unique_base_codes`, `pre_repair_collision_count`, `pre_repair_collision_rate`, `colliding_buckets`, `max_bucket_size`, `suffix_vocab_size`, `items_needing_nonzero_suffix`, `colliding_items`, `colliding_item_fraction`, `extra_tokens_total`, `unique_repaired_codes`, `post_repair_uniqueness`, `ordering_note`, `honesty_caveat`, plus `.to_dict()`.
+
+### Honesty Caveats
+
+- **Inferred codebook size (`audit_sids`)**: When `codebook_sizes=None`, `audit_sids` infers per-level `K` as `max(token) + 1` (`codebook_inferred=True`). Unused codes above the observed max are invisible, inflating reported utilization and coverage. Pass explicit `codebook_sizes` whenever you know your tokenizer's true `K`.
+- **No 0–100 health score for audit**: Without embeddings there is no reconstruction MSE term, so `AuditReport` deliberately omits a 0–100 score.
+- **Label invariance (`compare_sids`)**: Code labels are arbitrary; a relabeled identical partition has `0.0%` exact match and `ARI = 1.0`. Use `prefix_ari` / `full_code_ari` rather than exact match to measure partition stability.
+- **Arbitrary repair suffixes (`repair_sids`)**: Suffix repair guarantees unique IDs (`post_repair_uniqueness == 1.0`), but the appended suffix is semantically arbitrary (lexicographic item-ID order), does not fix semantic crowding, and carries no downstream retrieval quality claim.
+
+---
+
+## 3. Codebook Planning
+
+Estimate expected occupancy and collisions under the exact balls-into-bins (uniform-random) model before fitting a tokenizer.
+
+### Key Exports & Signatures
+
+- `estimate_codebook(n_items, levels=3, codebook_size=16) -> CodebookEstimate`
+  Exact uniform-random expectations for a single `(N, L, K)` configuration.
+- `recommend_codebook_size(n_items, levels=3, max_collision_rate=0.05, *, min_k=2, max_k=1_000_000) -> int | None`
+  Smallest `K` in `[min_k, max_k]` whose uniform-random expected collision rate is `<= max_collision_rate` (or `None` if unreachable within `max_k`).
+- `plan_codebook(n_items, levels=3, *, codebook_size=None, target_collision_rate=0.05, min_k=2, max_k=1_000_000) -> PlanResult`
+  Combines `recommend_codebook_size`, optional evaluation of a requested `codebook_size`, and a compact `comparison` list of nearby `CodebookEstimate` rows.
+
+### Example (from `examples/python_api.py`)
+
+```python
+from sid_doctor import plan_codebook
+
+plan = plan_codebook(n_items=60, levels=3, codebook_size=6, target_collision_rate=0.05)
+print(plan.requested_estimate.expected_collision_rate)    # 0.125116... (12.51%)
+print(plan.recommended_codebook_size)                     # 9
+print(plan.recommended_estimate.expected_collision_rate)  # 0.039413... (3.94%)
+```
+
+### Key Return Fields
+
+- `CodebookEstimate`: `n_items`, `levels`, `codebook_size`, `capacity`, `items_per_code`, `expected_occupied`, `expected_colliding_items`, `expected_collision_rate`, `prob_item_shares_code`, `expected_coverage`, `expected_unconstrained_invalid_rate`, `base_bits`, `min_item_bits`, `headroom_bits`, plus `.to_dict()`.
+- `PlanResult`: `n_items`, `levels`, `target_collision_rate`, `requested_codebook_size`, `recommended_codebook_size`, `recommended_estimate`, `requested_estimate`, `comparison`, `model_assumption`, `caveat`, plus `.to_dict()`.
+
+### Honesty Caveat
+
+- Uniform-random planning is a **reference baseline only**—not a floor, bound, or prediction for real tokenizers. Real collisions can be **lower** (when balanced/constrained and capacity permits) or **higher** (clustered unconstrained embeddings; e.g., on the 60-item synthetic run above at `L=3, K=6`, actual RK-Means pre-suffix collisions are `23.33%` vs. `12.51%` uniform reference). Always measure on real embeddings with `diagnose(...)`.
+
+---
+
+## 4. Collision-Corrected Evaluation (CCE)
+
+Clean-room implementation of Zhang et al.'s Collision-Corrected Evaluation (*"Faithful Evaluation of Semantic-ID Tokenizers for Generative Recommendation"*, `arXiv:2605.25330v2`, CIKM 2026) for single-target retrieval predictions.
+
+### Key Exports & Signatures
+
+- `EvaluationQuery(query_id, target, predictions)`
+  Frozen dataclass where `predictions` is `tuple[tuple[int, ...], ...]`.
+- `load_predictions(path, catalog) -> list[EvaluationQuery]`
+  Loads and validates a `.jsonl`/`.ndjson` predictions file against a `SidCatalog`.
+- `evaluate_predictions(catalog, queries, *, ks=(5, 10), predictions_source="<memory>", runtime_ms=0.0) -> EvaluationReport`
+  Computes SID-level and collision-corrected item-level Hit@K and NDCG@K across cutoffs `ks`.
+- `evaluate_files(sids_path, predictions_path, *, ks=(5, 10)) -> EvaluationReport`
+  Convenience wrapper combining `load_sids`, `load_predictions`, and `evaluate_predictions`.
+- `parse_ks_arg(raw) -> list[int]`
+  Parses a comma-separated cutoff string such as `"5,10"`.
+
+### Key Return Fields
+
+- `EvaluationReport`: `catalog_source`, `predictions_source`, `n_catalog_items`, `levels`, `unique_catalog_sids`, `n_queries`, `colliding_target_queries`, `colliding_target_query_rate`, `ks`, `per_k` (`list[CutoffMetrics]`), `citation`, `honesty_caveat`, `semantics_note`, plus `.to_dict()`.
+- `CutoffMetrics`: `k`, `sid_hit`, `sid_ndcg`, `item_hit`, `item_ndcg`, `hit_inflation_ratio`, `ndcg_inflation_ratio`, `total_predictions`, `invalid_predictions`, `invalid_prediction_rate`, `duplicate_predictions`, `duplicate_prediction_rate`.
+
+### Honesty Caveats
+
+- Single-target queries only; fractional item credit assumes the target item is uniformly likely within its unordered collision group.
+- Only the first `K` predictions are evaluated per cutoff (duplicates are not backfilled from rank `K + 1`); invalid SIDs occupy a SID rank and contribute `0` expanded items.
+- Metrics describe only the supplied catalog and prediction inputs.
+
+---
+
+## 5. Opt-In Quality Gates
+
+Evaluate user-chosen metric thresholds against a `DiagnosticReport`, `AuditReport`, `CompareReport`, or metric `Mapping`.
+
+### Key Exports & Signatures
+
+- `build_diagnostic_gates(*, max_collision_rate=None, min_health_score=None, min_codebook_utilization=None) -> list[GateSpec]`
+- `build_audit_gates(*, max_collision_rate=None, min_codebook_utilization=None, max_uniform_invalid_rate=None) -> list[GateSpec]`
+- `build_compare_gates(*, min_prefix1_ari=None, min_full_code_ari=None) -> list[GateSpec]`
+- `evaluate_gates(report, specs) -> GateEvaluation`
+  Evaluates every supplied gate with inclusive-pass boundaries (`actual <= threshold` for max gates, `actual >= threshold` for min gates).
+- `GATE_FAILURE_EXIT_CODE` (`3`): exit code used by the CLI when one or more gates fail.
+
+### Example (from `examples/python_api.py`)
+
+```python
+from sid_doctor import build_diagnostic_gates, evaluate_gates
+
+gates = build_diagnostic_gates(max_collision_rate=0.25, min_health_score=70.0)
+gate_eval = evaluate_gates(diag, gates)
+assert gate_eval.passed  # actual collision_rate=0.2333 <= 0.25, health_score=75.4 >= 70.0
+```
+
+### Key Return Fields
+
+- `GateEvaluation`: `passed`, `failed_count`, `total_count`, `results` (`list[GateResult]`), plus `.to_dict()`.
+- `GateResult`: `metric`, `flag`, `operator`, `threshold`, `actual`, `passed`, plus `.to_dict()`.
+
+### Honesty Caveat
+
+- Thresholds are user-chosen policy, not universal standards. `health_score` is heuristic, ARI is computed on common items only, passing gates guarantee nothing about downstream Recall/NDCG/MRR, and churn does not by itself prove a worse tokenizer.
+
+---
+
+## 6. Loading & Exporting Files
+
+Load your own embeddings or pre-computed semantic IDs using stdlib-only parsers with built-in validation and safety caps.
+
+### Key Exports & Signatures
+
+- `load_embeddings(path) -> Dataset`
+  Loads `.npy` (2-D C-contiguous real numeric arrays, stdlib parser, no `numpy` required), `.json`, `.jsonl`/`.ndjson`, `.csv`, or `.tsv`. Safety caps: `50,000` items, `512` dims.
+- `load_item_ids(path) -> list[str]`
+  Loads external item IDs from a `.json` list of strings or a line-delimited text file.
+- `apply_item_ids(dataset, item_ids) -> Dataset`
+  Attaches external IDs to a positional `Dataset` (`has_explicit_ids=False`), rejecting count mismatches, duplicates, or datasets that already have explicit IDs.
+- `load_sids(path) -> SidCatalog`
+  Loads pre-computed semantic IDs from `.json`, `.jsonl`/`.ndjson`, or `.csv` (safety cap `MAX_SID_ITEMS = 2_000_000`).
+- `export_sids_jsonl(item_ids, base_codes, path) -> Path`
+  Writes base semantic IDs (length `L`, pre-suffix) as JSONL (`.jsonl`/`.ndjson` extension required) suitable for `load_sids` / `audit_sids` / `compare_sids`.
+- `parse_code(raw, *, context) -> tuple[int, ...]`
+  Parses a single SID from a list of non-negative ints/digit-strings or a delimited string (`-`, `_`, `/`, `:`, or whitespace).
