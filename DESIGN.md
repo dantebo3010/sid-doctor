@@ -9,7 +9,7 @@ src/sid_doctor/
 ├── __init__.py      # Public package exports and version
 ├── __main__.py      # `python -m sid_doctor` entry point
 ├── data.py          # Deterministic synthetic generator + JSON/JSONL/CSV/TSV/NPY loader + safety caps
-├── sidfiles.py      # Pre-computed SID file parser (.json, .jsonl/.ndjson, .csv) & JSONL export
+├── sidfiles.py      # Pre-computed SID file parser (.json, .jsonl/.ndjson, .csv, .npy) & JSONL export
 ├── audit.py         # Exact pre-computed SID audit & before/after comparison metrics
 ├── repair.py        # Deterministic collision-suffix repair & exact cost report
 ├── diff.py          # Strict schema-validated diff between two --json DiagnosticReports
@@ -98,8 +98,8 @@ Every run exposes the exact `score_breakdown` dictionary in `--json` and `--repo
 Allows users who already have semantic IDs (e.g., from RQ-VAE, TIGER, or custom tokenizers) to audit one catalog or compare two assignments without embeddings.
 
 ### File Parsing & Export (`sidfiles.py`)
-- Dispatched strictly by file extension: `.json` (list of objects, `{item_id: code}` map, or list of codes), `.jsonl`/`.ndjson` (one JSON object per non-blank line), `.csv` (required header row with `id`/`item_id` plus either one code column `sid`/`semantic_id`/`code`/`codes` or one integer column per level in file order).
-- Codes must have uniform length `L >= 1` across the file; tokens must be non-negative integers (digit strings accepted; booleans, negatives, floats, and mixed delimiters rejected). Item IDs are coerced to `str` and must be unique and non-empty. Enforces a separate SID cap `MAX_SID_ITEMS = 2_000_000` (independent of the `MAX_ITEMS = 50_000` embedding cap, since `audit` and `compare` are `O(n)`). Note that SID files are loaded in memory.
+- Dispatched strictly by file extension: `.json` (list of objects, `{item_id: code}` map, or list of codes), `.jsonl`/`.ndjson` (one JSON object per non-blank line), `.csv` (required header row with `id`/`item_id` plus either one code column `sid`/`semantic_id`/`code`/`codes` or one integer column per level in file order), and `.npy` (reusing `data.py`'s safe stdlib `.npy` v1.0/v2.0/v3.0 parser with `ast.literal_eval` — no pickle/`eval`/`exec` — restricted to 2-D C-contiguous integer arrays of shape `(n_items, levels)` in signed/unsigned 8/16/32/64-bit little-/big-endian dtypes, rejecting floats, booleans, objects, complex/string/structured dtypes, Fortran order, non-2-D/empty/zero-level/truncated/trailing files, and negative tokens).
+- Codes must have uniform length `L >= 1` across the file; tokens must be non-negative integers (digit strings accepted in text formats; booleans, negatives, floats, and mixed delimiters rejected). Item IDs are coerced to `str` and must be unique and non-empty. `.npy` carries no item IDs and assigns positional string IDs `"0"`, `"1"`, ... (identical to a JSON list of codes), so `compare` across retrains assumes identical row order; users who need real item IDs should export JSONL or CSV. Enforces the separate SID cap `MAX_SID_ITEMS = 2_000_000` (independent of the `MAX_ITEMS = 50_000` embedding cap, since `audit` and `compare` are `O(n)`; `.npy` shape/file-size checks also reject truncated/oversized claims before reading payload). Note that SID files are loaded in memory.
 - **SID export (`export_sids_jsonl` / `--export-sids PATH`)**: available on `check`, `demo`, `clinc150`, and `banking77`; writes JSONL (`{"id": "<item_id>", "sid": [c0, ..., c_{L-1}]}`) containing **base semantic IDs (pre-suffix, length `L`, excluding the disambiguation suffix)** so `audit` can measure pre-suffix collisions and `compare` can compare base partitions across runs. Requires a `.jsonl` or `.ndjson` extension (validated up front in the CLI) so `audit`/`compare` dispatch the file as JSONL. Follows `--report`/`--svg` file-writing conventions (creates parent directories and overwrites existing target file).
 
 ### Exact Audit Metrics (`audit_sids`)

@@ -13,22 +13,32 @@ Supported formats (dispatched by file extension):
     * Either an id column (`id` or `item_id`) plus a single code column
       (`sid`, `semantic_id`, `code`, or `codes`), or an id column plus one
       integer column per level (any other column names, in file order).
+- .npy:
+    * 2-D C-contiguous integer NumPy array of shape `(n_items, levels)`
+      (signed/unsigned 8/16/32/64-bit, little- or big-endian), parsed using
+      only the Python standard library (no pickle/eval/exec).
+    * Tokens must be non-negative. Item IDs are assigned positionally as
+      string indices "0", "1", ... (carries no explicit item IDs, so
+      `compare` across retrains assumes identical row order).
 """
 
 from __future__ import annotations
 
 import csv
 import json
+import struct
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
+
+from .data import _read_npy_2d
 
 MAX_SID_ITEMS = 2_000_000
 
 ID_KEYS = ("id", "item_id")
 CODE_KEYS = ("sid", "semantic_id", "code", "codes")
 JSONL_EXTENSIONS = (".jsonl", ".ndjson")
-SUPPORTED_EXTENSIONS = (".json", ".jsonl", ".ndjson", ".csv")
+SUPPORTED_EXTENSIONS = (".json", ".jsonl", ".ndjson", ".csv", ".npy")
 _NON_WS_DELIMITERS = (":", "/", "_")
 
 
@@ -368,8 +378,46 @@ def _load_csv(path: Path) -> SidCatalog:
     return _validate_catalog(item_ids, codes, contexts, source=f"csv:{path.name}")
 
 
+def _load_npy(path: Path) -> SidCatalog:
+    arr = _read_npy_2d(
+        path,
+        allow_float=False,
+        max_rows=MAX_SID_ITEMS,
+        max_rows_error=(
+            f"SID file 'npy:{path.name}' has {{n_rows}} items, "
+            "exceeding safety cap MAX_SID_ITEMS={max_rows}."
+        ),
+        max_cols=None,
+        shape_hint="(n_items, levels)",
+        col_label="levels",
+    )
+
+    row_struct = struct.Struct(f"{arr.endian}{arr.n_cols}{arr.fmt_char}")
+    row_bytes = arr.n_cols * arr.itemsize
+    is_signed = arr.fmt_char in ("b", "h", "i", "q")
+
+    if is_signed:
+        codes: list[tuple[int, ...]] = []
+        for i in range(arr.n_rows):
+            row = row_struct.unpack_from(arr.payload, i * row_bytes)
+            for lvl, tok in enumerate(row):
+                if tok < 0:
+                    raise ValueError(
+                        f"Negative token {tok} is not allowed (row {i}, level {lvl})."
+                    )
+            codes.append(row)
+    else:
+        codes = [
+            row_struct.unpack_from(arr.payload, i * row_bytes)
+            for i in range(arr.n_rows)
+        ]
+
+    item_ids = [str(i) for i in range(arr.n_rows)]
+    return SidCatalog(item_ids=item_ids, codes=codes, source=f"npy:{path.name}")
+
+
 def load_sids(path: str | Path) -> SidCatalog:
-    """Load and validate pre-computed semantic IDs from .json, .jsonl, .ndjson, or .csv."""
+    """Load and validate pre-computed semantic IDs from .json, .jsonl, .ndjson, .csv, or .npy."""
     file_path = Path(path)
     if not file_path.exists():
         raise FileNotFoundError(f"SID file not found: {file_path}")
@@ -381,6 +429,8 @@ def load_sids(path: str | Path) -> SidCatalog:
         return _load_jsonl(file_path)
     if suffix == ".csv":
         return _load_csv(file_path)
+    if suffix == ".npy":
+        return _load_npy(file_path)
 
     raise ValueError(
         f"Unsupported SID file extension '{suffix}' for '{file_path.name}'. "

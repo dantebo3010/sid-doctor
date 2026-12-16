@@ -3,13 +3,41 @@
 from __future__ import annotations
 
 import json
+import struct
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from sid_doctor import sidfiles
+from sid_doctor.audit import audit_sids
 from sid_doctor.sidfiles import export_sids_jsonl, load_sids, parse_code, validate_export_sids_path
+
+
+def _make_npy_bytes(
+    *,
+    descr: object,
+    shape: tuple[int, ...],
+    payload: bytes,
+    version: tuple[int, int] = (1, 0),
+    fortran_order: bool = False,
+) -> bytes:
+    """Build a valid .npy byte stream using only the Python standard library."""
+    header_dict = (
+        f"{{'descr': {descr!r}, 'fortran_order': {fortran_order!r}, 'shape': {shape!r}, }}"
+    )
+    encoding = "utf-8" if version[0] >= 3 else "latin-1"
+    header_bytes = header_dict.encode(encoding)
+    prefix_len = 10 if version == (1, 0) else 12
+    pad_len = (64 - ((prefix_len + len(header_bytes) + 1) % 64)) % 64
+    header_padded = header_bytes + (b" " * pad_len) + b"\n"
+
+    magic = b"\x93NUMPY" + bytes(version)
+    if version == (1, 0):
+        len_bytes = struct.pack("<H", len(header_padded))
+    else:
+        len_bytes = struct.pack("<I", len(header_padded))
+    return magic + len_bytes + header_padded + payload
 
 
 class TestParseCode(unittest.TestCase):
@@ -294,6 +322,259 @@ class TestExportSidsJsonl(unittest.TestCase):
                         export_sids_jsonl(["a"], [(0, 1)], target)
                     self.assertFalse(target.exists())
                     self.assertFalse(target.parent.exists())
+
+
+class TestLoadSidsNpy(unittest.TestCase):
+    def test_valid_integer_dtypes_and_endianness(self) -> None:
+        codes = [(0, 1, 2), (3, 4, 5), (0, 1, 2)]
+        flat = [tok for row in codes for tok in row]
+        cases: list[tuple[str, str, tuple[int, int]]] = [
+            ("<i8", "<9q", (1, 0)),
+            ("<i4", "<9i", (1, 0)),
+            ("<i2", "<9h", (1, 0)),
+            ("|i1", "<9b", (1, 0)),
+            ("|u1", "<9B", (1, 0)),
+            ("<u2", "<9H", (2, 0)),
+            ("<u4", "<9I", (2, 0)),
+            ("<u8", "<9Q", (3, 0)),
+            (">i4", ">9i", (2, 0)),
+            (">i8", ">9q", (3, 0)),
+            (">u2", ">9H", (1, 0)),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for descr, pack_fmt, version in cases:
+                with self.subTest(descr=descr, version=version):
+                    p = Path(tmp) / f"codes_{descr.strip('<>|')}.npy"
+                    p.write_bytes(
+                        _make_npy_bytes(
+                            descr=descr,
+                            shape=(3, 3),
+                            payload=struct.pack(pack_fmt, *flat),
+                            version=version,
+                        )
+                    )
+                    cat = load_sids(p)
+                    self.assertEqual(cat.item_ids, ["0", "1", "2"])
+                    self.assertEqual(cat.codes, codes)
+                    self.assertEqual(cat.levels, 3)
+                    self.assertEqual(cat.source, f"npy:{p.name}")
+
+    def test_audit_equivalence_with_jsonl(self) -> None:
+        codes = [
+            (0, 1, 2),
+            (0, 1, 2),
+            (0, 1, 3),
+            (1, 0, 0),
+            (1, 0, 0),
+            (1, 0, 0),
+            (2, 3, 1),
+        ]
+        flat = [tok for row in codes for tok in row]
+        with tempfile.TemporaryDirectory() as tmp:
+            p_npy = Path(tmp) / "sids.npy"
+            p_npy.write_bytes(
+                _make_npy_bytes(
+                    descr="<i4",
+                    shape=(len(codes), 3),
+                    payload=struct.pack(f"<{len(flat)}i", *flat),
+                )
+            )
+            p_jsonl = Path(tmp) / "sids.jsonl"
+            p_jsonl.write_text(
+                "\n".join(
+                    json.dumps({"id": str(i), "sid": list(code)})
+                    for i, code in enumerate(codes)
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rep_npy = audit_sids(load_sids(p_npy), codebook_sizes=[4, 4, 4])
+            rep_jsonl = audit_sids(load_sids(p_jsonl), codebook_sizes=[4, 4, 4])
+
+            self.assertEqual(rep_npy.n_items, rep_jsonl.n_items)
+            self.assertEqual(rep_npy.levels, rep_jsonl.levels)
+            self.assertEqual(rep_npy.unique_base_codes, rep_jsonl.unique_base_codes)
+            self.assertEqual(rep_npy.collision_rate, rep_jsonl.collision_rate)
+            self.assertEqual(rep_npy.colliding_item_rate, rep_jsonl.colliding_item_rate)
+            self.assertEqual(rep_npy.max_bucket_size, rep_jsonl.max_bucket_size)
+            self.assertEqual(rep_npy.bucket_size_histogram, rep_jsonl.bucket_size_histogram)
+            self.assertEqual(rep_npy.per_level, rep_jsonl.per_level)
+            self.assertEqual(rep_npy.per_prefix, rep_jsonl.per_prefix)
+            self.assertEqual(rep_npy.catalog_coverage, rep_jsonl.catalog_coverage)
+            self.assertEqual(
+                rep_npy.exact_uniform_unconstrained_invalid_rate,
+                rep_jsonl.exact_uniform_unconstrained_invalid_rate,
+            )
+
+    def test_rejects_invalid_npy_sids(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cases: list[tuple[str, bytes, str]] = [
+                (
+                    "negative_i4.npy",
+                    _make_npy_bytes(
+                        descr="<i4",
+                        shape=(2, 2),
+                        payload=struct.pack("<4i", 0, 1, 2, -1),
+                    ),
+                    "Negative token -1",
+                ),
+                (
+                    "negative_be_i8.npy",
+                    _make_npy_bytes(
+                        descr=">i8",
+                        shape=(1, 2),
+                        payload=struct.pack(">2q", -5, 0),
+                    ),
+                    "Negative token -5",
+                ),
+                (
+                    "float32.npy",
+                    _make_npy_bytes(
+                        descr="<f4",
+                        shape=(2, 2),
+                        payload=struct.pack("<4f", 0.0, 1.0, 2.0, 3.0),
+                    ),
+                    "Floating-point",
+                ),
+                (
+                    "float64.npy",
+                    _make_npy_bytes(
+                        descr="<f8",
+                        shape=(1, 2),
+                        payload=struct.pack("<2d", 0.0, 1.0),
+                    ),
+                    "Floating-point",
+                ),
+                (
+                    "float16.npy",
+                    _make_npy_bytes(
+                        descr="<f2",
+                        shape=(1, 2),
+                        payload=struct.pack("<2e", 0.0, 1.0),
+                    ),
+                    "Floating-point",
+                ),
+                (
+                    "bool.npy",
+                    _make_npy_bytes(
+                        descr="|b1",
+                        shape=(2, 2),
+                        payload=b"\x00\x01\x01\x00",
+                    ),
+                    "Boolean",
+                ),
+                (
+                    "object.npy",
+                    _make_npy_bytes(descr="|O", shape=(2, 2), payload=b"\x00" * 16),
+                    "Object/pickle",
+                ),
+                (
+                    "complex.npy",
+                    _make_npy_bytes(descr="<c8", shape=(1, 2), payload=b"\x00" * 16),
+                    "Complex",
+                ),
+                (
+                    "string.npy",
+                    _make_npy_bytes(descr="<U2", shape=(1, 2), payload=b"\x00" * 16),
+                    "Non-numeric",
+                ),
+                (
+                    "structured.npy",
+                    _make_npy_bytes(
+                        descr=[("a", "<i4"), ("b", "<i4")],
+                        shape=(1, 2),
+                        payload=b"\x00" * 16,
+                    ),
+                    "Structured",
+                ),
+                (
+                    "fortran.npy",
+                    _make_npy_bytes(
+                        descr="<i4",
+                        shape=(2, 2),
+                        payload=struct.pack("<4i", 0, 1, 2, 3),
+                        fortran_order=True,
+                    ),
+                    "Fortran-order",
+                ),
+                (
+                    "one_d.npy",
+                    _make_npy_bytes(
+                        descr="<i4",
+                        shape=(4,),
+                        payload=struct.pack("<4i", 0, 1, 2, 3),
+                    ),
+                    "2-D",
+                ),
+                (
+                    "three_d.npy",
+                    _make_npy_bytes(
+                        descr="<i4",
+                        shape=(1, 2, 2),
+                        payload=struct.pack("<4i", 0, 1, 2, 3),
+                    ),
+                    "2-D",
+                ),
+                (
+                    "empty_rows.npy",
+                    _make_npy_bytes(descr="<i4", shape=(0, 3), payload=b""),
+                    "at least one item",
+                ),
+                (
+                    "zero_levels.npy",
+                    _make_npy_bytes(descr="<i4", shape=(2, 0), payload=b""),
+                    "levels >= 1",
+                ),
+                (
+                    "truncated.npy",
+                    _make_npy_bytes(
+                        descr="<i4",
+                        shape=(2, 2),
+                        payload=struct.pack("<3i", 0, 1, 2),
+                    ),
+                    "Truncated",
+                ),
+                (
+                    "trailing.npy",
+                    _make_npy_bytes(
+                        descr="<i4",
+                        shape=(2, 2),
+                        payload=struct.pack("<4i", 0, 1, 2, 3) + b"\x00",
+                    ),
+                    "Trailing",
+                ),
+            ]
+            for name, raw, expected_substr in cases:
+                with self.subTest(case=name):
+                    p = Path(tmp) / name
+                    p.write_bytes(raw)
+                    with self.assertRaises(ValueError) as ctx:
+                        load_sids(p)
+                    self.assertIn(expected_substr, str(ctx.exception))
+
+    def test_npy_uses_max_sid_items_and_not_embedding_cap(self) -> None:
+        from sid_doctor import data
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 5 rows exceeds patched data.MAX_ITEMS=2, so it must still load.
+            p = Path(tmp) / "five.npy"
+            p.write_bytes(
+                _make_npy_bytes(
+                    descr="<i4",
+                    shape=(5, 2),
+                    payload=struct.pack("<10i", 0, 1, 0, 2, 1, 0, 1, 1, 2, 0),
+                )
+            )
+            with mock.patch.object(data, "MAX_ITEMS", 2):
+                cat = load_sids(p)
+            self.assertEqual(cat.n_items, 5)
+            self.assertEqual(cat.item_ids, ["0", "1", "2", "3", "4"])
+
+            # Exceeding patched MAX_SID_ITEMS=3 must be rejected before reading payload.
+            with mock.patch.object(sidfiles, "MAX_SID_ITEMS", 3):
+                with self.assertRaises(ValueError) as ctx:
+                    load_sids(p)
+                self.assertIn("MAX_SID_ITEMS=3", str(ctx.exception))
 
 
 if __name__ == "__main__":

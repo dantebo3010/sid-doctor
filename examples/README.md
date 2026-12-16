@@ -329,7 +329,8 @@ Dispatched by file extension (safety cap: `MAX_SID_ITEMS=2,000,000`, separate fr
 - **`.json`**: list of objects (`id`/`item_id` + `sid`/`semantic_id`/`code`/`codes`), object map `{item_id: code}`, or list of codes (assigned string indices `"0"`, `"1"`, ...).
 - **`.jsonl` / `.ndjson`**: one JSON object per non-blank line with `id`/`item_id` and `sid`/`semantic_id`/`code`/`codes`.
 - **`.csv`**: header row required — either an `id`/`item_id` column plus one code column (`sid`/`semantic_id`/`code`/`codes`), or an `id`/`item_id` column plus one integer column per level (any column names, in file order).
-- **Code syntax**: list of non-negative ints (digit strings accepted; booleans rejected) or string of ints separated by `-`, `_`, `/`, `:`, or whitespace.
+- **`.npy`**: 2-D C-contiguous non-negative integer NumPy array of shape `(n_items, levels)` (signed/unsigned 8/16/32/64-bit, little-/big-endian), parsed with stdlib only (no `numpy`, no pickle/`eval`/`exec`; floats, booleans, objects, Fortran order, and negative tokens are rejected). Carries no item IDs and assigns positional string indices `"0"`, `"1"`, ... — `compare` across retrains therefore assumes identical row order; export JSONL or CSV if you need real item IDs.
+- **Code syntax** (text formats): list of non-negative ints (digit strings accepted; booleans rejected) or string of ints separated by `-`, `_`, `/`, `:`, or whitespace.
 
 ### Run on the Included Tiny Synthetic Illustration Files
 

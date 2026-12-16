@@ -446,8 +446,32 @@ def _parse_npy_dtype(descr: Any) -> tuple[str, str, int, bool]:
     return endian, fmt_char, itemsize, (kind == "f")
 
 
-def _load_npy(path: Path) -> Dataset:
-    """Load a 2-D C-contiguous numeric NumPy .npy array using only the stdlib."""
+@dataclass(frozen=True)
+class _NpyArray2D:
+    """Validated 2-D C-contiguous .npy header metadata and raw payload bytes."""
+
+    n_rows: int
+    n_cols: int
+    endian: str
+    fmt_char: str
+    itemsize: int
+    is_float: bool
+    descr: str
+    payload: bytes
+
+
+def _read_npy_2d(
+    path: Path,
+    *,
+    allow_float: bool = True,
+    max_rows: int | None = None,
+    max_rows_error: str | None = None,
+    max_cols: int | None = None,
+    max_cols_error: str | None = None,
+    shape_hint: str = "(n_items, dim)",
+    col_label: str = "dimension",
+) -> _NpyArray2D:
+    """Safely parse a 2-D C-contiguous NumPy .npy array using only the stdlib."""
     file_size = path.stat().st_size
     if file_size < len(_NPY_MAGIC) + 2:
         raise ValueError(f"Truncated .npy file '{path.name}': file is too small.")
@@ -541,6 +565,11 @@ def _load_npy(path: Path) -> Dataset:
             )
 
         endian, fmt_char, itemsize, is_float = _parse_npy_dtype(header["descr"])
+        if not allow_float and is_float:
+            raise ValueError(
+                f"Floating-point .npy dtype {header['descr']!r} is not supported for semantic IDs; "
+                "expected a 2-D integer array (signed/unsigned 8/16/32/64-bit)."
+            )
 
         shape = header["shape"]
         if not isinstance(shape, tuple) or any(
@@ -551,29 +580,33 @@ def _load_npy(path: Path) -> Dataset:
             )
         if len(shape) != 2:
             raise ValueError(
-                f"Expected a 2-D .npy array of shape (n_items, dim) in '{path.name}', "
+                f"Expected a 2-D .npy array of shape {shape_hint} in '{path.name}', "
                 f"got {len(shape)}-D shape {shape}."
             )
 
-        n_items, dim = shape
-        if n_items < 1:
+        n_rows, n_cols = shape
+        if n_rows < 1:
             raise ValueError(
                 f".npy array in '{path.name}' must contain at least one item, got shape {shape}."
             )
-        if dim < 1:
+        if n_cols < 1:
             raise ValueError(
-                f".npy array in '{path.name}' must have dimension >= 1, got shape {shape}."
+                f".npy array in '{path.name}' must have {col_label} >= 1, got shape {shape}."
             )
-        if n_items > MAX_ITEMS:
+        if max_rows is not None and n_rows > max_rows:
             raise ValueError(
-                f"Dataset has {n_items} items, exceeding safety cap MAX_ITEMS={MAX_ITEMS}."
+                max_rows_error.format(n_rows=n_rows, max_rows=max_rows)
+                if max_rows_error is not None
+                else f".npy array in '{path.name}' has {n_rows} items, exceeding safety cap {max_rows}."
             )
-        if dim > MAX_DIM:
+        if max_cols is not None and n_cols > max_cols:
             raise ValueError(
-                f"Embedding dimension {dim} exceeds safety cap MAX_DIM={MAX_DIM}."
+                max_cols_error.format(n_cols=n_cols, max_cols=max_cols)
+                if max_cols_error is not None
+                else f".npy array in '{path.name}' has {col_label} {n_cols}, exceeding safety cap {max_cols}."
             )
 
-        expected_payload = n_items * dim * itemsize
+        expected_payload = n_rows * n_cols * itemsize
         actual_payload = file_size - (prefix_len + header_len)
         if actual_payload < expected_payload:
             raise ValueError(
@@ -593,20 +626,45 @@ def _load_npy(path: Path) -> Dataset:
                 f"read {len(payload)}."
             )
 
-    row_struct = struct.Struct(f"{endian}{dim}{fmt_char}")
-    row_bytes = dim * itemsize
-    if is_float:
+    return _NpyArray2D(
+        n_rows=n_rows,
+        n_cols=n_cols,
+        endian=endian,
+        fmt_char=fmt_char,
+        itemsize=itemsize,
+        is_float=is_float,
+        descr=header["descr"],
+        payload=payload,
+    )
+
+
+def _load_npy(path: Path) -> Dataset:
+    """Load a 2-D C-contiguous numeric NumPy .npy array using only the stdlib."""
+    arr = _read_npy_2d(
+        path,
+        allow_float=True,
+        max_rows=MAX_ITEMS,
+        max_rows_error="Dataset has {n_rows} items, exceeding safety cap MAX_ITEMS={max_rows}.",
+        max_cols=MAX_DIM,
+        max_cols_error="Embedding dimension {n_cols} exceeds safety cap MAX_DIM={max_cols}.",
+        shape_hint="(n_items, dim)",
+        col_label="dimension",
+    )
+
+    row_struct = struct.Struct(f"{arr.endian}{arr.n_cols}{arr.fmt_char}")
+    row_bytes = arr.n_cols * arr.itemsize
+    if arr.is_float:
         vectors = [
-            list(row_struct.unpack_from(payload, i * row_bytes))
-            for i in range(n_items)
+            list(row_struct.unpack_from(arr.payload, i * row_bytes))
+            for i in range(arr.n_rows)
         ]
     else:
         vectors = [
-            [float(v) for v in row_struct.unpack_from(payload, i * row_bytes)]
-            for i in range(n_items)
+            [float(v) for v in row_struct.unpack_from(arr.payload, i * row_bytes)]
+            for i in range(arr.n_rows)
         ]
 
-    item_ids = [f"item_{i:05d}" for i in range(n_items)]
+    item_ids = [f"item_{i:05d}" for i in range(arr.n_rows)]
     _validate_vectors(vectors, item_ids)
     return Dataset(item_ids=item_ids, vectors=vectors, source=f"npy:{path.name}")
 

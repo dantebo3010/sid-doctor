@@ -767,6 +767,41 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(err_c, "")
             self.assertNotIn("SVG visual written to:", out_c)
 
+    def test_audit_npy_smoke_and_error(self) -> None:
+        codes = [(0, 1, 2), (0, 1, 2), (1, 2, 3), (2, 0, 1)]
+        flat = [tok for row in codes for tok in row]
+        header = b"{'descr': '<i4', 'fortran_order': False, 'shape': (4, 3), }\n"
+        raw = (
+            b"\x93NUMPY\x01\x00"
+            + struct.pack("<H", len(header))
+            + header
+            + struct.pack(f"<{len(flat)}i", *flat)
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            npy_path = Path(tmp) / "codes.npy"
+            npy_path.write_bytes(raw)
+
+            code, out, err = _run_cli(
+                ["audit", str(npy_path), "--codebook-size", "4", "--json"]
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(err, "")
+            data = json.loads(out)
+            self.assertEqual(data["source"], "npy:codes.npy")
+            self.assertEqual(data["n_items"], 4)
+            self.assertEqual(data["levels"], 3)
+            self.assertEqual(data["unique_base_codes"], 3)
+            self.assertAlmostEqual(data["collision_rate"], 0.25)
+
+            bad_path = Path(tmp) / "float_codes.npy"
+            bad_path.write_bytes(_make_npy_float32([[0.0, 1.0], [2.0, 3.0]]))
+            bcode, bout, berr = _run_cli(["audit", str(bad_path)])
+            self.assertEqual(bcode, 1)
+            self.assertEqual(bout, "")
+            self.assertIn("error:", berr)
+            self.assertIn("Floating-point", berr)
+            self.assertNotIn("Traceback", berr)
+
 
 if __name__ == "__main__":
     unittest.main()

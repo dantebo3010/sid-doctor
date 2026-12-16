@@ -908,12 +908,12 @@ def build_parser() -> argparse.ArgumentParser:
     # `sid-doctor audit`
     audit = subparsers.add_parser(
         "audit",
-        help="Audit pre-computed semantic IDs (.json, .jsonl/.ndjson, .csv) without embeddings.",
+        help="Audit pre-computed semantic IDs (.json, .jsonl/.ndjson, .csv, .npy) without embeddings.",
     )
     audit.add_argument(
         "file",
         type=str,
-        help="Path to semantic ID file (.json, .jsonl, .ndjson, or .csv).",
+        help="Path to semantic ID file (.json, .jsonl, .ndjson, .csv, or 2-D integer .npy).",
     )
     cb_group = audit.add_mutually_exclusive_group()
     cb_group.add_argument(
@@ -959,12 +959,18 @@ def build_parser() -> argparse.ArgumentParser:
     compare.add_argument(
         "before",
         type=str,
-        help="Path to baseline ('before') semantic ID file.",
+        help=(
+            "Path to baseline ('before') semantic ID file "
+            "(.json, .jsonl, .ndjson, .csv, or .npy; .npy has no item IDs and aligns by row order)."
+        ),
     )
     compare.add_argument(
         "after",
         type=str,
-        help="Path to candidate ('after') semantic ID file.",
+        help=(
+            "Path to candidate ('after') semantic ID file "
+            "(.json, .jsonl, .ndjson, .csv, or .npy; .npy has no item IDs and aligns by row order)."
+        ),
     )
     compare.add_argument(
         "--json",
@@ -998,7 +1004,7 @@ def build_parser() -> argparse.ArgumentParser:
     repair.add_argument(
         "file",
         type=str,
-        help="Path to input semantic ID file (.json, .jsonl, .ndjson, or .csv).",
+        help="Path to input semantic ID file (.json, .jsonl, .ndjson, .csv, or 2-D integer .npy).",
     )
     repair.add_argument(
         "--out",
@@ -1077,7 +1083,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         required=True,
         metavar="PATH",
-        help="Path to catalog semantic ID file (.json, .jsonl, .ndjson, or .csv).",
+        help="Path to catalog semantic ID file (.json, .jsonl, .ndjson, .csv, or 2-D integer .npy).",
     )
     evaluate.add_argument(
         "--predictions",
@@ -1127,7 +1133,7 @@ def build_parser() -> argparse.ArgumentParser:
     trie_cmd.add_argument(
         "file",
         type=str,
-        help="Path to input semantic ID file (.json, .jsonl, .ndjson, or .csv).",
+        help="Path to input semantic ID file (.json, .jsonl, .ndjson, .csv, or 2-D integer .npy).",
     )
     trie_cmd.add_argument(
         "--out",

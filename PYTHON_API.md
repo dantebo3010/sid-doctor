@@ -267,7 +267,7 @@ Load your own embeddings or pre-computed semantic IDs using stdlib-only parsers 
 - `apply_item_ids(dataset, item_ids) -> Dataset`
   Attaches external IDs to a positional `Dataset` (`has_explicit_ids=False`), rejecting count mismatches, duplicates, or datasets that already have explicit IDs.
 - `load_sids(path) -> SidCatalog`
-  Loads pre-computed semantic IDs from `.json`, `.jsonl`/`.ndjson`, or `.csv` (safety cap `MAX_SID_ITEMS = 2_000_000`).
+  Loads pre-computed semantic IDs from `.json`, `.jsonl`/`.ndjson`, `.csv`, or `.npy` (2-D C-contiguous non-negative integer array, stdlib parser, positional item IDs `"0"`, `"1"`, ...; safety cap `MAX_SID_ITEMS = 2_000_000`). Note `.npy` carries no item IDs, so `compare_sids` across retrains assumes identical row order (export JSONL/CSV for real item IDs).
 - `export_sids_jsonl(item_ids, base_codes, path) -> Path`
   Writes base semantic IDs (length `L`, pre-suffix) as JSONL (`.jsonl`/`.ndjson` extension required) suitable for `load_sids` / `audit_sids` / `compare_sids`.
 - `parse_code(raw, *, context) -> tuple[int, ...]`
