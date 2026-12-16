@@ -1,0 +1,153 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 492" width="900" height="492" role="img" aria-labelledby="e4-title e4-desc">
+  <title id="e4-title">sid-doctor E4 | Dense Neural (all-MiniLM-L6-v2) vs. Hashed TF-IDF (E1)</title>
+  <desc id="e4-desc">Experiment E4 verdict: FALSIFIED. On CLINC150 val (N=3000) with 384-dim all-MiniLM-L6-v2 embeddings, RK-Means mean prefix_1 ARI rose from 0.1911 to 0.4887 (within [0.2911, 0.70]), but uniqueness dropped from 0.8379 to 0.2340 with range 0.1007 (>= 0.05), falsifying the preregistered hypothesis.</desc>
+  <defs>
+    <linearGradient id="e4hdr" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1e1b4b"/>
+      <stop offset="55%" stop-color="#312e81"/>
+      <stop offset="100%" stop-color="#0f766e"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="900" height="492" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+  <rect x="0" y="0" width="900" height="78" rx="14" fill="url(#e4hdr)"/>
+  <rect x="0" y="62" width="900" height="16" fill="url(#e4hdr)"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+    <text x="24" y="32" fill="#ffffff" font-size="15" font-weight="800">sid-doctor E4 | Dense Neural (all-MiniLM-L6-v2) vs. Hashed TF-IDF (E1)</text>
+    <text x="24" y="55" fill="#cbd5e1" font-size="10.0" font-weight="500">CLINC150 val (N=3,000, 150 intents) · E4: 384-dim all-MiniLM-L6-v2 vs. E1: 64-dim hashed TF-IDF · L=3, K=24, seeds 0..4</text>
+    <rect x="668" y="14" width="210" height="50" rx="10" fill="#fffbeb" stroke="#b45309" stroke-width="1.5"/>
+    <text x="773" y="33" text-anchor="middle" fill="#b45309" font-size="11" font-weight="800">HYPOTHESIS: FALSIFIED</text>
+    <text x="773" y="51" text-anchor="middle" fill="#b45309" font-size="10.5" font-weight="700">uniq rng 0.1007 ≥ 0.05 · P1 0.4887</text>
+
+    <!-- Left Panel: Cross-Seed Pairwise ARI (Honest 0.00-1.00 Scale) -->
+    <rect x="20" y="94" width="436" height="360" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+    <text x="34" y="116" fill="#0f172a" font-size="13.0" font-weight="700">Cross-Seed Pairwise ARI Rose (10 pairs · Scale 0.00–1.00)</text>
+    <rect x="34" y="126" width="10" height="10" rx="2" fill="#4f46e5"/>
+    <text x="48" y="135" fill="#334155" font-size="10.4" font-weight="600">RK-Means E4</text>
+    <rect x="130" y="126" width="10" height="10" rx="2" fill="#a5b4fc"/>
+    <text x="144" y="135" fill="#334155" font-size="10.4" font-weight="600">RK-Means E1</text>
+    <rect x="228" y="126" width="10" height="10" rx="2" fill="#0f766e"/>
+    <text x="242" y="135" fill="#334155" font-size="10.4" font-weight="600">PQ E4</text>
+    <rect x="290" y="126" width="10" height="10" rx="2" fill="#99f6e4"/>
+    <text x="304" y="135" fill="#334155" font-size="10.4" font-weight="600">PQ E1</text>
+    <line x1="122.0" y1="152" x2="122.0" y2="360" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+    <text x="122.0" y="374" text-anchor="middle" fill="#64748b" font-size="10">0.00</text>
+    <line x1="176.0" y1="152" x2="176.0" y2="360" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+    <text x="176.0" y="374" text-anchor="middle" fill="#64748b" font-size="10">0.25</text>
+    <line x1="230.0" y1="152" x2="230.0" y2="360" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+    <text x="230.0" y="374" text-anchor="middle" fill="#64748b" font-size="10">0.50</text>
+    <line x1="284.0" y1="152" x2="284.0" y2="360" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+    <text x="284.0" y="374" text-anchor="middle" fill="#64748b" font-size="10">0.75</text>
+    <line x1="338.0" y1="152" x2="338.0" y2="360" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+    <text x="338.0" y="374" text-anchor="middle" fill="#64748b" font-size="10">1.00</text>
+    <text x="34" y="188" fill="#0f172a" font-size="11.5" font-weight="700">Prefix-1 ARI</text>
+    <rect x="122.0" y="158" width="216.0" height="10" rx="3" fill="#f1f5f9"/>
+    <rect x="122.0" y="158" width="105.6" height="10" rx="3" fill="#4f46e5"/>
+    <text x="346.0" y="166.5" fill="#334155" font-size="10" font-weight="600">0.4887 ± 0.0458</text>
+    <rect x="122.0" y="172" width="216.0" height="10" rx="3" fill="#f1f5f9"/>
+    <rect x="122.0" y="172" width="41.3" height="10" rx="3" fill="#a5b4fc"/>
+    <text x="346.0" y="180.5" fill="#334155" font-size="10" font-weight="600">0.1911 ± 0.0400</text>
+    <rect x="122.0" y="186" width="216.0" height="10" rx="3" fill="#f1f5f9"/>
+    <rect x="122.0" y="186" width="100.0" height="10" rx="3" fill="#0f766e"/>
+    <text x="346.0" y="194.5" fill="#334155" font-size="10" font-weight="600">0.4629 ± 0.0517</text>
+    <rect x="122.0" y="200" width="216.0" height="10" rx="3" fill="#f1f5f9"/>
+    <rect x="122.0" y="200" width="75.7" height="10" rx="3" fill="#99f6e4"/>
+    <text x="346.0" y="208.5" fill="#334155" font-size="10" font-weight="600">0.3504 ± 0.0626</text>
+    <text x="34" y="256" fill="#0f172a" font-size="11.5" font-weight="700">Prefix-2 ARI</text>
+    <rect x="122.0" y="226" width="216.0" height="10" rx="3" fill="#f1f5f9"/>
+    <rect x="122.0" y="226" width="80.6" height="10" rx="3" fill="#4f46e5"/>
+    <text x="346.0" y="234.5" fill="#334155" font-size="10" font-weight="600">0.3730 ± 0.0306</text>
+    <rect x="122.0" y="240" width="216.0" height="10" rx="3" fill="#f1f5f9"/>
+    <rect x="122.0" y="240" width="14.5" height="10" rx="3" fill="#a5b4fc"/>
+    <text x="346.0" y="248.5" fill="#334155" font-size="10" font-weight="600">0.0673 ± 0.0087</text>
+    <rect x="122.0" y="254" width="216.0" height="10" rx="3" fill="#f1f5f9"/>
+    <rect x="122.0" y="254" width="115.0" height="10" rx="3" fill="#0f766e"/>
+    <text x="346.0" y="262.5" fill="#334155" font-size="10" font-weight="600">0.5324 ± 0.0347</text>
+    <rect x="122.0" y="268" width="216.0" height="10" rx="3" fill="#f1f5f9"/>
+    <rect x="122.0" y="268" width="28.7" height="10" rx="3" fill="#99f6e4"/>
+    <text x="346.0" y="276.5" fill="#334155" font-size="10" font-weight="600">0.1329 ± 0.0296</text>
+    <text x="34" y="324" fill="#0f172a" font-size="11.5" font-weight="700">Full-Code ARI</text>
+    <rect x="122.0" y="294" width="216.0" height="10" rx="3" fill="#f1f5f9"/>
+    <rect x="122.0" y="294" width="77.5" height="10" rx="3" fill="#4f46e5"/>
+    <text x="346.0" y="302.5" fill="#334155" font-size="10" font-weight="600">0.3589 ± 0.0106</text>
+    <rect x="122.0" y="308" width="216.0" height="10" rx="3" fill="#f1f5f9"/>
+    <rect x="122.0" y="308" width="21.4" height="10" rx="3" fill="#a5b4fc"/>
+    <text x="346.0" y="316.5" fill="#334155" font-size="10" font-weight="600">0.0990 ± 0.0108</text>
+    <rect x="122.0" y="322" width="216.0" height="10" rx="3" fill="#f1f5f9"/>
+    <rect x="122.0" y="322" width="119.4" height="10" rx="3" fill="#0f766e"/>
+    <text x="346.0" y="330.5" fill="#334155" font-size="10" font-weight="600">0.5526 ± 0.0324</text>
+    <rect x="122.0" y="336" width="216.0" height="10" rx="3" fill="#f1f5f9"/>
+    <rect x="122.0" y="336" width="22.9" height="10" rx="3" fill="#99f6e4"/>
+    <text x="346.0" y="344.5" fill="#334155" font-size="10" font-weight="600">0.1060 ± 0.0182</text>
+    <line x1="34" y1="392" x2="442" y2="392" stroke="#e2e8f0"/>
+    <text x="34" y="409" fill="#475569" font-size="10.3">Dense neural embeddings raised ARI for both RK-Means and PQ, yet</text>
+    <text x="34" y="424" fill="#475569" font-size="10.3">partitions remain well below 1.0 (seed churn persists). Random ARI ≈ 0:</text>
+    <text x="34" y="439" fill="#64748b" font-size="10.0">E4 P1=-0.0001, Full=0.0005 · E1 P1=-0.0001, Full=0.0005</text>
+
+    <!-- Right Panel: Uniqueness Drop, E4 Table & Falsified Verdict -->
+    <rect x="468" y="94" width="412" height="360" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+    <text x="480" y="116" fill="#0f172a" font-size="13.0" font-weight="700">Uniqueness Fell &amp; Varied More (Scale 0.00–1.00)</text>
+    <text x="480" y="134" fill="#64748b" font-size="10.4">E4 learned uniqueness fell sharply; RK-Means range widened 5.3×</text>
+    <text x="480" y="163.5" fill="#334155" font-size="10.5" font-weight="700">RK-Means E1</text>
+    <rect x="564.0" y="154" width="176.0" height="11" rx="3" fill="#f1f5f9"/>
+    <rect x="564.0" y="154" width="147.5" height="11" rx="3" fill="#a5b4fc"/>
+    <text x="748.0" y="163.5" fill="#0f172a" font-size="10" font-weight="700">0.8379 (rng 0.0190)</text>
+    <text x="480" y="179.5" fill="#334155" font-size="10.5" font-weight="700">RK-Means E4</text>
+    <rect x="564.0" y="170" width="176.0" height="11" rx="3" fill="#f1f5f9"/>
+    <rect x="564.0" y="170" width="41.2" height="11" rx="3" fill="#4f46e5"/>
+    <text x="748.0" y="179.5" fill="#0f172a" font-size="10" font-weight="700">0.2340 (rng 0.1007)</text>
+    <text x="480" y="195.5" fill="#334155" font-size="10.5" font-weight="700">PQ E1</text>
+    <rect x="564.0" y="186" width="176.0" height="11" rx="3" fill="#f1f5f9"/>
+    <rect x="564.0" y="186" width="140.0" height="11" rx="3" fill="#99f6e4"/>
+    <text x="748.0" y="195.5" fill="#0f172a" font-size="10" font-weight="700">0.7954 (rng 0.0120)</text>
+    <text x="480" y="211.5" fill="#334155" font-size="10.5" font-weight="700">PQ E4</text>
+    <rect x="564.0" y="202" width="176.0" height="11" rx="3" fill="#f1f5f9"/>
+    <rect x="564.0" y="202" width="24.6" height="11" rx="3" fill="#0f766e"/>
+    <text x="748.0" y="211.5" fill="#0f172a" font-size="10" font-weight="700">0.1397 (rng 0.0237)</text>
+    <text x="480" y="227.5" fill="#334155" font-size="10.5" font-weight="700">Random E4*</text>
+    <rect x="564.0" y="218" width="176.0" height="11" rx="3" fill="#f1f5f9"/>
+    <rect x="564.0" y="218" width="158.0" height="11" rx="3" fill="#64748b"/>
+    <text x="748.0" y="227.5" fill="#0f172a" font-size="10" font-weight="700">0.8979 (rng 0.0117)</text>
+    <text x="480" y="244" fill="#64748b" font-size="9.6">*Random ignores embeddings (ARI ≈ 0, MSE null); higher uniq. is not "better".</text>
+    <text x="480" y="260" fill="#475569" font-size="10.8" font-weight="700">E4 Summary (CLINC150 val, N=3,000, 384-dim, Mean across 5 seeds)</text>
+    <text x="495" y="275" fill="#64748b" font-size="9.6" font-weight="700">Tokenizer</text>
+    <text x="616" y="275" text-anchor="end" fill="#64748b" font-size="9.6" font-weight="700">Uniq.</text>
+    <text x="676" y="275" text-anchor="end" fill="#64748b" font-size="9.6" font-weight="700">Coll.</text>
+    <text x="736" y="275" text-anchor="end" fill="#64748b" font-size="9.6" font-weight="700">MSE</text>
+    <text x="798" y="275" text-anchor="end" fill="#64748b" font-size="9.6" font-weight="700">P1 ARI</text>
+    <text x="862" y="275" text-anchor="end" fill="#64748b" font-size="9.6" font-weight="700">Full ARI</text>
+    <line x1="480" y1="280" x2="862" y2="280" stroke="#cbd5e1"/>
+    <circle cx="485" cy="290" r="4" fill="#4f46e5"/>
+    <text x="495" y="294" fill="#0f172a" font-size="10.8" font-weight="700">RK-Means</text>
+    <text x="616" y="294" text-anchor="end" fill="#334155" font-size="10.8">0.2340</text>
+    <text x="676" y="294" text-anchor="end" fill="#334155" font-size="10.8">0.7660</text>
+    <text x="736" y="294" text-anchor="end" fill="#334155" font-size="10.8">0.5819</text>
+    <text x="798" y="294" text-anchor="end" fill="#334155" font-size="10.8">0.4887</text>
+    <text x="862" y="294" text-anchor="end" fill="#334155" font-size="10.8">0.3589</text>
+    <line x1="480" y1="300" x2="862" y2="300" stroke="#f1f5f9"/>
+    <circle cx="485" cy="309" r="4" fill="#0f766e"/>
+    <text x="495" y="313" fill="#0f172a" font-size="10.8" font-weight="700">PQ (3×128)</text>
+    <text x="616" y="313" text-anchor="end" fill="#334155" font-size="10.8">0.1397</text>
+    <text x="676" y="313" text-anchor="end" fill="#334155" font-size="10.8">0.8603</text>
+    <text x="736" y="313" text-anchor="end" fill="#334155" font-size="10.8">0.7026</text>
+    <text x="798" y="313" text-anchor="end" fill="#334155" font-size="10.8">0.4629</text>
+    <text x="862" y="313" text-anchor="end" fill="#334155" font-size="10.8">0.5526</text>
+    <line x1="480" y1="319" x2="862" y2="319" stroke="#f1f5f9"/>
+    <circle cx="485" cy="328" r="4" fill="#64748b"/>
+    <text x="495" y="332" fill="#0f172a" font-size="10.8" font-weight="700">Random</text>
+    <text x="616" y="332" text-anchor="end" fill="#334155" font-size="10.8">0.8979</text>
+    <text x="676" y="332" text-anchor="end" fill="#334155" font-size="10.8">0.1021</text>
+    <text x="736" y="332" text-anchor="end" fill="#334155" font-size="10.8">null</text>
+    <text x="798" y="332" text-anchor="end" fill="#334155" font-size="10.8">-0.0001</text>
+    <text x="862" y="332" text-anchor="end" fill="#334155" font-size="10.8">0.0005</text>
+    <line x1="480" y1="338" x2="862" y2="338" stroke="#f1f5f9"/>
+    <rect x="480" y="348" width="386" height="96" rx="8" fill="#fffbeb" stroke="#b45309" stroke-width="1"/>
+    <text x="492" y="366" fill="#b45309" font-size="11" font-weight="800">Preregistered E4 Verdict: FALSIFIED</text>
+    <text x="492" y="382" fill="#334155" font-size="10.2">1. RK-Means uniq. range = 0.1007 &lt; 0.05 → False</text>
+    <text x="492" y="397" fill="#334155" font-size="10.2">2. RK-Means mean P1 ARI = 0.4887 ≥ 0.2911 → True</text>
+    <text x="492" y="412" fill="#334155" font-size="10.2">3. RK-Means mean P1 ARI = 0.4887 ≤ 0.70 → True</text>
+    <text x="492" y="431" fill="#475569" font-size="9.7">Plausible, untested hypothesis: tighter clusters at K=24, L=3 pack fewer codes.</text>
+
+    <text x="24" y="476" fill="#64748b" font-size="10.0">This-machine CPU run (embed 17.7 s + stability 775.1 s) · all-MiniLM-L6-v2 (Apache-2.0, rev 1110a243fd...)</text>
+    <text x="876" y="476" text-anchor="end" fill="#64748b" font-size="10.0">1 corpus, 1 model, L=3 K=24 only · No Recall/NDCG/MRR claim</text>
+  </g>
+</svg>

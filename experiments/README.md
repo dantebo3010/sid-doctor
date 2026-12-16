@@ -210,7 +210,86 @@ Raw per-seed outputs, pairwise ARI tables, runtime, and full provenance are reco
 
 **Reading E3 accurately:** On single-domain BANKING77 `test` (`N=3,080`, 77 intents), E1's qualitative pattern replicates closely: aggregate metrics stay tightly clustered across seeds (RK-Means uniqueness range `0.0182`, MSE range `0.0039`, L0 entropy range `0.0024`), while per-item assignments churn heavily (`rkmeans` `prefix_1` ARI `0.1565`, `full_base` `0.0865`; `pq` `prefix_1` `0.3172`, `full_base` `0.0972`; `random` `~0.000`). Note the same limitations apply: 64-dim hashed TF-IDF vectors are **not** neural embeddings, both E1 and E3 are short-utterance intent corpora, no downstream Recall/MRR/NDCG claim is made, and this is replication/resource evidence rather than a novelty claim on SID stability/churn.
 
+---
+
+## Preregistered Experiment E4
+
+### Research Question
+
+Does E1's pattern (tight aggregate diagnostics, churning assignments on 64-dim hashed TF-IDF) change with dense neural embeddings of the same items?
+
+### Fixed Protocol & Provenance
+
+- **Dataset:** Same CLINC150 `val` offline cache as E1 (`3,000` utterances, `150` intents, CC BY 3.0, `.cache/clinc150/data_full.json`, observed size `2,495,390` bytes, SHA-256 `36923c3705a59e08fe9c3883d8bc2dd966ef93e22cb78ac41171782a698d56e0`). Rows `0..2999` correspond 1-to-1 to `parse_clinc150_split(raw, split='val')` order (`clinc150_val_00000..clinc150_val_02999`) without deduplication or shuffling. Intent labels are unused for tokenization (unsupervised).
+- **Dense Neural Embedding Model:** [`sentence-transformers/all-MiniLM-L6-v2`](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2)
+  - **License:** `Apache-2.0`
+  - **Pinned revision:** `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`
+  - **Architecture & preprocessing:** Transformer + mean-token pooling + L2 normalize (`dim=384`, `max_seq_length=256`, ONNX `CPUExecutionProvider`, inputs `input_ids`/`attention_mask`/`token_type_ids`, output `last_hidden_state`).
+- **Optional-Dependency Isolation & Caching:** The embed stage (`--stage embed`) runs ONNX inference in an optional isolated environment (`python 3.12.3`, `numpy 2.5.5`, `onnxruntime 1.32.0`, `tokenizers 1.0.0`); these are **optional experiment dependencies, not core `sid-doctor` dependencies**. The stability stage (`--stage stability`) is strictly stdlib-only and offline, loading the cached `.npy` via `sid_doctor.data.load_embeddings`. Model weights, dataset files, and cached embeddings are stored under gitignored `.cache/` and are never bundled.
+- **Verified Artifact Hashes & Sizes:**
+  - `onnx/model.onnx`: `90,405,214` bytes (`size_matches_expected: true`) · SHA-256 `6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452`
+  - `tokenizer.json`: `466,247` bytes · SHA-256 `be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037`
+  - `clinc150_val_minilm_l6_v2.npy`: `4,608,128` bytes (`float32`, shape `(3000, 384)`, all finite, L2-normalized with `max_abs_norm_error = 1.07e-7 <= 0.001`) · SHA-256 `1127bec5fcf291801c1611ea33a05bf930eb852f22b007ee1537570bd01ee929`
+  - `clinc150_val_minilm_l6_v2.meta.json`: `3,242` bytes · SHA-256 `019254bf2b2636e4a83abef168cf444696d40291971428c1e2a381ef4f1cd875`
+- **Codebook Geometry, Seeds & Tokenizers:** Matched to E1 — `L=3`, `K=24` (`24^3 = 13,824` base ID space), `max_iter=20`, seeds `0, 1, 2, 3, 4`; `rkmeans`, `pq` (3 contiguous subspaces `[0:128]`, `[128:256]`, `[256:384]`, widths `128, 128, 128`), and `random` (final reconstruction MSE `null`).
+- **Metrics & Stability:** Same E1 definitions from `src/sid_doctor/stability.py`: `uniqueness = unique_base_codes / N`, `pre_suffix_collision_rate = (N - unique_base_codes) / N = 1 - uniqueness` (duplicate base-ID rate, not colliding-item fraction), `mean_codebook_utilization`, `level0_normalized_entropy`, `final_reconstruction_mse`, and pairwise Hubert-Arabie ARI across all `C(5, 2) = 10` seed pairs for `prefix_1`, `prefix_2`, and `full_base`.
+- **Preregistered Primary Hypothesis (fixed prior to running):**
+  1. RK-Means uniqueness range across seeds `< 0.05`, **AND**
+  2. RK-Means mean `prefix_1` ARI `>= 0.2911` (E1 baseline `0.1911 + 0.10`), **AND**
+  3. RK-Means mean `prefix_1` ARI `<= 0.70`.
+  - Falsified if any condition fails.
+
+### Reproduction Commands
+
+```bash
+# 1. Embed stage (optional isolated venv with onnxruntime, tokenizers, numpy; caches into gitignored .cache/e4_minilm/):
+PYTHONPATH=src .venv/bin/python experiments/run_e4.py --stage embed
+# 2. Stability stage (stdlib-only, strictly offline from cached .npy + sidecar):
+PYTHONPATH=src python3 experiments/run_e4.py --stage stability --offline --output experiments/results/e4_clinc150_minilm.json
+# 3. Regenerate comparison SVG strictly from real E4 & E1 JSON:
+python3 experiments/make_e4_svg.py \
+  --e4-input experiments/results/e4_clinc150_minilm.json \
+  --e1-input experiments/results/e1_clinc150_val.json \
+  --output examples/e4-minilm-dense-embeddings.svg
+```
+
+Raw per-seed outputs, pairwise ARI tables, hashes, validation checks, runtimes, and provenance are recorded in [`results/e4_clinc150_minilm.json`](results/e4_clinc150_minilm.json).
+
+![sid-doctor E4 dense neural all-MiniLM-L6-v2 vs E1 hashed TF-IDF visual](../examples/e4-minilm-dense-embeddings.svg)
+
+### Measured Results (CLINC150 `val`, `N=3,000`, `384`-dim `all-MiniLM-L6-v2`, 5 seeds)
+
+*This-machine measured CPU runtimes from JSON: embed stage `17.7 s` (`17,683 ms`), stability stage `775.1 s` (`775,082 ms`: `578.4 s` RK-Means, `196.4 s` PQ, `0.03 s` random).*
+
+**Preregistered Hypothesis Verdict: `FALSIFIED`**
+
+- Condition 1 (`RK-Means uniqueness range < 0.05`): **False** — measured range `0.1007` (`0.1873` to `0.2880`; `562` to `864` unique base codes out of `3,000`).
+- Condition 2 (`RK-Means mean prefix_1 ARI >= 0.2911`): **True** — measured mean `0.4887` (`+0.2976` vs. E1 baseline `0.1911`).
+- Condition 3 (`RK-Means mean prefix_1 ARI <= 0.70`): **True** — measured mean `0.4887` (`[0.4311, 0.5737]`).
+
+#### Aggregate Diagnostics (Mean ± Std [Range] across seeds `0..4`)
+
+| Tokenizer | Uniqueness | Pre-Suffix Collision | Mean Util. | L0 Norm. Entropy | Final Recon. MSE | Runtime (5 seeds, this machine) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `rkmeans` | `0.2340 ± 0.0437` [`0.1007`] | `0.7660 ± 0.0437` [`0.1007`] | `1.0000 ± 0.0000` [`0.0000`] | `0.9570 ± 0.0150` [`0.0362`] | `0.5819 ± 0.0066` [`0.0162`] | `578.4 s` |
+| `pq` | `0.1397 ± 0.0097` [`0.0237`] | `0.8603 ± 0.0097` [`0.0237`] | `1.0000 ± 0.0000` [`0.0000`] | `0.9621 ± 0.0095` [`0.0245`] | `0.7026 ± 0.0019` [`0.0040`] | `196.4 s` |
+| `random` | `0.8979 ± 0.0051` [`0.0117`] | `0.1021 ± 0.0051` [`0.0117`] | `1.0000 ± 0.0000` [`0.0000`] | `0.9989 ± 0.0004` [`0.0011`] | `null` | `0.03 s` |
+
+#### Pairwise Seed Stability — Adjusted Rand Index (Mean ± Std [Min, Max], 10 seed pairs)
+
+| Tokenizer | `prefix_1` ARI | `prefix_2` ARI | `full_base` ARI |
+| --- | --- | --- | --- |
+| `rkmeans` | `0.4887 ± 0.0458` [`0.4311`, `0.5737`] | `0.3730 ± 0.0306` [`0.3358`, `0.4217`] | `0.3589 ± 0.0106` [`0.3432`, `0.3785`] |
+| `pq` | `0.4629 ± 0.0517` [`0.3886`, `0.5360`] | `0.5324 ± 0.0347` [`0.4741`, `0.5840`] | `0.5526 ± 0.0324` [`0.5033`, `0.6234`] |
+| `random` | `-0.0001 ± 0.0004` [`-0.0007`, `0.0005`] | `-0.0002 ± 0.0004` [`-0.0010`, `0.0005`] | `0.0005 ± 0.0019` [`-0.0001`, `0.0058`] |
+
+**Reading E4 accurately:** Switching from E1's 64-dim hashed TF-IDF to 384-dim `all-MiniLM-L6-v2` embeddings on the exact same `3,000` CLINC150 `val` items substantially raised cross-seed ARI for both learned tokenizers (`rkmeans` `prefix_1` `0.1911 -> 0.4887`, `full_base` `0.0990 -> 0.3589`; `pq` `prefix_1` `0.3504 -> 0.4629`, `full_base` `0.1060 -> 0.5526`), though partitions remain well below `1.0` so seed churn still occurs. At the same time, learned uniqueness fell sharply (`rkmeans` `0.8379 -> 0.2340`, pre-suffix collision `0.1621 -> 0.7660`; `pq` `0.7954 -> 0.1397`, collision `0.2046 -> 0.8603`), and RK-Means uniqueness varied more than 5× as much across seeds (range `0.1007` vs. `0.0190`), failing the `< 0.05` stability threshold and **falsifying** the preregistered hypothesis.
+
+- **Plausible, untested explanation (hypothesis for future work, not a finding):** Tighter semantic clusters in dense sentence-transformer space at a small fixed codebook (`K=24, L=3`) may concentrate many utterances into fewer codes, lowering uniqueness and making uniqueness more sensitive to seed initialization; testing this requires a codebook-size sweep (varying `K` and `L`).
+- **Random baseline caveat:** `random` kept higher uniqueness (`0.8979`, range `0.0117`) than both learned tokenizers, which is **not** "better": random codes ignore embeddings completely, yielding `~0.000` ARI and undefined (`null`) reconstruction MSE.
+- **E4 Limitations:** Single corpus (CLINC150 `val`, `3,000` short intent utterances), single dense embedding model (`all-MiniLM-L6-v2`), single codebook geometry (`L=3, K=24`), no seq2seq model trained, and no downstream Recall@K, NDCG@K, or MRR@K claim. Replication/resource evidence only; SID churn/stability is not claimed as a novel theme.
+
 ## Next Steps
 
-1. Repeat E1–E3 on dense public neural embeddings (e.g., sentence-transformer vectors) to check whether `prefix_1` ARI starts higher and whether multi-restart selection behaves differently on dense semantic geometry.
+1. Run a codebook-size sweep (varying `K` and `L`) on the cached `all-MiniLM-L6-v2` embeddings to test the hypothesis that E4's low uniqueness and wider uniqueness range stem from tight semantic clusters at small fixed `K=24, L=3`.
 2. If downstream training is added in future work, test whether cross-seed assignment churn affects seq2seq training convergence or checkpoint compatibility under identical aggregate diagnostics.
