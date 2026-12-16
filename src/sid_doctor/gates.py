@@ -1,4 +1,4 @@
-"""Opt-in CI quality gates for sid-doctor diagnostics, audits, and comparisons."""
+"""Opt-in CI quality gates for sid-doctor diagnostics, audits, comparisons, and evaluations."""
 
 from __future__ import annotations
 
@@ -13,8 +13,9 @@ GATES_HONESTY_CAVEAT = (
     "Quality-gate thresholds are user-chosen policy, not universal standards. "
     "The 0-100 health_score is a heuristic summary, ARI is label-permutation "
     "invariant on common items only, stable assignments do not guarantee "
-    "downstream retrieval quality (Recall/NDCG/MRR), and churn does not by "
-    "itself prove a worse tokenizer."
+    "downstream retrieval quality (Recall/NDCG/MRR), churn does not by "
+    "itself prove a worse tokenizer, and evaluation metrics describe only "
+    "the supplied catalog and prediction files."
 )
 
 
@@ -241,8 +242,101 @@ def build_compare_gates(
     return specs
 
 
+def build_evaluate_gates(
+    *,
+    ks: Sequence[int] | None = None,
+    gate_k: int | None = None,
+    min_item_hit: float | None = None,
+    min_item_ndcg: float | None = None,
+    max_invalid_prediction_rate: float | None = None,
+) -> list[GateSpec]:
+    """Validate and construct quality gate specs for `sid-doctor evaluate`.
+
+    Gates apply at a single cutoff K: ``gate_k`` when supplied, otherwise
+    ``max(ks)``. Metric names include the cutoff (e.g. ``item_hit@10``) so
+    gate results are unambiguous in JSON, terminal, and Markdown outputs.
+    """
+    min_hit = validate_rate_threshold(min_item_hit, "--min-item-hit")
+    min_ndcg = validate_rate_threshold(min_item_ndcg, "--min-item-ndcg")
+    max_inv = validate_rate_threshold(
+        max_invalid_prediction_rate, "--max-invalid-prediction-rate"
+    )
+
+    has_threshold = any(v is not None for v in (min_hit, min_ndcg, max_inv))
+    if not has_threshold:
+        if gate_k is not None:
+            raise ValueError(
+                "--gate-k requires at least one evaluate gate threshold "
+                "(--min-item-hit, --min-item-ndcg, or --max-invalid-prediction-rate)."
+            )
+        return []
+
+    if gate_k is not None:
+        if isinstance(gate_k, bool) or not isinstance(gate_k, int) or gate_k < 1:
+            raise ValueError(
+                f"--gate-k must be an integer >= 1, got {gate_k!r}."
+            )
+
+    if ks is not None:
+        if not ks:
+            raise ValueError("ks must be a non-empty sequence of positive integers.")
+        valid_ks: list[int] = []
+        for k in ks:
+            if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+                raise ValueError(f"Cutoff K must be an integer >= 1, got {k!r}.")
+            valid_ks.append(k)
+        if gate_k is not None:
+            if gate_k not in valid_ks:
+                ks_str = ", ".join(str(k) for k in sorted(set(valid_ks)))
+                raise ValueError(
+                    f"--gate-k={gate_k} must be one of the requested --k cutoffs ({ks_str})."
+                )
+            target_k = gate_k
+        else:
+            target_k = max(valid_ks)
+    else:
+        if gate_k is None:
+            raise ValueError(
+                "Either ks or gate_k must be provided when evaluate gate thresholds are set."
+            )
+        target_k = gate_k
+
+    specs: list[GateSpec] = []
+    if min_hit is not None:
+        specs.append(
+            GateSpec(
+                flag="--min-item-hit",
+                metric=f"item_hit@{target_k}",
+                operator=">=",
+                threshold=min_hit,
+                unit="rate",
+            )
+        )
+    if min_ndcg is not None:
+        specs.append(
+            GateSpec(
+                flag="--min-item-ndcg",
+                metric=f"item_ndcg@{target_k}",
+                operator=">=",
+                threshold=min_ndcg,
+                unit="rate",
+            )
+        )
+    if max_inv is not None:
+        specs.append(
+            GateSpec(
+                flag="--max-invalid-prediction-rate",
+                metric=f"invalid_prediction_rate@{target_k}",
+                operator="<=",
+                threshold=max_inv,
+                unit="rate",
+            )
+        )
+    return specs
+
+
 def _read_metric(report: Any, metric: str) -> float:
-    """Resolve a scalar metric from a mapping, report attribute, or CompareReport prefix_ari."""
+    """Resolve a scalar metric from a mapping, report attribute, CompareReport, or EvaluationReport."""
     if isinstance(report, Mapping):
         if metric not in report:
             raise ValueError(f"Metric {metric!r} is missing from report metrics.")
@@ -261,6 +355,27 @@ def _read_metric(report: Any, metric: str) -> float:
                 f"to evaluate {metric!r}, found {len(matches)}."
             )
         raw = matches[0]
+    elif hasattr(report, "per_k") and "@" in metric:
+        base_metric, k_str = metric.rsplit("@", 1)
+        if (
+            base_metric not in {"item_hit", "item_ndcg", "invalid_prediction_rate"}
+            or not (k_str.isascii() and k_str.isdigit())
+        ):
+            raise ValueError(
+                f"Metric {metric!r} is not available on {type(report).__name__}."
+            )
+        target_k = int(k_str)
+        matches = [
+            entry
+            for entry in report.per_k
+            if getattr(entry, "k", None) == target_k
+        ]
+        if len(matches) != 1:
+            raise ValueError(
+                f"EvaluationReport must contain exactly one k={target_k} entry in per_k "
+                f"to evaluate {metric!r}, found {len(matches)}."
+            )
+        raw = getattr(matches[0], base_metric)
     else:
         raise ValueError(
             f"Metric {metric!r} is not available on {type(report).__name__}."

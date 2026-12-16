@@ -27,6 +27,7 @@ from .gates import (
     build_audit_gates,
     build_compare_gates,
     build_diagnostic_gates,
+    build_evaluate_gates,
     evaluate_gates,
 )
 from .repair import repair_sid_file
@@ -436,6 +437,54 @@ def _add_compare_gate_args(subparser: argparse.ArgumentParser) -> None:
             "Opt-in CI churn gate: fail (exit 3) if full-code ARI (on common items) "
             "< FLOAT (finite number in [-1, 1]; inclusive pass; label-permutation "
             "invariant; user-chosen policy)."
+        ),
+    )
+
+
+def _add_evaluate_gate_args(subparser: argparse.ArgumentParser) -> None:
+    """Attach opt-in CI quality-gate flags to `sid-doctor evaluate`."""
+    subparser.add_argument(
+        "--min-item-hit",
+        type=float,
+        default=None,
+        metavar="FLOAT",
+        help=(
+            "Opt-in CI gate: fail (exit 3) if collision-corrected item_hit at "
+            "the gated cutoff K < FLOAT (finite number in [0, 1]; inclusive pass; "
+            "user-chosen policy)."
+        ),
+    )
+    subparser.add_argument(
+        "--min-item-ndcg",
+        type=float,
+        default=None,
+        metavar="FLOAT",
+        help=(
+            "Opt-in CI gate: fail (exit 3) if collision-corrected item_ndcg at "
+            "the gated cutoff K < FLOAT (finite number in [0, 1]; inclusive pass; "
+            "user-chosen policy)."
+        ),
+    )
+    subparser.add_argument(
+        "--max-invalid-prediction-rate",
+        type=float,
+        default=None,
+        metavar="FLOAT",
+        help=(
+            "Opt-in CI gate: fail (exit 3) if invalid_prediction_rate at the "
+            "gated cutoff K > FLOAT (finite number in [0, 1]; inclusive pass; "
+            "user-chosen policy)."
+        ),
+    )
+    subparser.add_argument(
+        "--gate-k",
+        type=int,
+        default=None,
+        metavar="INT",
+        help=(
+            "Cutoff K at which evaluate gates apply (must be one of the requested "
+            "--k values; defaults to the largest requested --k; requires at least "
+            "one evaluate gate threshold)."
         ),
     )
 
@@ -1059,6 +1108,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="Write a Markdown evaluation report to PATH (use '-' for stdout).",
     )
+    _add_evaluate_gate_args(evaluate)
 
     # `sid-doctor trie`
     trie_cmd = subparsers.add_parser(
@@ -1357,15 +1407,24 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if args.command == "evaluate":
             ks = parse_ks_arg(args.k)
+            gate_specs = build_evaluate_gates(
+                ks=ks,
+                gate_k=args.gate_k,
+                min_item_hit=args.min_item_hit,
+                min_item_ndcg=args.min_item_ndcg,
+                max_invalid_prediction_rate=args.max_invalid_prediction_rate,
+            )
             eval_rep = evaluate_files(args.sids, args.predictions, ks=ks)
+            gate_eval = evaluate_gates(eval_rep, gate_specs) if gate_specs else None
             _emit_text_report(
                 format_evaluate_terminal(eval_rep),
-                format_evaluate_markdown(eval_rep),
-                format_evaluate_json(eval_rep),
+                format_evaluate_markdown(eval_rep, gate_evaluation=gate_eval),
+                format_evaluate_json(eval_rep, gate_evaluation=gate_eval),
                 as_json=args.json,
                 report_path=args.report,
+                gate_evaluation=gate_eval,
             )
-            return 0
+            return 0 if (gate_eval is None or gate_eval.passed) else GATE_FAILURE_EXIT_CODE
 
         if args.command == "trie":
             trie_report = export_trie_file(

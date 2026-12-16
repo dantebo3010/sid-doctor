@@ -439,9 +439,10 @@ Optional threshold flags let CI pipelines fail on metric regressions while still
 
 - **`audit`:** `--max-collision-rate FLOAT` (`[0, 1]`), `--min-codebook-utilization FLOAT` (`[0, 1]`, mean utilization), `--max-uniform-invalid-rate FLOAT` (`[0, 1]`, exact `1 - coverage`).
 - **`compare`:** `--min-prefix1-ari FLOAT` (`[-1, 1]`, prefix-1 ARI on common items), `--min-full-code-ari FLOAT` (`[-1, 1]`, full-code ARI on common items).
+- **`evaluate`:** `--min-item-hit FLOAT` (`[0, 1]`, collision-corrected `item_hit`), `--min-item-ndcg FLOAT` (`[0, 1]`, collision-corrected `item_ndcg`), `--max-invalid-prediction-rate FLOAT` (`[0, 1]`), plus optional `--gate-k INT` (must be one of the requested `--k` cutoffs; defaults to the largest requested `--k`, and requires at least one threshold flag). Inflation ratios are not gated.
 - **`demo`, `check`, `clinc150`, `banking77`:** `--max-collision-rate FLOAT` (`[0, 1]`), `--min-health-score FLOAT` (`[0, 100]`), `--min-codebook-utilization FLOAT` (`[0, 1]`, mean utilization).
-- **Semantics & exit codes:** all flags default to `None` (behavior and output unchanged). Thresholds are validated as finite numbers in range before heavy work/IO. Boundaries are **inclusive-pass** (a max gate fails only when `actual > threshold`; a min gate only when `actual < threshold`), and every supplied gate is evaluated so all failures are reported. Exit codes: `0` pass (or no gates), `1` runtime/IO/validation error, `2` CLI usage error (`argparse`), **`3` quality gate failure**.
-- **Output:** reports (`--report`, `--svg`, `--export-sids`, terminal, `--json`) are still written/printed on failure. `--json` stays valid single-object JSON with an additive `"gates"` object only when gates are supplied; terminal mode appends PASS/FAIL lines (`--report -` writes gate lines to stderr).
+- **Semantics & exit codes:** all flags default to `None` (behavior and output unchanged). Thresholds (and `--gate-k` membership) are validated as finite numbers in range before heavy work/IO. Boundaries are **inclusive-pass** (a max gate fails only when `actual > threshold`; a min gate only when `actual < threshold`), and every supplied gate is evaluated so all failures are reported. Exit codes: `0` pass (or no gates), `1` runtime/IO/validation error, `2` CLI usage error (`argparse`), **`3` quality gate failure**.
+- **Output:** reports (`--report`, `--svg`, `--export-sids`, terminal, `--json`) are still written/printed on failure. `--json` stays valid single-object JSON with an additive `"gates"` object only when gates are supplied (for `evaluate`, metric names include the cutoff, e.g. `item_hit@10`, `item_ndcg@5`, `invalid_prediction_rate@5`); terminal mode appends PASS/FAIL lines (`--report -` writes gate lines to stderr), and `evaluate --report` includes a `## Quality Gates` Markdown section when gates are supplied.
 
 Real example runs (each exits `3` with the full report printed above):
 
@@ -474,7 +475,22 @@ Quality Gates (FAIL: 1/2 failed)
   FAIL  --min-full-code-ari         actual=0.649682  threshold >= 0.8
 ```
 
-- **Honesty:** thresholds are user-chosen policy; `health_score` is a heuristic summary (not a universal quality metric); ARI is label-permutation invariant and computed on common items only (`~0` is chance-level agreement, negative is worse than chance); stable assignments and passing gates guarantee nothing about downstream Recall or NDCG, and churn does not by itself prove a worse tokenizer.
+```bash
+PYTHONPATH=src python3 -m sid_doctor evaluate \
+  --sids examples/sids_before.jsonl \
+  --predictions examples/predictions_cce.jsonl \
+  --gate-k 5 --min-item-hit 0.80 --min-item-ndcg 0.50 --max-invalid-prediction-rate 0.02
+```
+
+```text
+Quality Gates (FAIL: 3/3 failed)
+--------------------------------------------------------------------
+  FAIL  --min-item-hit              actual=0.533333 (53.33%)  threshold >= 0.8 (80.00%)  [item_hit@5]
+  FAIL  --min-item-ndcg             actual=0.417595 (41.76%)  threshold >= 0.5 (50.00%)  [item_ndcg@5]
+  FAIL  --max-invalid-prediction-rate  actual=0.04 (4.00%)  threshold <= 0.02 (2.00%)  [invalid_prediction_rate@5]
+```
+
+- **Honesty:** thresholds are user-chosen policy; `health_score` is a heuristic summary (not a universal quality metric); ARI is label-permutation invariant and computed on common items only (`~0` is chance-level agreement, negative is worse than chance); `evaluate` metrics describe only the supplied catalog and prediction files; stable assignments and passing gates guarantee nothing about downstream Recall or NDCG beyond the supplied inputs, and churn does not by itself prove a worse tokenizer.
 
 ### Custom synthetic benchmarks
 

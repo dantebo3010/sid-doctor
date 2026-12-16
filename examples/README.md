@@ -438,7 +438,7 @@ Prediction Hygiene Within First K (Denominator = Total Slots Evaluated)
 
 - **Honest framing:** synthetic 12-item / 5-query illustration only. CCE is Zhang et al.'s method (`arXiv:2605.25330v2`), single-target only, assuming the target is uniformly likely within its unordered collision group; no claim is made about any model, dataset, or downstream quality beyond the supplied files.
 
-### 10. Opt-In CI Quality Gates (`audit`, `compare`, `demo`, `check`, `clinc150`, `banking77`)
+### 10. Opt-In CI Quality Gates (`audit`, `compare`, `evaluate`, `demo`, `check`, `clinc150`, `banking77`)
 
 Fail a CI step with exit code `3` when user-chosen metric thresholds are violated, while still printing/writing the full report artifact (`0` pass, `1` runtime/IO/validation error, `2` usage error, `3` gate failure):
 
@@ -455,12 +455,22 @@ PYTHONPATH=src python3 -m sid_doctor compare examples/sids_before.jsonl examples
   --min-prefix1-ari 0.80 \
   --min-full-code-ari 0.80
 
+# Evaluate gate (default --gate-k is largest --k=10 -> exits 0; --gate-k 5 -> exits 3):
+PYTHONPATH=src python3 -m sid_doctor evaluate \
+  --sids examples/sids_before.jsonl \
+  --predictions examples/predictions_cce.jsonl \
+  --min-item-hit 0.80 --min-item-ndcg 0.50 --max-invalid-prediction-rate 0.05
+PYTHONPATH=src python3 -m sid_doctor evaluate \
+  --sids examples/sids_before.jsonl \
+  --predictions examples/predictions_cce.jsonl \
+  --gate-k 5 --min-item-hit 0.80 --min-item-ndcg 0.50 --max-invalid-prediction-rate 0.02
+
 # JSON artifact with additive "gates" block (remains valid JSON even on exit 3):
 PYTHONPATH=src python3 -m sid_doctor demo --seed 42 \
   --max-collision-rate 0.10 --min-health-score 85 --json
 ```
 
-Thresholds are user-chosen policy; `health_score` is heuristic only; ARI is label-permutation invariant on common items only; stable assignments and passing gates guarantee nothing about downstream Recall/NDCG, and churn does not by itself prove a worse tokenizer.
+Thresholds are user-chosen policy; `health_score` is heuristic only; ARI is label-permutation invariant on common items only; `evaluate` metrics describe only the supplied catalog and prediction files; stable assignments and passing gates guarantee nothing about downstream Recall/NDCG beyond those inputs, and churn does not by itself prove a worse tokenizer.
 
 ### 11. Portable Constrained-Decoding Trie Export (`trie`)
 

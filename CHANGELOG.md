@@ -9,6 +9,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Opt-in CI quality gates for `sid-doctor evaluate` (`src/sid_doctor/gates.py`, `src/sid_doctor/cli.py`, `src/sid_doctor/report.py`, `src/sid_doctor/__init__.py`, `tests/test_gates.py`)**:
+  - Added `--min-item-hit`, `--min-item-ndcg`, `--max-invalid-prediction-rate` (finite rates in `[0, 1]`, inclusive pass), and `--gate-k` (cutoff selector; must be one of the requested `--k` values, defaults to `max(ks)`, errors if supplied without thresholds) to `sid-doctor evaluate`, validated before reading input files (exit `1`).
+  - Exported `build_evaluate_gates(...)` from `sid_doctor`, extended `evaluate_gates` to resolve `<metric>@<K>` (`item_hit@K`, `item_ndcg@K`, `invalid_prediction_rate@K`) against `EvaluationReport.per_k` or metric mappings (excluding nullable inflation ratios), added additive JSON `"gates"` with cutoff-qualified metric names, terminal PASS/FAIL output, and a Markdown `## Quality Gates` section in `evaluate --report` (still written on gate failure, exit `3`), while keeping default output unchanged when no gate flags are passed.
+  - Added unit and CLI tests in `tests/test_gates.py` and updated `README.md`, `DESIGN.md`, `PYTHON_API.md`, and `examples/README.md`.
+
 - **Trie-constrained beam search reference (`src/sid_doctor/decode.py`, `src/sid_doctor/__init__.py`, `examples/constrained_decoding.py`, `tests/test_decode.py`)**:
   - Added stdlib-only Python API `constrained_beam_search(trie, score_fn, beam_width=8, num_results=None)` and `unconstrained_beam_search(levels, codebook_size, score_fn, beam_width=8, num_results=None)` returning `list[BeamResult]` (`BeamResult(code, score)` frozen dataclass), exported from `sid_doctor` alongside `DEFAULT_BEAM_WIDTH`, `MAX_BEAM_WIDTH`, `MAX_DECODE_LEVELS`, `MAX_DECODE_CODEBOOK_SIZE`, and `DECODE_HONESTY_CAVEAT`.
   - Validates non-empty fixed-length `PrefixTrie` by traversal, strict positive integer parameters and caps (rejecting booleans), `Mapping` return from `score_fn`, presence of required tokens with finite real scores (ignoring extra vocabulary tokens), and deterministic ordering (higher total score first, lexicographically smaller code on ties, including during beam pruning) with no duplicates.

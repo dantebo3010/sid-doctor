@@ -13,10 +13,12 @@ from types import SimpleNamespace
 
 from sid_doctor import (
     GATE_FAILURE_EXIT_CODE,
+    CutoffMetrics,
     PrefixAri,
     build_audit_gates,
     build_compare_gates,
     build_diagnostic_gates,
+    build_evaluate_gates,
     evaluate_gates,
     validate_ari_threshold,
     validate_health_score_threshold,
@@ -28,6 +30,7 @@ from sid_doctor.cli import main
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SIDS_BEFORE = REPO_ROOT / "examples" / "sids_before.jsonl"
 SIDS_AFTER = REPO_ROOT / "examples" / "sids_after.jsonl"
+PREDICTIONS_CCE = REPO_ROOT / "examples" / "predictions_cce.jsonl"
 
 
 def _run_cli(args: list[str]) -> tuple[int, str, str]:
@@ -613,6 +616,349 @@ class TestCompareCLIGates(unittest.TestCase):
             self.assertEqual(out, "")
             self.assertIn(flag, err)
             self.assertIn("[-1, 1]", err)
+
+
+class TestEvaluateGatesUnitAndCLI(unittest.TestCase):
+    def test_build_evaluate_gates_and_mapping_and_per_k_lookup(self) -> None:
+        # No thresholds and no gate_k -> empty list
+        self.assertEqual(build_evaluate_gates(ks=[5, 10]), [])
+
+        # gate_k without any threshold raises ValueError
+        with self.assertRaises(ValueError):
+            build_evaluate_gates(ks=[5, 10], gate_k=5)
+
+        # gate_k not in ks raises ValueError
+        with self.assertRaises(ValueError):
+            build_evaluate_gates(ks=[5, 10], gate_k=3, min_item_hit=0.5)
+
+        # Default target K is max(ks)
+        specs_default = build_evaluate_gates(
+            ks=[10, 5],
+            min_item_hit=0.8,
+            min_item_ndcg=0.5,
+            max_invalid_prediction_rate=0.05,
+        )
+        self.assertEqual(
+            [s.metric for s in specs_default],
+            ["item_hit@10", "item_ndcg@10", "invalid_prediction_rate@10"],
+        )
+
+        # Mapping evaluation works directly with cutoff-qualified metric names
+        ev_map = evaluate_gates(
+            {
+                "item_hit@10": 0.8,
+                "item_ndcg@10": 0.5,
+                "invalid_prediction_rate@10": 0.05,
+            },
+            specs_default,
+        )
+        self.assertTrue(ev_map.passed)
+        self.assertEqual(ev_map.failed_count, 0)
+
+        # EvaluationReport-shaped object lookup via per_k
+        dummy_eval = SimpleNamespace(
+            per_k=[
+                CutoffMetrics(
+                    k=5,
+                    sid_hit=0.8,
+                    sid_ndcg=0.6,
+                    item_hit=0.5,
+                    item_ndcg=0.4,
+                    hit_inflation_ratio=1.6,
+                    ndcg_inflation_ratio=1.5,
+                    total_predictions=25,
+                    invalid_predictions=1,
+                    invalid_prediction_rate=0.04,
+                    duplicate_predictions=0,
+                    duplicate_prediction_rate=0.0,
+                ),
+            ]
+        )
+        specs_k5 = build_evaluate_gates(
+            gate_k=5,
+            min_item_hit=0.5,
+            min_item_ndcg=0.4,
+            max_invalid_prediction_rate=0.04,
+        )
+        ev_k5 = evaluate_gates(dummy_eval, specs_k5)
+        self.assertTrue(ev_k5.passed)
+        self.assertEqual(ev_k5.total_count, 3)
+
+        # Missing k in per_k raises clean ValueError
+        with self.assertRaises(ValueError):
+            evaluate_gates(dummy_eval, specs_default)
+
+    def test_evaluate_defaults_unchanged_without_gates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            md_path = Path(tmp) / "eval.md"
+            code, out, err = _run_cli(
+                [
+                    "evaluate",
+                    "--sids",
+                    str(SIDS_BEFORE),
+                    "--predictions",
+                    str(PREDICTIONS_CCE),
+                    "--report",
+                    str(md_path),
+                ]
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(err, "")
+            self.assertNotIn("Quality Gates", out)
+            self.assertNotIn("Quality Gates", md_path.read_text(encoding="utf-8"))
+
+        code_j, out_j, err_j = _run_cli(
+            [
+                "evaluate",
+                "--sids",
+                str(SIDS_BEFORE),
+                "--predictions",
+                str(PREDICTIONS_CCE),
+                "--json",
+            ]
+        )
+        self.assertEqual(code_j, 0)
+        self.assertEqual(err_j, "")
+        data = json.loads(out_j)
+        self.assertNotIn("gates", data)
+
+    def test_evaluate_pass_and_inclusive_boundary_and_default_largest_k(self) -> None:
+        # On examples/sids_before.jsonl + examples/predictions_cce.jsonl:
+        # K=10 (largest default K) has item_hit=1.0, item_ndcg=0.5838249536947517,
+        # invalid_prediction_rate=1/26 (0.038461538461538464).
+        code_j, out_j, _ = _run_cli(
+            [
+                "evaluate",
+                "--sids",
+                str(SIDS_BEFORE),
+                "--predictions",
+                str(PREDICTIONS_CCE),
+                "--json",
+            ]
+        )
+        self.assertEqual(code_j, 0)
+        per_k = {m["k"]: m for m in json.loads(out_j)["per_k"]}
+        m10 = per_k[10]
+
+        code, out, err = _run_cli(
+            [
+                "evaluate",
+                "--sids",
+                str(SIDS_BEFORE),
+                "--predictions",
+                str(PREDICTIONS_CCE),
+                "--min-item-hit",
+                repr(m10["item_hit"]),
+                "--min-item-ndcg",
+                repr(m10["item_ndcg"]),
+                "--max-invalid-prediction-rate",
+                repr(m10["invalid_prediction_rate"]),
+            ]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+        self.assertIn("Quality Gates (PASS: 3/3 passed)", out)
+        self.assertIn("[item_hit@10]", out)
+        self.assertIn("[item_ndcg@10]", out)
+        self.assertIn("[invalid_prediction_rate@10]", out)
+
+    def test_evaluate_gate_k_changes_outcome_on_example(self) -> None:
+        # --min-item-hit 0.80 passes at default K=10 (item_hit@10 = 1.0)
+        # and fails at --gate-k 5 (item_hit@5 = 0.5333333333333333).
+        code_pass, out_pass, err_pass = _run_cli(
+            [
+                "evaluate",
+                "--sids",
+                str(SIDS_BEFORE),
+                "--predictions",
+                str(PREDICTIONS_CCE),
+                "--min-item-hit",
+                "0.80",
+                "--json",
+            ]
+        )
+        self.assertEqual(code_pass, 0)
+        self.assertEqual(err_pass, "")
+        data_pass = json.loads(out_pass)
+        self.assertTrue(data_pass["gates"]["passed"])
+        self.assertEqual(data_pass["gates"]["results"][0]["metric"], "item_hit@10")
+
+        code_fail, out_fail, err_fail = _run_cli(
+            [
+                "evaluate",
+                "--sids",
+                str(SIDS_BEFORE),
+                "--predictions",
+                str(PREDICTIONS_CCE),
+                "--gate-k",
+                "5",
+                "--min-item-hit",
+                "0.80",
+                "--json",
+            ]
+        )
+        self.assertEqual(code_fail, GATE_FAILURE_EXIT_CODE)
+        self.assertEqual(err_fail, "")
+        data_fail = json.loads(out_fail)
+        self.assertFalse(data_fail["gates"]["passed"])
+        self.assertEqual(data_fail["gates"]["failed_count"], 1)
+        self.assertEqual(data_fail["gates"]["total_count"], 1)
+        self.assertEqual(data_fail["gates"]["results"][0]["metric"], "item_hit@5")
+        self.assertAlmostEqual(
+            data_fail["gates"]["results"][0]["actual"], 8.0 / 15.0, places=12
+        )
+
+    def test_evaluate_all_failures_reported_and_markdown_report_written(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            md_path = Path(tmp) / "eval_fail.md"
+            code, out, err = _run_cli(
+                [
+                    "evaluate",
+                    "--sids",
+                    str(SIDS_BEFORE),
+                    "--predictions",
+                    str(PREDICTIONS_CCE),
+                    "--gate-k",
+                    "5",
+                    "--min-item-hit",
+                    "0.80",
+                    "--min-item-ndcg",
+                    "0.50",
+                    "--max-invalid-prediction-rate",
+                    "0.02",
+                    "--report",
+                    str(md_path),
+                ]
+            )
+            self.assertEqual(code, GATE_FAILURE_EXIT_CODE)
+            self.assertEqual(err, "")
+            self.assertIn("Quality Gates (FAIL: 3/3 failed)", out)
+            self.assertIn("FAIL  --min-item-hit", out)
+            self.assertIn("FAIL  --min-item-ndcg", out)
+            self.assertIn("FAIL  --max-invalid-prediction-rate", out)
+            self.assertTrue(md_path.exists())
+            md_text = md_path.read_text(encoding="utf-8")
+            self.assertIn("# sid-doctor Collision-Corrected Evaluation (CCE)", md_text)
+            self.assertIn("## Quality Gates", md_text)
+            self.assertIn("`item_hit@5`", md_text)
+            self.assertIn("`item_ndcg@5`", md_text)
+            self.assertIn("`invalid_prediction_rate@5`", md_text)
+
+    def test_evaluate_json_shape_and_report_stdout_stderr(self) -> None:
+        code, out, err = _run_cli(
+            [
+                "evaluate",
+                "--sids",
+                str(SIDS_BEFORE),
+                "--predictions",
+                str(PREDICTIONS_CCE),
+                "--gate-k",
+                "5",
+                "--min-item-hit",
+                "0.80",
+                "--max-invalid-prediction-rate",
+                "0.04",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, GATE_FAILURE_EXIT_CODE)
+        self.assertEqual(err, "")
+        data = json.loads(out)
+        self.assertIn("gates", data)
+        gates = data["gates"]
+        self.assertFalse(gates["passed"])
+        self.assertEqual(gates["failed_count"], 1)
+        self.assertEqual(gates["total_count"], 2)
+        self.assertEqual(gates["results"][0]["metric"], "item_hit@5")
+        self.assertEqual(gates["results"][0]["flag"], "--min-item-hit")
+        self.assertEqual(gates["results"][0]["operator"], ">=")
+        self.assertFalse(gates["results"][0]["passed"])
+        # Inclusive boundary: actual == 0.04 <= 0.04 passes
+        self.assertEqual(gates["results"][1]["metric"], "invalid_prediction_rate@5")
+        self.assertEqual(gates["results"][1]["flag"], "--max-invalid-prediction-rate")
+        self.assertEqual(gates["results"][1]["operator"], "<=")
+        self.assertTrue(gates["results"][1]["passed"])
+
+        # --report - outputs Markdown (with Quality Gates) on stdout and summary on stderr
+        code_r, out_r, err_r = _run_cli(
+            [
+                "evaluate",
+                "--sids",
+                str(SIDS_BEFORE),
+                "--predictions",
+                str(PREDICTIONS_CCE),
+                "--gate-k",
+                "5",
+                "--min-item-hit",
+                "0.80",
+                "--report",
+                "-",
+            ]
+        )
+        self.assertEqual(code_r, GATE_FAILURE_EXIT_CODE)
+        self.assertIn("# sid-doctor Collision-Corrected Evaluation (CCE)", out_r)
+        self.assertIn("## Quality Gates", out_r)
+        self.assertIn("Quality Gates (FAIL: 1/1 failed)", err_r)
+
+    def test_evaluate_gate_k_and_threshold_errors_before_file_io(self) -> None:
+        # --gate-k not in --k fails before reading nonexistent files
+        code_k, out_k, err_k = _run_cli(
+            [
+                "evaluate",
+                "--sids",
+                "/nonexistent/sids.jsonl",
+                "--predictions",
+                "/nonexistent/preds.jsonl",
+                "--k",
+                "5,10",
+                "--gate-k",
+                "3",
+                "--min-item-hit",
+                "0.5",
+            ]
+        )
+        self.assertEqual(code_k, 1)
+        self.assertEqual(out_k, "")
+        self.assertIn("--gate-k=3", err_k)
+
+        # --gate-k without any threshold fails before reading nonexistent files
+        code_not, out_not, err_not = _run_cli(
+            [
+                "evaluate",
+                "--sids",
+                "/nonexistent/sids.jsonl",
+                "--predictions",
+                "/nonexistent/preds.jsonl",
+                "--gate-k",
+                "5",
+            ]
+        )
+        self.assertEqual(code_not, 1)
+        self.assertEqual(out_not, "")
+        self.assertIn("--gate-k", err_not)
+
+        # Invalid thresholds (NaN, >1, <0, inf) fail before reading nonexistent files
+        for flag, bad_val in [
+            ("--min-item-hit", "nan"),
+            ("--min-item-hit", "1.1"),
+            ("--min-item-ndcg", "-0.01"),
+            ("--max-invalid-prediction-rate", "inf"),
+        ]:
+            code_bad, out_bad, err_bad = _run_cli(
+                [
+                    "evaluate",
+                    "--sids",
+                    "/nonexistent/sids.jsonl",
+                    "--predictions",
+                    "/nonexistent/preds.jsonl",
+                    flag,
+                    bad_val,
+                ]
+            )
+            self.assertEqual(code_bad, 1)
+            self.assertEqual(out_bad, "")
+            self.assertIn(flag, err_bad)
+            self.assertIn("[0, 1]", err_bad)
 
 
 if __name__ == "__main__":

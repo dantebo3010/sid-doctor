@@ -1589,7 +1589,11 @@ def format_evaluate_terminal(report: EvaluationReport) -> str:
     return "\n".join(lines)
 
 
-def format_evaluate_markdown(report: EvaluationReport) -> str:
+def format_evaluate_markdown(
+    report: EvaluationReport,
+    *,
+    gate_evaluation: GateEvaluation | None = None,
+) -> str:
     """Render a Markdown report for `sid-doctor evaluate --report`."""
     lines: list[str] = []
     lines.append("# sid-doctor Collision-Corrected Evaluation (CCE)")
@@ -1643,6 +1647,10 @@ def format_evaluate_markdown(report: EvaluationReport) -> str:
         )
     lines.append("")
 
+    if gate_evaluation is not None:
+        lines.append(format_gates_markdown(gate_evaluation))
+        lines.append("")
+
     lines.append("## Method, Semantics & Caveats")
     lines.append("")
     lines.append(f"- **Reference:** {report.citation}")
@@ -1656,9 +1664,16 @@ def format_evaluate_markdown(report: EvaluationReport) -> str:
     return "\n".join(lines)
 
 
-def format_evaluate_json(report: EvaluationReport) -> str:
+def format_evaluate_json(
+    report: EvaluationReport,
+    *,
+    gate_evaluation: GateEvaluation | None = None,
+) -> str:
     """Serialize EvaluationReport as formatted JSON."""
-    return json.dumps(report.to_dict(), indent=2)
+    data = report.to_dict()
+    if gate_evaluation is not None:
+        data["gates"] = gate_evaluation.to_dict()
+    return json.dumps(data, indent=2)
 
 
 def format_trie_terminal(report: TrieExportReport) -> str:
@@ -1721,8 +1736,44 @@ def format_gates_terminal(evaluation: GateEvaluation) -> str:
         else:
             actual_str = f"{res.actual:.6g} ({res.actual * 100:.2f}%)"
             thresh_str = f"{res.threshold:.6g} ({res.threshold * 100:.2f}%)"
+        metric_suffix = f"  [{res.metric}]" if "@" in res.metric else ""
         lines.append(
             f"  {tag}  {res.flag:<26}  actual={actual_str}  "
-            f"threshold {res.operator} {thresh_str}"
+            f"threshold {res.operator} {thresh_str}{metric_suffix}"
         )
+    return "\n".join(lines)
+
+
+def format_gates_markdown(evaluation: GateEvaluation) -> str:
+    """Render a Markdown Quality Gates section."""
+    status = "PASS" if evaluation.passed else "FAIL"
+    passed_count = evaluation.total_count - evaluation.failed_count
+    summary = (
+        f"{passed_count}/{evaluation.total_count} passed"
+        if evaluation.passed
+        else f"{evaluation.failed_count}/{evaluation.total_count} failed"
+    )
+    lines: list[str] = [
+        "## Quality Gates",
+        "",
+        f"- **Status:** {status} ({summary})",
+        "",
+        "| Status | Flag | Metric | Actual | Threshold |",
+        "| --- | --- | --- | ---: | ---: |",
+    ]
+    for res in evaluation.results:
+        tag = "PASS" if res.passed else "FAIL"
+        if res.metric in {"health_score", "prefix1_ari", "full_code_ari"}:
+            actual_str = f"{res.actual:.6g}"
+            thresh_str = f"{res.operator} {res.threshold:.6g}"
+        else:
+            actual_str = f"{res.actual:.6g} ({res.actual * 100:.2f}%)"
+            thresh_str = f"{res.operator} {res.threshold:.6g} ({res.threshold * 100:.2f}%)"
+        lines.append(
+            f"| {tag} | `{res.flag}` | `{res.metric}` | {actual_str} | {thresh_str} |"
+        )
+    lines.append("")
+    lines.append(
+        "- **Policy note:** Quality-gate thresholds are user-chosen policy, not universal standards."
+    )
     return "\n".join(lines)

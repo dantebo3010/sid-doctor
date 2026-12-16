@@ -220,13 +220,15 @@ Clean-room implementation of Zhang et al.'s Collision-Corrected Evaluation (*"Fa
 
 ## 5. Opt-In Quality Gates
 
-Evaluate user-chosen metric thresholds against a `DiagnosticReport`, `AuditReport`, `CompareReport`, or metric `Mapping`.
+Evaluate user-chosen metric thresholds against a `DiagnosticReport`, `AuditReport`, `CompareReport`, `EvaluationReport`, or metric `Mapping`.
 
 ### Key Exports & Signatures
 
 - `build_diagnostic_gates(*, max_collision_rate=None, min_health_score=None, min_codebook_utilization=None) -> list[GateSpec]`
 - `build_audit_gates(*, max_collision_rate=None, min_codebook_utilization=None, max_uniform_invalid_rate=None) -> list[GateSpec]`
 - `build_compare_gates(*, min_prefix1_ari=None, min_full_code_ari=None) -> list[GateSpec]`
+- `build_evaluate_gates(*, ks=None, gate_k=None, min_item_hit=None, min_item_ndcg=None, max_invalid_prediction_rate=None) -> list[GateSpec]`
+  Validates finite `[0, 1]` rate thresholds and selects a single cutoff `K` (`gate_k` if supplied, otherwise `max(ks)`), producing cutoff-qualified metric names (`item_hit@K`, `item_ndcg@K`, `invalid_prediction_rate@K`).
 - `evaluate_gates(report, specs) -> GateEvaluation`
   Evaluates every supplied gate with inclusive-pass boundaries (`actual <= threshold` for max gates, `actual >= threshold` for min gates).
 - `GATE_FAILURE_EXIT_CODE` (`3`): exit code used by the CLI when one or more gates fail.
