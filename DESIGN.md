@@ -9,13 +9,15 @@ src/sid_doctor/
 ├── __init__.py      # Public package exports and version
 ├── __main__.py      # `python -m sid_doctor` entry point
 ├── data.py          # Deterministic synthetic generator + JSON/CSV loader + safety caps
+├── sidfiles.py      # Pre-computed SID file parser (.json, .jsonl/.ndjson, .csv)
+├── audit.py         # Exact pre-computed SID audit & before/after comparison metrics
 ├── clinc150.py      # Reproducible CLINC150 fetcher/cache/parser + deterministic hashed TF-IDF
 ├── calculator.py    # Uniform-random occupancy codebook size planner (reference baseline)
 ├── tokenizer.py     # Residual K-Means (RK-Means) SID tokenizer with collision suffix
 ├── trie.py          # PrefixTrie for valid SID membership & trie-constrained decoding
 ├── diagnostics.py   # Metric computations, 0-100 health score, plain-English findings
 ├── report.py        # ASCII terminal formatter, Markdown report card, SVG visual, JSON serializer
-└── cli.py           # argparse CLI (`demo`, `check`, `clinc150`, `plan`)
+└── cli.py           # argparse CLI (`demo`, `check`, `clinc150`, `plan`, `audit`, `compare`)
 ```
 
 ## 1. Data & Safety Caps (`data.py`)
@@ -80,3 +82,36 @@ Every run exposes the exact `score_breakdown` dictionary in `--json` and `--repo
 - **Unsupervised catalog:** Defaults to the `val` split (`3,000` in-scope utterances across `150` intents). Intent labels are counted strictly for provenance metadata and are never used to train or supervise the tokenizer.
 - **Deterministic hashed TF-IDF:** Tokenizes lowercase word unigrams (and optional bigrams), computes smooth corpus IDF `log((1 + N) / (1 + df)) + 1`, projects features via signed `hashlib.blake2b` hashing (never Python's salted `hash()`), and L2-normalizes every vector. Explicitly disclosed as real-text hashed TF-IDF vectors, not neural embeddings.
 - **Data-driven SVG (`format_svg`):** Renders a self-contained SVG diagnostic summary strictly from `DiagnosticReport` values.
+
+## 7. Pre-Computed SID Audit & Comparison (`sidfiles.py`, `audit.py`)
+
+Allows users who already have semantic IDs (e.g., from RQ-VAE, TIGER, or custom tokenizers) to audit one catalog or compare two assignments without embeddings.
+
+### File Parsing (`sidfiles.py`)
+- Dispatched strictly by file extension: `.json` (list of objects, `{item_id: code}` map, or list of codes), `.jsonl`/`.ndjson` (one JSON object per non-blank line), `.csv` (required header row with `id`/`item_id` plus either one code column `sid`/`semantic_id`/`code`/`codes` or one integer column per level in file order).
+- Codes must have uniform length `L >= 1` across the file; tokens must be non-negative integers (digit strings accepted; booleans, negatives, floats, and mixed delimiters rejected). Item IDs are coerced to `str` and must be unique and non-empty. Enforces a separate SID cap `MAX_SID_ITEMS = 2_000_000` (independent of the `MAX_ITEMS = 50_000` embedding cap, since `audit` and `compare` are `O(n)`). Note that SID files are loaded in memory.
+
+### Exact Audit Metrics (`audit_sids`)
+All `audit` metrics are **exact** (no sampling). Let `N` be `n_items`, `L` be `levels`, `K_l` be the codebook size at level `l`, and `U` be `unique_base_codes`:
+
+- **Codebook sizes (`K_0 .. K_{L-1}`)**: if supplied via `--codebook-size` or `--codebook-sizes`, every token at level `l` is validated `< K_l`. If omitted, `K_l` is inferred as `max(token at level l) + 1` and labeled `INFERRED` everywhere, with the explicit caveat that dead codes above the observed maximum are invisible.
+- **Pre-suffix collision rate**: `(N - U) / N` (identical definition to `diagnostics.py`).
+- **Colliding-bucket item fraction**: `sum(c for c in bucket_sizes if c >= 2) / N`.
+- **Bucket-size histogram**: exact map `{bucket_size: count_of_buckets}` sorted by bucket size.
+- **Disambiguation suffix**: `items_needing_suffix = sum(c for c in bucket_sizes if c >= 2)` (all items in colliding buckets), and `min_suffix_alphabet_size = max_bucket_size` if `max_bucket_size >= 2` else `0`.
+- **Per-level usage & entropy**: `used_codes`, `dead_codes = K_l - used_codes`, `utilization = used_codes / K_l`, Shannon entropy `H_l = -sum(p * log2(p))` in bits, `max_entropy_bits = log2(K_l)` (`0.0` when `K_l = 1`), and `normalized_entropy = H_l / log2(K_l)` (`0.0` when `K_l = 1`, avoiding division by zero).
+- **Per-prefix-length `p` in `1..L`**: `unique_prefixes`, `max_bucket`, `median_bucket` (defined over **observed** non-empty prefix buckets), and `imbalance = max_bucket / median_bucket`.
+- **ID-space size & exact coverage**: `id_space_size = prod(K_l)` (arbitrary-precision Python `int`; also exported as `id_space_size_str` in JSON; ratio uses log-space fallback above `2^1000` to avoid float `OverflowError`), `catalog_coverage = U / id_space_size`, and `exact_uniform_unconstrained_invalid_rate = 1 - catalog_coverage`. Trie-constrained invalid-ID rate is `0.0` **by construction** (not a sampled measurement).
+- **No 0–100 health score**: omitted deliberately because without embeddings there is no reconstruction MSE term, so a comparable score would be misleading.
+
+### Comparison Metrics (`compare_sids`)
+Given `before` and `after` catalogs:
+
+- **Item alignment**: computes `common_items`, `only_in_before`, and `only_in_after` (errors if `common_items == 0`), plus a full-file summary (`n_items`, `levels`, `unique_base_codes`, `collision_rate`) for each file.
+- **Adjusted Rand Index (ARI)**: reuses `stability.adjusted_rand_index` on common items for each prefix length `1 .. min(L_before, L_after)` and for full codes (valid even when `L_before != L_after`).
+- **Exact code match**: fraction of common items with identical full code and identical prefix-1 token, accompanied by the caveat that code labels are arbitrary (a relabeled identical partition has `0.0%` exact match and `ARI = 1.0`).
+- **Co-membership pair retention (`compute_pair_retention`)**: computed in `O(n)` from contingency counts `row_sums`, `col_sums`, and `contingency = Counter(zip(labels_before, labels_after))` without enumerating pairs:
+  - `pairs_before = sum(C(r, 2))`, `pairs_after = sum(C(c, 2))`, `pairs_both = sum(C(n_rc, 2))`
+  - `precision = pairs_both / pairs_after` (`None` / `null` / `n/a` when `pairs_after == 0`)
+  - `recall = pairs_both / pairs_before` (`None` / `null` / `n/a` when `pairs_before == 0`)
+  - `f1 = 2 * P * R / (P + R)` (`None` / `null` / `n/a` when either `P` or `R` is `None`; `0.0` when both are defined and `pairs_both == 0`).

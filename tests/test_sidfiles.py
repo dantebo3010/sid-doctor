@@ -1,0 +1,263 @@
+"""Unit tests for pre-computed SID file parsing (sidfiles.py)."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from sid_doctor import sidfiles
+from sid_doctor.sidfiles import load_sids, parse_code
+
+
+class TestParseCode(unittest.TestCase):
+    def test_list_of_ints_and_digit_strings(self) -> None:
+        self.assertEqual(parse_code([0, 12, 3], context="test"), (0, 12, 3))
+        self.assertEqual(parse_code(["0", "12", " 3 "], context="test"), (0, 12, 3))
+        self.assertEqual(parse_code([7], context="test"), (7,))
+
+    def test_delimited_strings(self) -> None:
+        self.assertEqual(parse_code("1-2-3", context="test"), (1, 2, 3))
+        self.assertEqual(parse_code("1_2_3", context="test"), (1, 2, 3))
+        self.assertEqual(parse_code("1/2/3", context="test"), (1, 2, 3))
+        self.assertEqual(parse_code("1:2:3", context="test"), (1, 2, 3))
+        self.assertEqual(parse_code("1 2 3", context="test"), (1, 2, 3))
+        self.assertEqual(parse_code("1\t2  3", context="test"), (1, 2, 3))
+        self.assertEqual(parse_code("42", context="test"), (42,))
+
+    def test_rejects_booleans_negatives_and_non_ints(self) -> None:
+        bad_inputs = [
+            [],
+            "",
+            "   ",
+            [True, 1],
+            [0, False],
+            [-1, 2],
+            [1, 2.5],
+            ["1", "abc"],
+            ["1", "-2"],
+            ["1", "2.5"],
+            "-1-2",
+            "1--2",
+            "1 -2 3",
+            "1:-2:3",
+            "1-2_3",
+            "1/a/3",
+            123,
+            None,
+        ]
+        for raw in bad_inputs:
+            with self.subTest(raw=raw):
+                with self.assertRaises(ValueError):
+                    parse_code(raw, context="test")
+
+
+class TestLoadSidsFormats(unittest.TestCase):
+    def _write(self, tmp: str, name: str, content: str) -> Path:
+        p = Path(tmp) / name
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def test_json_list_of_objects_all_key_variants(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._write(
+                tmp,
+                "objs.json",
+                json.dumps(
+                    [
+                        {"id": "a", "sid": [0, 1]},
+                        {"item_id": "b", "semantic_id": "2-3"},
+                        {"id": 100, "code": "4:5"},
+                        {"item_id": "d", "codes": ["6", "7"]},
+                    ]
+                ),
+            )
+            cat = load_sids(p)
+            self.assertEqual(cat.item_ids, ["a", "b", "100", "d"])
+            self.assertEqual(cat.codes, [(0, 1), (2, 3), (4, 5), (6, 7)])
+            self.assertEqual(cat.levels, 2)
+            self.assertEqual(cat.source, "json:objs.json")
+
+    def test_json_object_map(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._write(
+                tmp,
+                "map.json",
+                json.dumps({"x": [1, 2, 3], "y": "4/5/6"}),
+            )
+            cat = load_sids(p)
+            self.assertEqual(cat.item_ids, ["x", "y"])
+            self.assertEqual(cat.codes, [(1, 2, 3), (4, 5, 6)])
+
+    def test_json_list_of_codes_assigns_string_indices(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._write(
+                tmp,
+                "list.json",
+                json.dumps([[0, 1], "2_3", ["4", "5"]]),
+            )
+            cat = load_sids(p)
+            self.assertEqual(cat.item_ids, ["0", "1", "2"])
+            self.assertEqual(cat.codes, [(0, 1), (2, 3), (4, 5)])
+
+    def test_jsonl_and_ndjson_skip_blank_lines(self) -> None:
+        content = (
+            '\n{"id": "i1", "sid": [0, 1, 2]}\n'
+            '   \n'
+            '{"item_id": "i2", "code": "3 4 5"}\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            for ext in (".jsonl", ".ndjson"):
+                with self.subTest(ext=ext):
+                    p = self._write(tmp, f"sids{ext}", content)
+                    cat = load_sids(p)
+                    self.assertEqual(cat.item_ids, ["i1", "i2"])
+                    self.assertEqual(cat.codes, [(0, 1, 2), (3, 4, 5)])
+                    self.assertEqual(cat.source, f"jsonl:sids{ext}")
+
+    def test_csv_single_code_column(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for id_col, code_col in (
+                ("id", "sid"),
+                ("item_id", "semantic_id"),
+                ("ID", "code"),
+                ("id", "codes"),
+            ):
+                with self.subTest(id_col=id_col, code_col=code_col):
+                    p = self._write(
+                        tmp,
+                        f"{id_col}_{code_col}.csv",
+                        f"{id_col},{code_col}\nitem-1,1-2-3\nitem-2,4-5-6\n",
+                    )
+                    cat = load_sids(p)
+                    self.assertEqual(cat.item_ids, ["item-1", "item-2"])
+                    self.assertEqual(cat.codes, [(1, 2, 3), (4, 5, 6)])
+
+    def test_csv_per_level_integer_columns_in_file_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._write(
+                tmp,
+                "levels.csv",
+                "c0,item_id,c1,c2\n1,a,2,3\n4,b,5,6\n",
+            )
+            cat = load_sids(p)
+            self.assertEqual(cat.item_ids, ["a", "b"])
+            self.assertEqual(cat.codes, [(1, 2, 3), (4, 5, 6)])
+            self.assertEqual(cat.source, "csv:levels.csv")
+
+
+class TestLoadSidsErrors(unittest.TestCase):
+    def _write(self, tmp: str, name: str, content: str) -> Path:
+        p = Path(tmp) / name
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def test_missing_file_and_unknown_extension(self) -> None:
+        with self.assertRaises(FileNotFoundError):
+            load_sids("/nonexistent/does_not_exist.json")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._write(tmp, "sids.txt", "a,1-2\n")
+            with self.assertRaises(ValueError) as ctx:
+                load_sids(p)
+            self.assertIn(".txt", str(ctx.exception))
+
+    def test_empty_files(self) -> None:
+        cases = [
+            ("empty.json", ""),
+            ("empty_list.json", "[]"),
+            ("empty_obj.json", "{}"),
+            ("empty.jsonl", "\n   \n"),
+            ("empty.csv", ""),
+            ("header_only.csv", "id,sid\n"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, body in cases:
+                with self.subTest(name=name):
+                    p = self._write(tmp, name, body)
+                    with self.assertRaises(ValueError):
+                        load_sids(p)
+
+    def test_duplicate_ids_and_empty_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p_dup_json = self._write(
+                tmp,
+                "dup.json",
+                json.dumps([{"id": "x", "sid": [0, 1]}, {"id": "x", "sid": [1, 2]}]),
+            )
+            with self.assertRaises(ValueError) as ctx:
+                load_sids(p_dup_json)
+            self.assertIn("Duplicate item ID", str(ctx.exception))
+
+            p_dup_csv = self._write(tmp, "dup.csv", "id,l0,l1\na,0,1\na,1,2\n")
+            with self.assertRaises(ValueError) as ctx:
+                load_sids(p_dup_csv)
+            self.assertIn("Duplicate item ID", str(ctx.exception))
+
+            p_empty_id = self._write(
+                tmp,
+                "empty_id.jsonl",
+                '{"id": "  ", "sid": [0, 1]}\n',
+            )
+            with self.assertRaises(ValueError):
+                load_sids(p_empty_id)
+
+    def test_ragged_codes_and_bad_csv_headers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p_ragged = self._write(
+                tmp,
+                "ragged.jsonl",
+                '{"id": "a", "sid": [0, 1]}\n{"id": "b", "sid": [0, 1, 2]}\n',
+            )
+            with self.assertRaises(ValueError) as ctx:
+                load_sids(p_ragged)
+            self.assertIn("Ragged", str(ctx.exception))
+            self.assertIn("line 2", str(ctx.exception))
+
+            p_ragged_csv = self._write(tmp, "ragged.csv", "id,l0,l1\na,0,1\nb,0\n")
+            with self.assertRaises(ValueError) as ctx:
+                load_sids(p_ragged_csv)
+            self.assertIn("row 3", str(ctx.exception))
+
+            p_no_id_header = self._write(tmp, "noid.csv", "c0,c1\n0,1\n")
+            with self.assertRaises(ValueError) as ctx:
+                load_sids(p_no_id_header)
+            self.assertIn("header", str(ctx.exception).lower())
+
+    def test_max_sid_items_safety_cap_is_separate_from_embedding_cap(self) -> None:
+        import sid_doctor
+        from sid_doctor import data
+
+        self.assertEqual(sidfiles.MAX_SID_ITEMS, 2_000_000)
+        self.assertEqual(sid_doctor.MAX_SID_ITEMS, 2_000_000)
+        self.assertEqual(data.MAX_ITEMS, 50_000)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._write(
+                tmp,
+                "four.json",
+                json.dumps([[0], [1], [2], [3]]),
+            )
+            with mock.patch.object(sidfiles, "MAX_SID_ITEMS", 3):
+                with self.assertRaises(ValueError) as ctx:
+                    load_sids(p)
+                self.assertIn("MAX_SID_ITEMS=3", str(ctx.exception))
+
+    def test_sid_file_larger_than_embedding_cap_is_allowed(self) -> None:
+        from sid_doctor import data
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._write(
+                tmp,
+                "five.json",
+                json.dumps([[0, 1], [0, 2], [1, 0], [1, 1], [2, 0]]),
+            )
+            with mock.patch.object(data, "MAX_ITEMS", 2):
+                cat = load_sids(p)
+            self.assertEqual(cat.n_items, 5)
+
+
+if __name__ == "__main__":
+    unittest.main()

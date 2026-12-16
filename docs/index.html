@@ -756,6 +756,11 @@ footer h3 { color: #fff; margin-top: 0; }
     <strong>Honesty Caveat (Uniform Reference &ne; Bound or Prediction):</strong>
     This is a <strong>uniform-random occupancy reference baseline</strong>, not a bound or a prediction for RK-Means or RQ-VAE. Real collisions can be <strong>lower</strong> (balanced/constrained tokenizers when capacity permits) or <strong>higher</strong> (clustered unconstrained embeddings &mdash; for example, on this repo's real CLINC150 <code>val</code> run at <code>N=3,000, L=3, K=24</code>, actual RK-Means pre-suffix collisions were <strong>17.53%</strong> vs. <strong>10.10%</strong> uniform reference). Run <code>sid-doctor check --input &lt;embeddings&gt;</code> on real vectors to measure actual collisions.
   </div>
+
+  <div class="callout info">
+    <strong>Already Have Semantic IDs?</strong>
+    You don't need embeddings to run diagnostics: use <code>sid-doctor audit &lt;file&gt;</code> (exact collisions, dead codes, entropy, prefix imbalance, and coverage on <code>.json</code>/<code>.jsonl</code>/<code>.csv</code> SIDs) or <code>sid-doctor compare &lt;before&gt; &lt;after&gt;</code> (prefix &amp; full-code ARI and co-membership pair retention across retrains).
+  </div>
 </section>
 
 </main>

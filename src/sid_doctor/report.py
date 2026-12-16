@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import json
 
+from .audit import AuditReport, CompareReport, PairRetention
 from .calculator import CodebookEstimate, PlanResult
 from .diagnostics import DiagnosticReport
 
@@ -526,3 +527,358 @@ def format_plan_terminal(plan: PlanResult) -> str:
 def format_plan_json(plan: PlanResult) -> str:
     """Serialize PlanResult as formatted JSON."""
     return json.dumps(plan.to_dict(), indent=2)
+
+
+def _fmt_optional_pct(value: float | None) -> str:
+    if value is None:
+        return "n/a"
+    return f"{value * 100:.2f}%"
+
+
+def _fmt_optional_ratio(value: float | None) -> str:
+    if value is None:
+        return "n/a"
+    return f"{value:.4f}"
+
+
+def _fmt_histogram(hist: dict[int, int]) -> str:
+    return ", ".join(f"size {size}: {count}" for size, count in hist.items())
+
+
+def format_audit_terminal(report: AuditReport) -> str:
+    """Render an exact terminal summary for `sid-doctor audit`."""
+    lines: list[str] = []
+    cb_str = ",".join(str(k) for k in report.codebook_sizes)
+    cb_tag = " [INFERRED: max(token)+1]" if report.codebook_inferred else " [user-specified]"
+    lines.append("=" * 68)
+    lines.append("  sid-doctor  |  Semantic ID Audit (Exact, No Sampling)")
+    lines.append("=" * 68)
+    lines.append(
+        f"Source: {report.source} | Items: {report.n_items:,} | "
+        f"Levels: {report.levels} | Runtime: {report.runtime_ms:.1f} ms"
+    )
+    lines.append(f"Codebook sizes: [{cb_str}]{cb_tag}")
+    lines.append("Note: No 0-100 health score (no embeddings / reconstruction MSE).")
+    lines.append("")
+
+    lines.append("Exact Collision & Suffix Metrics")
+    lines.append("-" * 68)
+    lines.append(
+        f"  Unique base codes           : {report.unique_base_codes:,} / {report.n_items:,}"
+    )
+    lines.append(
+        f"  Collision rate (pre-suffix) : {report.collision_rate * 100:6.2f}%  "
+        f"({report.collision_count:,}/{report.n_items:,} dupes)"
+    )
+    lines.append(
+        f"  Items in colliding buckets  : {report.colliding_item_rate * 100:6.2f}%  "
+        f"({report.colliding_items:,}/{report.n_items:,} in buckets >= 2)"
+    )
+    lines.append(
+        f"  Max bucket size             : {report.max_bucket_size:,}"
+    )
+    lines.append(
+        f"  Items needing suffix        : {report.items_needing_suffix:,}  "
+        f"(min suffix alphabet: {report.min_suffix_alphabet_size:,})"
+    )
+    lines.append(
+        f"  Bucket-size histogram       : {_fmt_histogram(report.bucket_size_histogram)}"
+    )
+    lines.append("")
+
+    lines.append("Exact ID-Space Coverage & Decoding Invalid Rate")
+    lines.append("-" * 68)
+    lines.append(
+        f"  ID-space size               : {_fmt_capacity(report.id_space_size)}"
+        f"{' (INFERRED)' if report.codebook_inferred else ''}"
+    )
+    lines.append(
+        f"  Catalog coverage            : {report.catalog_coverage * 100:6.4f}%  "
+        f"({report.unique_base_codes:,} / {_fmt_capacity(report.id_space_size)})"
+    )
+    lines.append(
+        f"  Unconstrained uniform inv.  : "
+        f"{report.exact_uniform_unconstrained_invalid_rate * 100:6.4f}%  (exact = 1 - coverage)"
+    )
+    lines.append(
+        "  Trie-constrained invalid    :   0.00%  (by construction, not sampled)"
+    )
+    lines.append("")
+
+    lvl_hdr = "Per-Level Codebook Utilization & Token Entropy"
+    if report.codebook_inferred:
+        lvl_hdr += " (INFERRED K)"
+    lines.append(lvl_hdr)
+    lines.append("-" * 68)
+    lines.append(
+        f"  Mean codebook utilization   : {report.mean_codebook_utilization * 100:6.2f}%  "
+        f"{ascii_bar(report.mean_codebook_utilization, 16)}"
+    )
+    for lvl in report.per_level:
+        lines.append(
+            f"  Level {lvl.level}: K={lvl.codebook_size:<5} used={lvl.used_codes:<5} "
+            f"dead={lvl.dead_codes:<5} util={lvl.utilization * 100:5.1f}% | "
+            f"H={lvl.entropy_bits:.2f}/{lvl.max_entropy_bits:.2f}b "
+            f"({lvl.normalized_entropy * 100:5.1f}%)"
+        )
+    lines.append("")
+
+    lines.append("Per-Prefix Bucket Imbalance (median over observed prefix buckets)")
+    lines.append("-" * 68)
+    for pref in report.per_prefix:
+        lines.append(
+            f"  Prefix length {pref.prefix_len}: unique={pref.unique_prefixes:<6} "
+            f"max={pref.max_bucket:<5} median={pref.median_bucket:<6g} "
+            f"max/median={pref.imbalance:.2f}x"
+        )
+    lines.append("")
+
+    lines.append("Findings")
+    lines.append("-" * 68)
+    for finding in report.findings:
+        lines.append(f"  * {finding}")
+    lines.append("=" * 68)
+    return "\n".join(lines)
+
+
+def format_audit_markdown(report: AuditReport) -> str:
+    """Render a Markdown audit report for `sid-doctor audit --report`."""
+    cb_str = ", ".join(str(k) for k in report.codebook_sizes)
+    cb_note = "INFERRED (`max(token)+1`; dead codes above observed max are invisible)" if report.codebook_inferred else "user-specified"
+    lines: list[str] = []
+    lines.append("# sid-doctor Semantic ID Audit")
+    lines.append("")
+    lines.append(f"- **Source:** `{report.source}`")
+    lines.append(f"- **Items:** {report.n_items:,} | **Levels:** {report.levels}")
+    lines.append(f"- **Codebook sizes:** `[{cb_str}]` ({cb_note})")
+    lines.append(f"- **Metrics mode:** exact (no sampling) | **Runtime:** {report.runtime_ms:.2f} ms")
+    lines.append("- **Health score:** not computed (no embeddings / reconstruction MSE)")
+    lines.append("")
+
+    lines.append("## Exact Collision & ID-Space Metrics")
+    lines.append("")
+    lines.append("| Metric | Value |")
+    lines.append("| --- | --- |")
+    lines.append(f"| Unique base codes | {report.unique_base_codes:,} / {report.n_items:,} |")
+    lines.append(
+        f"| Pre-suffix collision rate `(n - unique) / n` | {report.collision_rate * 100:.2f}% "
+        f"({report.collision_count:,}/{report.n_items:,} duplicates) |"
+    )
+    lines.append(
+        f"| Items in colliding buckets (`size >= 2`) | {report.colliding_item_rate * 100:.2f}% "
+        f"({report.colliding_items:,}/{report.n_items:,}) |"
+    )
+    lines.append(f"| Max bucket size | {report.max_bucket_size:,} |")
+    lines.append(
+        f"| Items needing disambiguation suffix | {report.items_needing_suffix:,} "
+        f"(min suffix alphabet size: {report.min_suffix_alphabet_size:,}) |"
+    )
+    lines.append(f"| Bucket-size histogram | {_fmt_histogram(report.bucket_size_histogram)} |")
+    lines.append(
+        f"| Mean codebook utilization | {report.mean_codebook_utilization * 100:.2f}%"
+        f"{' (INFERRED K)' if report.codebook_inferred else ''} |"
+    )
+    lines.append(
+        f"| ID-space size | `{_fmt_capacity(report.id_space_size)}`"
+        f"{' (INFERRED)' if report.codebook_inferred else ''} |"
+    )
+    lines.append(f"| Exact catalog coverage (`unique / space`) | {report.catalog_coverage * 100:.4f}% |")
+    lines.append(
+        f"| Exact uniform unconstrained invalid rate (`1 - coverage`) | "
+        f"{report.exact_uniform_unconstrained_invalid_rate * 100:.4f}% |"
+    )
+    lines.append("| Trie-constrained invalid rate | 0.00% (by construction, not sampled) |")
+    lines.append("")
+
+    lines.append("## Per-Level Breakdown")
+    lines.append("")
+    lines.append("| Level | Codebook Size | Used | Dead | Utilization | Entropy (bits) | Normalized Entropy |")
+    lines.append("| --- | --- | --- | --- | --- | --- | --- |")
+    for lvl in report.per_level:
+        k_label = f"{lvl.codebook_size} (INFERRED)" if report.codebook_inferred else str(lvl.codebook_size)
+        lines.append(
+            f"| {lvl.level} | {k_label} | {lvl.used_codes} | {lvl.dead_codes} | "
+            f"{lvl.utilization * 100:.1f}% | {lvl.entropy_bits:.4f} / {lvl.max_entropy_bits:.4f} | "
+            f"{lvl.normalized_entropy * 100:.1f}% |"
+        )
+    lines.append("")
+
+    lines.append("## Per-Prefix Bucket Imbalance")
+    lines.append("")
+    lines.append("_Median is computed over observed (non-empty) prefix buckets._")
+    lines.append("")
+    lines.append("| Prefix Length | Unique Prefixes | Max Bucket | Median Bucket | Imbalance (max/median) |")
+    lines.append("| --- | --- | --- | --- | --- |")
+    for pref in report.per_prefix:
+        lines.append(
+            f"| {pref.prefix_len} | {pref.unique_prefixes:,} | {pref.max_bucket:,} | "
+            f"{pref.median_bucket:g} | {pref.imbalance:.2f}x |"
+        )
+    lines.append("")
+
+    lines.append("## Findings")
+    lines.append("")
+    for finding in report.findings:
+        lines.append(f"- {finding}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def format_audit_json(report: AuditReport) -> str:
+    """Serialize AuditReport as formatted JSON."""
+    return json.dumps(report.to_dict(), indent=2)
+
+
+def _fmt_pair_retention_line(label: str, pr: PairRetention) -> str:
+    return (
+        f"  {label:<12}: before={pr.pairs_before:,}, after={pr.pairs_after:,}, "
+        f"both={pr.pairs_both:,} | "
+        f"P={_fmt_optional_ratio(pr.precision)}, "
+        f"R={_fmt_optional_ratio(pr.recall)}, "
+        f"F1={_fmt_optional_ratio(pr.f1)}"
+    )
+
+
+def format_compare_terminal(report: CompareReport) -> str:
+    """Render a terminal summary for `sid-doctor compare`."""
+    lines: list[str] = []
+    lines.append("=" * 68)
+    lines.append("  sid-doctor  |  Semantic ID Comparison")
+    lines.append("=" * 68)
+    lines.append(
+        f"Common items: {report.common_items:,} | "
+        f"Only in before: {report.only_in_before:,} | "
+        f"Only in after: {report.only_in_after:,} | "
+        f"Runtime: {report.runtime_ms:.1f} ms"
+    )
+    lines.append("")
+
+    lines.append("Full-File Summaries")
+    lines.append("-" * 68)
+    lines.append(
+        f"  Before ({report.before.source}): n={report.before.n_items:,}, "
+        f"levels={report.before.levels}, unique={report.before.unique_base_codes:,}, "
+        f"collision={report.before.collision_rate * 100:.2f}%"
+    )
+    lines.append(
+        f"  After  ({report.after.source}): n={report.after.n_items:,}, "
+        f"levels={report.after.levels}, unique={report.after.unique_base_codes:,}, "
+        f"collision={report.after.collision_rate * 100:.2f}%"
+    )
+    lines.append("")
+
+    lines.append("Partition Agreement (Adjusted Rand Index on common items)")
+    lines.append("-" * 68)
+    for item in report.prefix_ari:
+        label = f"Prefix length {item.prefix_len} ARI"
+        lines.append(f"  {label:<28}: {item.ari:+.4f}")
+    levels_note = (
+        f" (before L={report.before.levels}, after L={report.after.levels})"
+        if report.before.levels != report.after.levels
+        else f" (L={report.before.levels})"
+    )
+    lines.append(
+        f"  Full-code ARI{levels_note:<15}: {report.full_code_ari:+.4f}"
+    )
+    lines.append(f"  Interpretation              : {report.interpretation}")
+    lines.append("")
+
+    lines.append("Exact Code Label Match (on common items)")
+    lines.append("-" * 68)
+    lines.append(
+        f"  Exact full-code match       : {report.exact_full_code_match_rate * 100:6.2f}%  "
+        f"({report.exact_full_code_matches:,}/{report.common_items:,})"
+    )
+    lines.append(
+        f"  Exact prefix-1 match        : {report.exact_prefix1_match_rate * 100:6.2f}%  "
+        f"({report.exact_prefix1_matches:,}/{report.common_items:,})"
+    )
+    lines.append(f"  Caveat: {report.exact_match_caveat}")
+    lines.append("")
+
+    lines.append("Co-Membership Pair Retention (O(n) from contingency counts)")
+    lines.append("-" * 68)
+    lines.append(_fmt_pair_retention_line("Prefix-1", report.pair_retention_prefix1))
+    lines.append(_fmt_pair_retention_line("Full-code", report.pair_retention_full))
+    lines.append("=" * 68)
+    return "\n".join(lines)
+
+
+def format_compare_markdown(report: CompareReport) -> str:
+    """Render a Markdown comparison report for `sid-doctor compare --report`."""
+    lines: list[str] = []
+    lines.append("# sid-doctor Semantic ID Comparison")
+    lines.append("")
+    lines.append(
+        f"- **Common items:** {report.common_items:,} "
+        f"(only in before: {report.only_in_before:,}, only in after: {report.only_in_after:,})"
+    )
+    lines.append(f"- **Runtime:** {report.runtime_ms:.2f} ms")
+    lines.append("")
+
+    lines.append("## Full-File Summaries")
+    lines.append("")
+    lines.append("| File | Source | Items | Levels | Unique Base Codes | Pre-Suffix Collision Rate |")
+    lines.append("| --- | --- | --- | --- | --- | --- |")
+    lines.append(
+        f"| Before | `{report.before.source}` | {report.before.n_items:,} | "
+        f"{report.before.levels} | {report.before.unique_base_codes:,} | "
+        f"{report.before.collision_rate * 100:.2f}% |"
+    )
+    lines.append(
+        f"| After | `{report.after.source}` | {report.after.n_items:,} | "
+        f"{report.after.levels} | {report.after.unique_base_codes:,} | "
+        f"{report.after.collision_rate * 100:.2f}% |"
+    )
+    lines.append("")
+
+    lines.append("## Partition Agreement (ARI on Common Items)")
+    lines.append("")
+    lines.append("| Scope | ARI |")
+    lines.append("| --- | --- |")
+    for item in report.prefix_ari:
+        lines.append(f"| Prefix length {item.prefix_len} | {item.ari:.4f} |")
+    lines.append(
+        f"| Full code (before L={report.before.levels}, after L={report.after.levels}) | "
+        f"{report.full_code_ari:.4f} |"
+    )
+    lines.append("")
+    lines.append(f"> **Interpretation:** {report.interpretation}")
+    lines.append("")
+
+    lines.append("## Exact Code Label Match (Common Items)")
+    lines.append("")
+    lines.append("| Scope | Exact Matches | Fraction |")
+    lines.append("| --- | --- | --- |")
+    lines.append(
+        f"| Full code | {report.exact_full_code_matches:,} / {report.common_items:,} | "
+        f"{report.exact_full_code_match_rate * 100:.2f}% |"
+    )
+    lines.append(
+        f"| Prefix-1 | {report.exact_prefix1_matches:,} / {report.common_items:,} | "
+        f"{report.exact_prefix1_match_rate * 100:.2f}% |"
+    )
+    lines.append("")
+    lines.append(f"> **Caveat:** {report.exact_match_caveat}")
+    lines.append("")
+
+    lines.append("## Co-Membership Pair Retention (Common Items)")
+    lines.append("")
+    lines.append("| Scope | Pairs Before | Pairs After | Pairs Both | Precision | Recall | F1 |")
+    lines.append("| --- | --- | --- | --- | --- | --- | --- |")
+    for label, pr in (
+        ("Prefix-1", report.pair_retention_prefix1),
+        ("Full code", report.pair_retention_full),
+    ):
+        lines.append(
+            f"| {label} | {pr.pairs_before:,} | {pr.pairs_after:,} | {pr.pairs_both:,} | "
+            f"{_fmt_optional_ratio(pr.precision)} | {_fmt_optional_ratio(pr.recall)} | "
+            f"{_fmt_optional_ratio(pr.f1)} |"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def format_compare_json(report: CompareReport) -> str:
+    """Serialize CompareReport as formatted JSON."""
+    return json.dumps(report.to_dict(), indent=2)

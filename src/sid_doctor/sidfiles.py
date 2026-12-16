@@ -1,0 +1,387 @@
+"""Parsing and validation for pre-computed semantic ID (SID) files.
+
+Supported formats (dispatched by file extension):
+- .json:
+    * List of objects with id key (`id` or `item_id`) and code key
+      (`sid`, `semantic_id`, `code`, or `codes`).
+    * Object map `{item_id: code}`.
+    * List of codes (item IDs are assigned as string indices "0", "1", ...).
+- .jsonl / .ndjson:
+    * One JSON object per non-blank line with id key and code key as above.
+- .csv:
+    * Header row required.
+    * Either an id column (`id` or `item_id`) plus a single code column
+      (`sid`, `semantic_id`, `code`, or `codes`), or an id column plus one
+      integer column per level (any other column names, in file order).
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+MAX_SID_ITEMS = 2_000_000
+
+ID_KEYS = ("id", "item_id")
+CODE_KEYS = ("sid", "semantic_id", "code", "codes")
+SUPPORTED_EXTENSIONS = (".json", ".jsonl", ".ndjson", ".csv")
+_NON_WS_DELIMITERS = (":", "/", "_")
+
+
+@dataclass(frozen=True)
+class SidCatalog:
+    """A validated collection of pre-computed semantic IDs."""
+
+    item_ids: list[str]
+    codes: list[tuple[int, ...]]
+    source: str
+
+    @property
+    def n_items(self) -> int:
+        return len(self.codes)
+
+    @property
+    def levels(self) -> int:
+        return len(self.codes[0]) if self.codes else 0
+
+
+def _parse_non_negative_int(value: Any, *, context: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"Boolean token {value!r} is not a valid integer ({context}).")
+    if isinstance(value, int):
+        if value < 0:
+            raise ValueError(
+                f"Negative token {value} is not allowed ({context})."
+            )
+        return value
+    if isinstance(value, str):
+        token = value.strip()
+        if not token:
+            raise ValueError(f"Empty token in semantic ID ({context}).")
+        if token.startswith("-"):
+            rest = token[1:]
+            if rest.isascii() and rest.isdigit():
+                raise ValueError(
+                    f"Negative token {token!r} is not allowed ({context})."
+                )
+            raise ValueError(
+                f"Non-integer token {token!r} in semantic ID ({context})."
+            )
+        if not (token.isascii() and token.isdigit()):
+            raise ValueError(
+                f"Non-integer token {token!r} in semantic ID ({context})."
+            )
+        return int(token)
+    raise ValueError(
+        f"Non-integer token {value!r} (type {type(value).__name__}) in semantic ID ({context})."
+    )
+
+
+def _split_code_string(raw: str, *, context: str) -> list[str]:
+    text = raw.strip()
+    if not text:
+        raise ValueError(f"Empty semantic ID string ({context}).")
+
+    present_non_ws = [d for d in _NON_WS_DELIMITERS if d in text]
+    if len(present_non_ws) > 1:
+        raise ValueError(
+            f"Mixed delimiters {present_non_ws} in semantic ID {raw!r} ({context})."
+        )
+    if len(present_non_ws) == 1:
+        delim = present_non_ws[0]
+        parts = [p.strip() for p in text.split(delim)]
+        if any(p == "" for p in parts):
+            raise ValueError(
+                f"Empty token in delimiter-separated semantic ID {raw!r} ({context})."
+            )
+        return parts
+
+    if any(ch.isspace() for ch in text):
+        return text.split()
+
+    if "-" in text:
+        if text.startswith("-"):
+            raise ValueError(
+                f"Negative or leading-hyphen token in semantic ID {raw!r} ({context})."
+            )
+        parts = text.split("-")
+        if any(p == "" for p in parts):
+            raise ValueError(
+                f"Empty or negative token in hyphen-separated semantic ID {raw!r} ({context})."
+            )
+        return parts
+
+    return [text]
+
+
+def parse_code(raw: Any, *, context: str) -> tuple[int, ...]:
+    """Parse a semantic ID from a list of ints/digit-strings or a delimited string."""
+    if isinstance(raw, list):
+        if not raw:
+            raise ValueError(f"Semantic ID must have at least 1 level ({context}).")
+        return tuple(
+            _parse_non_negative_int(tok, context=f"{context}, level {idx}")
+            for idx, tok in enumerate(raw)
+        )
+    if isinstance(raw, str):
+        parts = _split_code_string(raw, context=context)
+        return tuple(
+            _parse_non_negative_int(tok, context=f"{context}, level {idx}")
+            for idx, tok in enumerate(parts)
+        )
+    raise ValueError(
+        f"Semantic ID must be a list of integers or a delimited string, "
+        f"got {type(raw).__name__} ({context})."
+    )
+
+
+def _extract_item_id(raw_id: Any, *, context: str) -> str:
+    if raw_id is None or isinstance(raw_id, bool):
+        raise ValueError(f"Invalid item ID {raw_id!r} ({context}).")
+    item_id = str(raw_id)
+    if not item_id.strip():
+        raise ValueError(f"Empty item ID ({context}).")
+    return item_id
+
+
+def _extract_object_record(obj: Any, *, context: str) -> tuple[str, tuple[int, ...]]:
+    if not isinstance(obj, dict):
+        raise ValueError(
+            f"Expected JSON object with item ID and semantic ID, got {type(obj).__name__} ({context})."
+        )
+    id_key = next((k for k in ID_KEYS if k in obj), None)
+    if id_key is None:
+        raise ValueError(
+            f"Missing item ID key (expected one of {ID_KEYS}) ({context})."
+        )
+    code_key = next((k for k in CODE_KEYS if k in obj), None)
+    if code_key is None:
+        raise ValueError(
+            f"Missing semantic ID key (expected one of {CODE_KEYS}) ({context})."
+        )
+    item_id = _extract_item_id(obj[id_key], context=context)
+    code = parse_code(obj[code_key], context=f"{context}, item {item_id!r}")
+    return item_id, code
+
+
+def _validate_catalog(
+    item_ids: list[str],
+    codes: list[tuple[int, ...]],
+    contexts: list[str],
+    *,
+    source: str,
+) -> SidCatalog:
+    if not codes:
+        raise ValueError(f"SID file '{source}' contains no items.")
+    if len(codes) > MAX_SID_ITEMS:
+        raise ValueError(
+            f"SID file '{source}' has {len(codes)} items, exceeding safety cap MAX_SID_ITEMS={MAX_SID_ITEMS}."
+        )
+
+    expected_levels = len(codes[0])
+    if expected_levels < 1:
+        raise ValueError(f"Semantic IDs must have at least 1 level ({contexts[0]}).")
+
+    seen: dict[str, str] = {}
+    for item_id, code, ctx in zip(item_ids, codes, contexts):
+        if item_id in seen:
+            raise ValueError(
+                f"Duplicate item ID {item_id!r} at {ctx} (first seen at {seen[item_id]})."
+            )
+        seen[item_id] = ctx
+
+        if len(code) != expected_levels:
+            raise ValueError(
+                f"Ragged semantic ID for item {item_id!r} at {ctx}: "
+                f"got {len(code)} levels, expected {expected_levels}."
+            )
+
+    return SidCatalog(item_ids=item_ids, codes=codes, source=source)
+
+
+def _load_json(path: Path) -> SidCatalog:
+    raw_text = path.read_text(encoding="utf-8")
+    if not raw_text.strip():
+        raise ValueError(f"JSON file '{path.name}' is empty.")
+    try:
+        payload = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"Invalid JSON in '{path.name}' (line {exc.lineno}, col {exc.colno}): {exc.msg}."
+        ) from exc
+
+    item_ids: list[str] = []
+    codes: list[tuple[int, ...]] = []
+    contexts: list[str] = []
+
+    if isinstance(payload, dict):
+        if not payload:
+            raise ValueError(f"JSON file '{path.name}' contains an empty object.")
+        for idx, (raw_key, raw_code) in enumerate(payload.items()):
+            ctx = f"entry {idx}"
+            item_id = _extract_item_id(raw_key, context=ctx)
+            code = parse_code(raw_code, context=f"{ctx}, item {item_id!r}")
+            item_ids.append(item_id)
+            codes.append(code)
+            contexts.append(ctx)
+    elif isinstance(payload, list):
+        if not payload:
+            raise ValueError(f"JSON file '{path.name}' contains an empty list.")
+        first = payload[0]
+        if isinstance(first, dict):
+            for idx, row in enumerate(payload):
+                ctx = f"record {idx}"
+                item_id, code = _extract_object_record(row, context=ctx)
+                item_ids.append(item_id)
+                codes.append(code)
+                contexts.append(ctx)
+        elif isinstance(first, (list, str)):
+            for idx, row in enumerate(payload):
+                ctx = f"index {idx}"
+                if isinstance(row, dict):
+                    raise ValueError(
+                        f"Mixed object and code entries in JSON list ({ctx})."
+                    )
+                item_id = str(idx)
+                code = parse_code(row, context=ctx)
+                item_ids.append(item_id)
+                codes.append(code)
+                contexts.append(ctx)
+        else:
+            raise ValueError(
+                f"Unsupported JSON list entry type {type(first).__name__} in '{path.name}'."
+            )
+    else:
+        raise ValueError(
+            f"JSON root in '{path.name}' must be a list or object, got {type(payload).__name__}."
+        )
+
+    return _validate_catalog(item_ids, codes, contexts, source=f"json:{path.name}")
+
+
+def _load_jsonl(path: Path) -> SidCatalog:
+    item_ids: list[str] = []
+    codes: list[tuple[int, ...]] = []
+    contexts: list[str] = []
+
+    with path.open("r", encoding="utf-8") as f:
+        for line_no, raw_line in enumerate(f, start=1):
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            ctx = f"line {line_no}"
+            try:
+                obj = json.loads(stripped)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    f"Invalid JSON in '{path.name}' at {ctx}: {exc.msg}."
+                ) from exc
+            item_id, code = _extract_object_record(obj, context=ctx)
+            item_ids.append(item_id)
+            codes.append(code)
+            contexts.append(ctx)
+
+    if not codes:
+        raise ValueError(f"JSONL file '{path.name}' is empty.")
+
+    return _validate_catalog(item_ids, codes, contexts, source=f"jsonl:{path.name}")
+
+
+def _load_csv(path: Path) -> SidCatalog:
+    with path.open("r", encoding="utf-8", newline="") as f:
+        reader = csv.reader(f)
+        numbered_rows = [
+            (line_no, row)
+            for line_no, row in enumerate(reader, start=1)
+            if any(cell.strip() for cell in row)
+        ]
+
+    if not numbered_rows:
+        raise ValueError(f"CSV file '{path.name}' is empty.")
+
+    header_line, raw_header = numbered_rows[0]
+    header = [c.strip() for c in raw_header]
+    header_lower = [c.lower() for c in header]
+
+    id_col_indices = [idx for idx, name in enumerate(header_lower) if name in ID_KEYS]
+    if not id_col_indices:
+        raise ValueError(
+            f"CSV file '{path.name}' (line {header_line}) requires a header row with an "
+            f"'id' or 'item_id' column; got columns {header!r}."
+        )
+    if len(id_col_indices) > 1:
+        raise ValueError(
+            f"CSV file '{path.name}' (line {header_line}) has multiple ID columns: "
+            f"{[header[i] for i in id_col_indices]!r}."
+        )
+    id_col = id_col_indices[0]
+
+    other_cols = [idx for idx in range(len(header)) if idx != id_col]
+    if not other_cols:
+        raise ValueError(
+            f"CSV file '{path.name}' (line {header_line}) has an ID column but no semantic ID columns."
+        )
+
+    data_rows = numbered_rows[1:]
+    if not data_rows:
+        raise ValueError(
+            f"CSV file '{path.name}' contains only a header row and no data rows."
+        )
+
+    single_code_mode = (
+        len(other_cols) == 1 and header_lower[other_cols[0]] in CODE_KEYS
+    )
+
+    item_ids: list[str] = []
+    codes: list[tuple[int, ...]] = []
+    contexts: list[str] = []
+    expected_ncols = len(header)
+
+    for line_no, raw_row in data_rows:
+        ctx = f"row {line_no}"
+        if len(raw_row) != expected_ncols:
+            raise ValueError(
+                f"Ragged CSV row in '{path.name}' at {ctx}: "
+                f"got {len(raw_row)} columns, expected {expected_ncols}."
+            )
+        cells = [c.strip() for c in raw_row]
+        item_id = _extract_item_id(cells[id_col], context=ctx)
+
+        if single_code_mode:
+            code = parse_code(cells[other_cols[0]], context=f"{ctx}, item {item_id!r}")
+        else:
+            code = tuple(
+                _parse_non_negative_int(
+                    cells[col_idx],
+                    context=f"{ctx}, item {item_id!r}, column {header[col_idx]!r}",
+                )
+                for col_idx in other_cols
+            )
+        item_ids.append(item_id)
+        codes.append(code)
+        contexts.append(ctx)
+
+    return _validate_catalog(item_ids, codes, contexts, source=f"csv:{path.name}")
+
+
+def load_sids(path: str | Path) -> SidCatalog:
+    """Load and validate pre-computed semantic IDs from .json, .jsonl, .ndjson, or .csv."""
+    file_path = Path(path)
+    if not file_path.exists():
+        raise FileNotFoundError(f"SID file not found: {file_path}")
+
+    suffix = file_path.suffix.lower()
+    if suffix == ".json":
+        return _load_json(file_path)
+    if suffix in (".jsonl", ".ndjson"):
+        return _load_jsonl(file_path)
+    if suffix == ".csv":
+        return _load_csv(file_path)
+
+    raise ValueError(
+        f"Unsupported SID file extension '{suffix}' for '{file_path.name}'. "
+        f"Supported extensions: {', '.join(SUPPORTED_EXTENSIONS)}."
+    )

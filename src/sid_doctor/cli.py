@@ -5,15 +5,23 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Sequence
 
 from . import __version__
+from .audit import audit_sids, compare_sids
 from .calculator import plan_codebook
 from .clinc150 import DEFAULT_CACHE_DIR, load_clinc150_catalog
 from .data import generate_synthetic_embeddings, load_embeddings
 from .diagnostics import DiagnosticReport, diagnose
 from .report import (
+    format_audit_json,
+    format_audit_markdown,
+    format_audit_terminal,
+    format_compare_json,
+    format_compare_markdown,
+    format_compare_terminal,
     format_json,
     format_markdown,
     format_plan_json,
@@ -21,6 +29,7 @@ from .report import (
     format_svg,
     format_terminal,
 )
+from .sidfiles import load_sids
 from .tokenizer import RKMeansTokenizer
 
 
@@ -124,6 +133,54 @@ def _run_clinc150_pipeline(
         runtime_ms=elapsed_ms,
         metadata=metadata,
     )
+
+
+def _emit_text_report(
+    terminal_text: str,
+    markdown_text: str,
+    json_text: str,
+    *,
+    as_json: bool,
+    report_path: str | None,
+) -> None:
+    if report_path is not None:
+        if report_path == "-":
+            print(markdown_text)
+            if as_json:
+                print(json_text)
+            return
+        out = Path(report_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(markdown_text, encoding="utf-8")
+
+    if as_json:
+        print(json_text)
+    else:
+        print(terminal_text)
+        if report_path is not None:
+            print(f"\nMarkdown report written to: {report_path}")
+
+
+def _parse_codebook_sizes_arg(raw: str) -> list[int]:
+    parts = [p.strip() for p in raw.split(",")]
+    if not parts or any(p == "" for p in parts):
+        raise ValueError(
+            f"Invalid --codebook-sizes value {raw!r}: expected comma-separated positive integers (e.g. 256,256,256)."
+        )
+    sizes: list[int] = []
+    for p in parts:
+        try:
+            val = int(p)
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid integer {p!r} in --codebook-sizes {raw!r}."
+            ) from exc
+        if val < 1:
+            raise ValueError(
+                f"Codebook size must be >= 1, got {val} in --codebook-sizes {raw!r}."
+            )
+        sizes.append(val)
+    return sizes
 
 
 def _emit_output(
@@ -384,6 +441,72 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output planning results as machine-readable JSON.",
     )
 
+    # `sid-doctor audit`
+    audit = subparsers.add_parser(
+        "audit",
+        help="Audit pre-computed semantic IDs (.json, .jsonl/.ndjson, .csv) without embeddings.",
+    )
+    audit.add_argument(
+        "file",
+        type=str,
+        help="Path to semantic ID file (.json, .jsonl, .ndjson, or .csv).",
+    )
+    cb_group = audit.add_mutually_exclusive_group()
+    cb_group.add_argument(
+        "--codebook-size",
+        type=int,
+        default=None,
+        metavar="K",
+        help="Uniform codebook size K for all levels (optional; inferred as max(token)+1 if omitted).",
+    )
+    cb_group.add_argument(
+        "--codebook-sizes",
+        type=str,
+        default=None,
+        metavar="K0,K1,...",
+        help="Comma-separated per-level codebook sizes (e.g. 256,256,256).",
+    )
+    audit.add_argument(
+        "--json",
+        action="store_true",
+        help="Output exact audit metrics as machine-readable JSON.",
+    )
+    audit.add_argument(
+        "--report",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help="Write a Markdown audit report to PATH (use '-' for stdout).",
+    )
+
+    # `sid-doctor compare`
+    compare = subparsers.add_parser(
+        "compare",
+        help="Compare two pre-computed semantic ID assignments (e.g. before/after a retrain).",
+    )
+    compare.add_argument(
+        "before",
+        type=str,
+        help="Path to baseline ('before') semantic ID file.",
+    )
+    compare.add_argument(
+        "after",
+        type=str,
+        help="Path to candidate ('after') semantic ID file.",
+    )
+    compare.add_argument(
+        "--json",
+        action="store_true",
+        help="Output comparison metrics as machine-readable JSON.",
+    )
+    compare.add_argument(
+        "--report",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help="Write a Markdown comparison report to PATH (use '-' for stdout).",
+    )
+
     return parser
 
 
@@ -462,6 +585,49 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(format_plan_json(plan_res))
             else:
                 print(format_plan_terminal(plan_res))
+            return 0
+
+        if args.command == "audit":
+            t0 = time.perf_counter()
+            catalog = load_sids(args.file)
+            cb_sizes: list[int] | None = None
+            if args.codebook_size is not None:
+                if args.codebook_size < 1:
+                    raise ValueError(
+                        f"--codebook-size must be >= 1, got {args.codebook_size}."
+                    )
+                cb_sizes = [args.codebook_size] * catalog.levels
+            elif args.codebook_sizes is not None:
+                cb_sizes = _parse_codebook_sizes_arg(args.codebook_sizes)
+            audit_rep = audit_sids(
+                catalog,
+                codebook_sizes=cb_sizes,
+            )
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            audit_rep = replace(audit_rep, runtime_ms=elapsed_ms)
+            _emit_text_report(
+                format_audit_terminal(audit_rep),
+                format_audit_markdown(audit_rep),
+                format_audit_json(audit_rep),
+                as_json=args.json,
+                report_path=args.report,
+            )
+            return 0
+
+        if args.command == "compare":
+            t0 = time.perf_counter()
+            before_cat = load_sids(args.before)
+            after_cat = load_sids(args.after)
+            cmp_rep = compare_sids(before_cat, after_cat)
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            cmp_rep = replace(cmp_rep, runtime_ms=elapsed_ms)
+            _emit_text_report(
+                format_compare_terminal(cmp_rep),
+                format_compare_markdown(cmp_rep),
+                format_compare_json(cmp_rep),
+                as_json=args.json,
+                report_path=args.report,
+            )
             return 0
 
         parser.error(f"Unknown command: {args.command}")

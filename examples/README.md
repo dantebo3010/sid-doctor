@@ -177,8 +177,47 @@ PYTHONPATH=src python3 -m sid_doctor clinc150 --offline \
   --svg /tmp/sid_doctor_clinc150.svg
 ```
 
+## 6. Audit & Compare Pre-Computed Semantic IDs (`audit`, `compare`)
+
+If you already have semantic IDs from an RQ-VAE, TIGER, or custom tokenizer, run exact diagnostics or before/after stability comparisons without embeddings.
+
+### Supported SID File Formats (`src/sid_doctor/sidfiles.py`)
+
+Dispatched by file extension (safety cap: `MAX_SID_ITEMS=2,000,000`, separate from the `50,000` embedding cap; files are loaded in memory; all codes in a file must have the same length `>= 1`; item IDs must be unique and non-empty):
+
+- **`.json`**: list of objects (`id`/`item_id` + `sid`/`semantic_id`/`code`/`codes`), object map `{item_id: code}`, or list of codes (assigned string indices `"0"`, `"1"`, ...).
+- **`.jsonl` / `.ndjson`**: one JSON object per non-blank line with `id`/`item_id` and `sid`/`semantic_id`/`code`/`codes`.
+- **`.csv`**: header row required — either an `id`/`item_id` column plus one code column (`sid`/`semantic_id`/`code`/`codes`), or an `id`/`item_id` column plus one integer column per level (any column names, in file order).
+- **Code syntax**: list of non-negative ints (digit strings accepted; booleans rejected) or string of ints separated by `-`, `_`, `/`, `:`, or whitespace.
+
+### Run on the Included Tiny Synthetic Illustration Files
+
+`examples/sids_before.jsonl` and `examples/sids_after.jsonl` are tiny 12-item synthetic illustrations:
+
+```bash
+# Audit with user-specified codebook size K=4 per level (exact metrics, no sampling):
+PYTHONPATH=src python3 -m sid_doctor audit examples/sids_before.jsonl --codebook-size 4
+
+# Audit with inferred codebook sizes (labeled INFERRED; dead codes above max token are invisible):
+PYTHONPATH=src python3 -m sid_doctor audit examples/sids_before.jsonl
+
+# Audit with per-level codebook sizes, JSON output, or Markdown report (`-` prints to stdout):
+PYTHONPATH=src python3 -m sid_doctor audit examples/sids_before.jsonl --codebook-sizes 4,4,4 --json
+PYTHONPATH=src python3 -m sid_doctor audit examples/sids_before.jsonl --codebook-size 4 --report -
+
+# Compare before vs. after assignments (ARI, exact match with relabeling caveat, O(n) pair retention):
+PYTHONPATH=src python3 -m sid_doctor compare examples/sids_before.jsonl examples/sids_after.jsonl
+PYTHONPATH=src python3 -m sid_doctor compare examples/sids_before.jsonl examples/sids_after.jsonl --json
+PYTHONPATH=src python3 -m sid_doctor compare examples/sids_before.jsonl examples/sids_after.jsonl --report -
+```
+
+Measured output highlights on the tiny synthetic illustration files:
+- `audit examples/sids_before.jsonl --codebook-size 4`: `9/12` unique base codes, `25.00%` pre-suffix collision rate (`3/12` dupes; `41.67%` [`5/12`] items in colliding buckets, max bucket `3`, min suffix alphabet `3`), `83.33%` mean utilization (`1/4` dead at L0 and L1), `14.0625%` exact catalog coverage (`9/64`), `85.9375%` exact uniform unconstrained invalid rate vs. `0.00%` trie-constrained invalid by construction. No 0–100 health score is computed (no embeddings / reconstruction MSE).
+- `compare examples/sids_before.jsonl examples/sids_after.jsonl`: `11` common items (`1` only in before, `1` only in after), `Prefix length 1 ARI = +1.0000`, `Prefix length 2 ARI = +1.0000`, `Full-code ARI = +0.6497`, `Exact full-code match = 0.00% (0/11)` (relabeling caveat), `Full-code pair retention: before=4, after=2, both=2 | P=1.0000, R=0.5000, F1=0.6667`.
+
 ### Checked-In Example Artifacts
 
+- [`sids_before.jsonl`](sids_before.jsonl), [`sids_after.jsonl`](sids_after.jsonl) — tiny 12-item synthetic SID illustrations for `audit` and `compare`
 - [`report-card.md`](report-card.md) — unmodified Markdown report card from `demo`
 - [`clinc150-report-card.md`](clinc150-report-card.md) — unmodified Markdown report card from `clinc150`
 - [`clinc150-health.svg`](clinc150-health.svg) — data-driven SVG diagnostic summary from `clinc150`

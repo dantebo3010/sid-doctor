@@ -9,6 +9,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Pre-computed semantic ID `audit` and `compare` commands** (`src/sid_doctor/sidfiles.py`, `src/sid_doctor/audit.py`, `src/sid_doctor/report.py`, `src/sid_doctor/cli.py`):
+  - Zero-embedding SID file parser supporting `.json` (list of objects, `{item_id: code}` map, or list of codes), `.jsonl`/`.ndjson`, and `.csv` (required header row with single code column or per-level integer columns), with a separate `MAX_SID_ITEMS=2,000,000` safety cap (independent of the `50,000` embedding `MAX_ITEMS` cap; files are loaded in memory).
+  - `sid-doctor audit <file> [--codebook-size K | --codebook-sizes K0,K1,...] [--json] [--report PATH]`: exact (non-sampled) collision rate `(n - unique)/n`, colliding-bucket item fraction, bucket-size histogram, suffix requirements, per-level utilization and token entropy (handling `K=1`), per-prefix bucket imbalance (median over observed buckets), exact catalog coverage and uniform unconstrained invalid rate (`1 - coverage`), `0.00%` trie-constrained invalid by construction, inferred-codebook caveats, and deliberate omission of the 0–100 embedding health score.
+  - `sid-doctor compare <before> <after> [--json] [--report PATH]`: item alignment and full-file summaries, prefix `1..min(L_before, L_after)` and full-code ARI reusing `stability.adjusted_rand_index`, exact match rates with relabeling caveat, and `O(n)` contingency-based co-membership pair retention (`precision`/`recall`/`F1` with `null`/`n/a` for undefined ratios).
+  - Tiny synthetic illustration files (`examples/sids_before.jsonl`, `examples/sids_after.jsonl`), recipes in `examples/README.md`, and unit tests (`tests/test_sidfiles.py`, `tests/test_audit.py`).
 - **Core CPU-only, stdlib-only SID diagnostic engine & CLI (`demo`, `check`)** (`src/sid_doctor/`):
   - Deterministic clustered synthetic embedding generator and `.json`/`.csv` embedding loader (`data.py`) with uniform-dimension/finite-float validation and safety caps (`MAX_ITEMS=50,000`, `MAX_DIM=512`, `MAX_CLUSTERS=1,000`).
   - Pure-Python Residual K-Means tokenizer (`tokenizer.py`) with seeded k-means++ initialization, preserved empty clusters for dead-code diagnosis, and deterministic collision-disambiguation suffixes.
