@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 436" width="880" height="436" role="img" aria-labelledby="e2-title e2-desc">
+  <title id="e2-title">sid-doctor E2 | Bad Local Minima vs. Partition Ambiguity (CLINC150 val)</title>
+  <desc id="e2-desc">Experiment E2 verdict: FALSIFIED. FIRST mean MSE 0.6525 vs BEST4 0.6489. FIRST prefix_1 ARI 0.1850 vs BEST4 0.1540 (gain -0.0310, threshold 0.10).</desc>
+  <defs>
+    <linearGradient id="e2hdr" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1e1b4b"/>
+      <stop offset="55%" stop-color="#312e81"/>
+      <stop offset="100%" stop-color="#0f766e"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="880" height="436" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+  <rect x="0" y="0" width="880" height="78" rx="14" fill="url(#e2hdr)"/>
+  <rect x="0" y="62" width="880" height="16" fill="url(#e2hdr)"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+    <text x="24" y="33" fill="#ffffff" font-size="15.5" font-weight="800">sid-doctor E2 | Bad Local Minima vs. Partition Ambiguity (CLINC150 val)</text>
+    <text x="24" y="56" fill="#cbd5e1" font-size="11.2" font-weight="500">RK-Means (L=3, K=24) · N=3,000, dim=64 hashed TF-IDF (not neural) · 5 groups × 4 restarts (iter=20 vs 100)</text>
+    <rect x="656" y="15" width="200" height="48" rx="10" fill="#fffbeb" stroke="#b45309" stroke-width="1.5"/>
+    <text x="756" y="34" text-anchor="middle" fill="#b45309" font-size="11" font-weight="800">HYPOTHESIS: FALSIFIED</text>
+    <text x="756" y="52" text-anchor="middle" fill="#b45309" font-size="11.5" font-weight="700">ΔP1 ARI -0.0310 (need ≥0.10)</text>
+
+    <!-- Left Panel: Cross-Seed & Same-Seed ARI (Honest 0.00-1.00 Scale) -->
+    <rect x="20" y="94" width="428" height="304" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+    <text x="34" y="117" fill="#0f172a" font-size="13.5" font-weight="700">Cross-Seed Pairwise ARI (10 pairs · Scale 0.00–1.00)</text>
+    <text x="34" y="135" fill="#64748b" font-size="11">Legend: </text>
+    <rect x="82" y="126" width="10" height="10" rx="2" fill="#64748b"/>
+    <text x="96" y="135" fill="#334155" font-size="11" font-weight="600">FIRST (iter=20)</text>
+    <rect x="188" y="126" width="10" height="10" rx="2" fill="#4f46e5"/>
+    <text x="202" y="135" fill="#334155" font-size="11" font-weight="600">BEST4 (min MSE)</text>
+    <rect x="308" y="126" width="10" height="10" rx="2" fill="#0f766e"/>
+    <text x="322" y="135" fill="#334155" font-size="11" font-weight="600">LONG (iter=100)</text>
+    <line x1="112.0" y1="154" x2="112.0" y2="310" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+    <text x="112.0" y="324" text-anchor="middle" fill="#64748b" font-size="10">0.00</text>
+    <line x1="168.0" y1="154" x2="168.0" y2="310" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+    <text x="168.0" y="324" text-anchor="middle" fill="#64748b" font-size="10">0.25</text>
+    <line x1="224.0" y1="154" x2="224.0" y2="310" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+    <text x="224.0" y="324" text-anchor="middle" fill="#64748b" font-size="10">0.50</text>
+    <line x1="280.0" y1="154" x2="280.0" y2="310" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+    <text x="280.0" y="324" text-anchor="middle" fill="#64748b" font-size="10">0.75</text>
+    <line x1="336.0" y1="154" x2="336.0" y2="310" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+    <text x="336.0" y="324" text-anchor="middle" fill="#64748b" font-size="10">1.00</text>
+    <text x="34" y="184" fill="#0f172a" font-size="11.5" font-weight="700">Prefix-1 ARI</text>
+    <rect x="112.0" y="160" width="224.0" height="11" rx="3" fill="#f1f5f9"/>
+    <rect x="112.0" y="160" width="41.4" height="11" rx="3" fill="#64748b"/>
+    <text x="344.0" y="169.5" fill="#334155" font-size="10.5" font-weight="600">0.1850 ± 0.0313</text>
+    <rect x="112.0" y="175" width="224.0" height="11" rx="3" fill="#f1f5f9"/>
+    <rect x="112.0" y="175" width="34.5" height="11" rx="3" fill="#4f46e5"/>
+    <text x="344.0" y="184.5" fill="#334155" font-size="10.5" font-weight="600">0.1540 ± 0.0380</text>
+    <rect x="112.0" y="190" width="224.0" height="11" rx="3" fill="#f1f5f9"/>
+    <rect x="112.0" y="190" width="43.6" height="11" rx="3" fill="#0f766e"/>
+    <text x="344.0" y="199.5" fill="#334155" font-size="10.5" font-weight="600">0.1945 ± 0.0332</text>
+    <text x="34" y="237" fill="#0f172a" font-size="11.5" font-weight="700">Prefix-2 ARI</text>
+    <rect x="112.0" y="213" width="224.0" height="11" rx="3" fill="#f1f5f9"/>
+    <rect x="112.0" y="213" width="14.5" height="11" rx="3" fill="#64748b"/>
+    <text x="344.0" y="222.5" fill="#334155" font-size="10.5" font-weight="600">0.0646 ± 0.0085</text>
+    <rect x="112.0" y="228" width="224.0" height="11" rx="3" fill="#f1f5f9"/>
+    <rect x="112.0" y="228" width="15.3" height="11" rx="3" fill="#4f46e5"/>
+    <text x="344.0" y="237.5" fill="#334155" font-size="10.5" font-weight="600">0.0682 ± 0.0096</text>
+    <rect x="112.0" y="243" width="224.0" height="11" rx="3" fill="#f1f5f9"/>
+    <rect x="112.0" y="243" width="15.3" height="11" rx="3" fill="#0f766e"/>
+    <text x="344.0" y="252.5" fill="#334155" font-size="10.5" font-weight="600">0.0684 ± 0.0108</text>
+    <text x="34" y="290" fill="#0f172a" font-size="11.5" font-weight="700">Full-Code ARI</text>
+    <rect x="112.0" y="266" width="224.0" height="11" rx="3" fill="#f1f5f9"/>
+    <rect x="112.0" y="266" width="22.7" height="11" rx="3" fill="#64748b"/>
+    <text x="344.0" y="275.5" fill="#334155" font-size="10.5" font-weight="600">0.1012 ± 0.0117</text>
+    <rect x="112.0" y="281" width="224.0" height="11" rx="3" fill="#f1f5f9"/>
+    <rect x="112.0" y="281" width="25.0" height="11" rx="3" fill="#4f46e5"/>
+    <text x="344.0" y="290.5" fill="#334155" font-size="10.5" font-weight="600">0.1115 ± 0.0120</text>
+    <rect x="112.0" y="296" width="224.0" height="11" rx="3" fill="#f1f5f9"/>
+    <rect x="112.0" y="296" width="25.3" height="11" rx="3" fill="#0f766e"/>
+    <text x="344.0" y="305.5" fill="#334155" font-size="10.5" font-weight="600">0.1131 ± 0.0143</text>
+    <line x1="34" y1="334" x2="434" y2="334" stroke="#e2e8f0"/>
+    <text x="34" y="352" fill="#0f172a" font-size="11.5" font-weight="700">Same-Seed FIRST vs LONG (n=5, Scale 0.00–1.00)</text>
+    <text x="34" y="370" fill="#475569" font-size="11" font-weight="600">Prefix-1</text>
+    <rect x="112.0" y="361" width="224.0" height="10" rx="3" fill="#f1f5f9"/>
+    <rect x="112.0" y="361" width="207.8" height="10" rx="3" fill="#0284c7"/>
+    <text x="344.0" y="370" fill="#334155" font-size="10.5" font-weight="600">0.9275 ± 0.0404</text>
+    <text x="34" y="388" fill="#475569" font-size="11" font-weight="600">Full-Code</text>
+    <rect x="112.0" y="379" width="224.0" height="10" rx="3" fill="#f1f5f9"/>
+    <rect x="112.0" y="379" width="34.2" height="10" rx="3" fill="#0284c7"/>
+    <text x="344.0" y="388" fill="#334155" font-size="10.5" font-weight="600">0.1526 ± 0.0147</text>
+
+    <!-- Right Panel: Reconstruction MSE & Exact Comparison Table -->
+    <rect x="464" y="94" width="396" height="304" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+    <text x="480" y="117" fill="#0f172a" font-size="13.5" font-weight="700">Final Reconstruction MSE (Scale 0.00–1.00)</text>
+    <text x="480" y="135" fill="#64748b" font-size="11">L2-normalized initial MSE = 1.0000 (lower is better; unexaggerated axis)</text>
+    <text x="480" y="171" fill="#334155" font-size="11.5" font-weight="700">FIRST</text>
+    <rect x="562.0" y="160" width="180.0" height="14" rx="3" fill="#f1f5f9"/>
+    <rect x="562.0" y="160" width="117.4" height="14" rx="3" fill="#64748b"/>
+    <text x="750.0" y="171" fill="#0f172a" font-size="11" font-weight="700">0.6525 ± 0.0033</text>
+    <text x="480" y="193" fill="#334155" font-size="11.5" font-weight="700">BEST4</text>
+    <rect x="562.0" y="182" width="180.0" height="14" rx="3" fill="#f1f5f9"/>
+    <rect x="562.0" y="182" width="116.8" height="14" rx="3" fill="#4f46e5"/>
+    <text x="750.0" y="193" fill="#0f172a" font-size="11" font-weight="700">0.6489 ± 0.0023</text>
+    <text x="480" y="215" fill="#334155" font-size="11.5" font-weight="700">LONG</text>
+    <rect x="562.0" y="204" width="180.0" height="14" rx="3" fill="#f1f5f9"/>
+    <rect x="562.0" y="204" width="116.9" height="14" rx="3" fill="#0f766e"/>
+    <text x="750.0" y="215" fill="#0f172a" font-size="11" font-weight="700">0.6493 ± 0.0025</text>
+    <text x="480" y="240" fill="#475569" font-size="11" font-weight="700">Condition Summary (Mean across 5 groups)</text>
+    <text x="495" y="257" fill="#64748b" font-size="10" font-weight="700">Condition</text>
+    <text x="615" y="257" text-anchor="end" fill="#64748b" font-size="10" font-weight="700">Final MSE</text>
+    <text x="695" y="257" text-anchor="end" fill="#64748b" font-size="10" font-weight="700">Uniqueness</text>
+    <text x="770" y="257" text-anchor="end" fill="#64748b" font-size="10" font-weight="700">P1 ARI</text>
+    <text x="842" y="257" text-anchor="end" fill="#64748b" font-size="10" font-weight="700">Full ARI</text>
+    <line x1="480" y1="262" x2="844" y2="262" stroke="#cbd5e1"/>
+    <circle cx="485" cy="274" r="4" fill="#64748b"/>
+    <text x="495" y="278" fill="#0f172a" font-size="11.5" font-weight="700">FIRST</text>
+    <text x="615" y="278" text-anchor="end" fill="#334155" font-size="11.5">0.6525</text>
+    <text x="695" y="278" text-anchor="end" fill="#334155" font-size="11.5">0.8354</text>
+    <text x="770" y="278" text-anchor="end" fill="#334155" font-size="11.5">0.1850</text>
+    <text x="842" y="278" text-anchor="end" fill="#334155" font-size="11.5">0.1012</text>
+    <line x1="480" y1="284" x2="844" y2="284" stroke="#f1f5f9"/>
+    <circle cx="485" cy="294" r="4" fill="#4f46e5"/>
+    <text x="495" y="298" fill="#0f172a" font-size="11.5" font-weight="700">BEST4</text>
+    <text x="615" y="298" text-anchor="end" fill="#334155" font-size="11.5">0.6489</text>
+    <text x="695" y="298" text-anchor="end" fill="#334155" font-size="11.5">0.8336</text>
+    <text x="770" y="298" text-anchor="end" fill="#334155" font-size="11.5">0.1540</text>
+    <text x="842" y="298" text-anchor="end" fill="#334155" font-size="11.5">0.1115</text>
+    <line x1="480" y1="304" x2="844" y2="304" stroke="#f1f5f9"/>
+    <circle cx="485" cy="314" r="4" fill="#0f766e"/>
+    <text x="495" y="318" fill="#0f172a" font-size="11.5" font-weight="700">LONG</text>
+    <text x="615" y="318" text-anchor="end" fill="#334155" font-size="11.5">0.6493</text>
+    <text x="695" y="318" text-anchor="end" fill="#334155" font-size="11.5">0.8392</text>
+    <text x="770" y="318" text-anchor="end" fill="#334155" font-size="11.5">0.1945</text>
+    <text x="842" y="318" text-anchor="end" fill="#334155" font-size="11.5">0.1131</text>
+    <line x1="480" y1="324" x2="844" y2="324" stroke="#f1f5f9"/>
+    <rect x="480" y="336" width="364" height="52" rx="8" fill="#fffbeb" stroke="#b45309" stroke-width="1"/>
+    <text x="492" y="353" fill="#b45309" font-size="11" font-weight="800">Preregistered Check (FALSIFIED)</text>
+    <text x="492" y="368" fill="#334155" font-size="10.5">ΔMSE (BEST4−FIRST) = -0.003516 (improved: True)</text>
+    <text x="492" y="382" fill="#334155" font-size="10.5">MSE improved, but P1 ARI gain &lt; 0.10 -&gt; partition ambiguity</text>
+
+    <text x="24" y="420" fill="#64748b" font-size="10.5">Measured offline CPU run (619.9 s, 25 runs) · CLINC150 val (CC BY 3.0) · sha256:36923c3705a5...</text>
+    <text x="856" y="420" text-anchor="end" fill="#64748b" font-size="10.5">Single dataset · Hashed TF-IDF (not neural) · No Recall/MRR claim</text>
+  </g>
+</svg>

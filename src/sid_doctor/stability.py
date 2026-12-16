@@ -1,11 +1,11 @@
-"""Seed-stability analysis (ARI) and preregistered experiment E1 runner."""
+"""Seed-stability analysis (ARI) and preregistered experiments E1 & E2 runners."""
 
 from __future__ import annotations
 
 import statistics
 import time
 from collections import Counter
-from typing import Any, Hashable, Sequence
+from typing import Any, Callable, Hashable, Sequence
 
 from .data import Dataset
 from .diagnostics import diagnose
@@ -284,5 +284,303 @@ def run_e1_experiment(
         "provenance": provenance,
         "hypothesis": hypothesis,
         "tokenizers": results_by_tokenizer,
+        "total_runtime_ms": total_runtime_ms,
+    }
+
+
+def e2_group_seeds(
+    *,
+    n_groups: int = 5,
+    restarts_per_group: int = 4,
+    group_seed_stride: int = 100,
+) -> list[list[int]]:
+    """Build deterministic disjoint seed groups for E2: group g uses g*stride + 0..R-1."""
+    if n_groups < 2:
+        raise ValueError(f"E2 requires n_groups >= 2, got {n_groups}.")
+    if restarts_per_group < 1:
+        raise ValueError(f"E2 requires restarts_per_group >= 1, got {restarts_per_group}.")
+    if group_seed_stride < restarts_per_group:
+        raise ValueError(
+            f"group_seed_stride ({group_seed_stride}) must be >= restarts_per_group "
+            f"({restarts_per_group}) to guarantee distinct seeds across groups."
+        )
+    return [
+        [g * group_seed_stride + r for r in range(restarts_per_group)]
+        for g in range(n_groups)
+    ]
+
+
+def select_best_restart(restarts: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Select the restart with lowest final_reconstruction_mse (ties broken by lowest seed)."""
+    if not restarts:
+        raise ValueError("Cannot select best restart from an empty sequence.")
+    for run in restarts:
+        if run.get("final_reconstruction_mse") is None:
+            raise ValueError(
+                f"Restart seed={run.get('seed')} has undefined final_reconstruction_mse."
+            )
+    return min(
+        restarts,
+        key=lambda run: (float(run["final_reconstruction_mse"]), int(run["seed"])),
+    )
+
+
+def compute_same_seed_ari(
+    codes_a_by_seed: dict[int, list[tuple[int, ...]]],
+    codes_b_by_seed: dict[int, list[tuple[int, ...]]],
+    *,
+    prefix_len: int,
+) -> dict[str, Any]:
+    """Compute per-seed ARI comparing two conditions evaluated on the same seeds."""
+    seeds_a = sorted(codes_a_by_seed)
+    seeds_b = sorted(codes_b_by_seed)
+    if not seeds_a:
+        raise ValueError("At least 1 seed is required to compute same-seed ARI.")
+    if seeds_a != seeds_b:
+        raise ValueError(f"Seed sets must match for same-seed ARI: {seeds_a} vs {seeds_b}.")
+
+    per_seed: list[dict[str, Any]] = []
+    values: list[float] = []
+    for seed in seeds_a:
+        labels_a = [code[:prefix_len] for code in codes_a_by_seed[seed]]
+        labels_b = [code[:prefix_len] for code in codes_b_by_seed[seed]]
+        ari = adjusted_rand_index(labels_a, labels_b)
+        per_seed.append({"seed": seed, "ari": ari})
+        values.append(ari)
+
+    return {
+        "prefix_len": prefix_len,
+        "n_seeds": len(seeds_a),
+        "summary": summarize_values(values),
+        "per_seed": per_seed,
+    }
+
+
+def evaluate_e2_hypothesis(
+    first_condition: dict[str, Any],
+    best4_condition: dict[str, Any],
+    *,
+    prefix1_ari_gain_threshold: float = 0.10,
+) -> dict[str, Any]:
+    """Evaluate the preregistered E2 hypothesis comparing BEST4 vs FIRST.
+
+    Primary hypothesis:
+      1. BEST4 mean final MSE < FIRST mean final MSE, AND
+      2. BEST4 mean prefix_1 ARI exceeds FIRST mean prefix_1 ARI by >= 0.10.
+    Falsified if either fails.
+    """
+    first_mean_mse = float(
+        first_condition["metrics_summary"]["final_reconstruction_mse"]["mean"]
+    )
+    best4_mean_mse = float(
+        best4_condition["metrics_summary"]["final_reconstruction_mse"]["mean"]
+    )
+    mse_delta = best4_mean_mse - first_mean_mse
+    mse_improved = best4_mean_mse < first_mean_mse
+
+    first_mean_p1 = float(first_condition["stability_ari"]["prefix_1"]["summary"]["mean"])
+    best4_mean_p1 = float(best4_condition["stability_ari"]["prefix_1"]["summary"]["mean"])
+    p1_ari_gain = best4_mean_p1 - first_mean_p1
+    ari_gain_meets_threshold = p1_ari_gain >= prefix1_ari_gain_threshold
+
+    supported = mse_improved and ari_gain_meets_threshold
+    if supported:
+        interpretation = (
+            "supported: BEST4 lowered mean final MSE and raised mean prefix_1 ARI "
+            f"by >= {prefix1_ari_gain_threshold:.2f}, supporting under-convergence / "
+            "bad local minima as a primary driver."
+        )
+    elif mse_improved:
+        interpretation = (
+            "falsified: BEST4 lowered mean final MSE, but mean prefix_1 ARI gain was "
+            f"< {prefix1_ari_gain_threshold:.2f}, supporting partition ambiguity over "
+            "bad local minima as the main story on these vectors."
+        )
+    else:
+        interpretation = (
+            "falsified: BEST4 did not lower mean final MSE relative to FIRST."
+        )
+
+    return {
+        "status": "supported" if supported else "falsified",
+        "supported": supported,
+        "first_mean_final_mse": first_mean_mse,
+        "best4_mean_final_mse": best4_mean_mse,
+        "mse_delta_best4_minus_first": mse_delta,
+        "mse_improved": mse_improved,
+        "first_mean_prefix1_ari": first_mean_p1,
+        "best4_mean_prefix1_ari": best4_mean_p1,
+        "prefix1_ari_gain_best4_minus_first": p1_ari_gain,
+        "prefix1_ari_gain_threshold": prefix1_ari_gain_threshold,
+        "ari_gain_meets_threshold": ari_gain_meets_threshold,
+        "interpretation": interpretation,
+    }
+
+
+def run_e2_experiment(
+    dataset: Dataset,
+    *,
+    levels: int = 3,
+    codebook_size: int = 24,
+    n_groups: int = 5,
+    restarts_per_group: int = 4,
+    group_seed_stride: int = 100,
+    base_max_iter: int = 20,
+    long_max_iter: int = 100,
+    provenance: dict[str, Any] | None = None,
+    progress_cb: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Run preregistered experiment E2 (FIRST vs BEST4 vs LONG) on RK-Means."""
+    group_seeds = e2_group_seeds(
+        n_groups=n_groups,
+        restarts_per_group=restarts_per_group,
+        group_seed_stride=group_seed_stride,
+    )
+    t_start = time.perf_counter()
+
+    groups_output: list[dict[str, Any]] = []
+    first_runs: list[dict[str, Any]] = []
+    first_codes: dict[int, list[tuple[int, ...]]] = {}
+    best4_runs: list[dict[str, Any]] = []
+    best4_codes: dict[int, list[tuple[int, ...]]] = {}
+
+    base_total_ms = 0.0
+    total_base = n_groups * restarts_per_group
+    done_base = 0
+    for g, seeds in enumerate(group_seeds):
+        restarts: list[dict[str, Any]] = []
+        codes_in_group: dict[int, list[tuple[int, ...]]] = {}
+        for r_idx, seed in enumerate(seeds):
+            t0 = time.perf_counter()
+            tok_result = RKMeansTokenizer(
+                levels=levels,
+                codebook_size=codebook_size,
+                max_iter=base_max_iter,
+                seed=seed,
+            ).fit_transform(dataset)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            base_total_ms += elapsed_ms
+            done_base += 1
+
+            run_metrics = compute_run_metrics(tok_result, runtime_ms=elapsed_ms)
+            run_metrics["group"] = g
+            run_metrics["restart_index"] = r_idx
+            run_metrics["seed"] = seed
+            run_metrics["max_iter"] = base_max_iter
+            restarts.append(run_metrics)
+            codes_in_group[seed] = tok_result.base_codes
+
+            if progress_cb is not None:
+                progress_cb(
+                    f"[base {done_base:2d}/{total_base}] g={g} r={r_idx} seed={seed:3d} "
+                    f"max_iter={base_max_iter} mse={run_metrics['final_reconstruction_mse']:.6f} "
+                    f"uniq={run_metrics['uniqueness']:.4f} ({elapsed_ms / 1000.0:.1f}s)"
+                )
+
+        first_run = restarts[0]
+        best_run = select_best_restart(restarts)
+
+        first_runs.append(dict(first_run))
+        first_codes[int(first_run["seed"])] = codes_in_group[int(first_run["seed"])]
+
+        best4_runs.append(dict(best_run))
+        best4_codes[int(best_run["seed"])] = codes_in_group[int(best_run["seed"])]
+
+        groups_output.append(
+            {
+                "group": g,
+                "seeds": seeds,
+                "first_seed": int(first_run["seed"]),
+                "selected_best4_seed": int(best_run["seed"]),
+                "selected_best4_mse": float(best_run["final_reconstruction_mse"]),
+                "restarts": restarts,
+            }
+        )
+
+    long_runs: list[dict[str, Any]] = []
+    long_codes: dict[int, list[tuple[int, ...]]] = {}
+    long_total_ms = 0.0
+    first_seeds = [seeds[0] for seeds in group_seeds]
+    for g, seed in enumerate(first_seeds):
+        t0 = time.perf_counter()
+        tok_result = RKMeansTokenizer(
+            levels=levels,
+            codebook_size=codebook_size,
+            max_iter=long_max_iter,
+            seed=seed,
+        ).fit_transform(dataset)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        long_total_ms += elapsed_ms
+
+        run_metrics = compute_run_metrics(tok_result, runtime_ms=elapsed_ms)
+        run_metrics["group"] = g
+        run_metrics["restart_index"] = 0
+        run_metrics["seed"] = seed
+        run_metrics["max_iter"] = long_max_iter
+        long_runs.append(run_metrics)
+        long_codes[seed] = tok_result.base_codes
+
+        if progress_cb is not None:
+            progress_cb(
+                f"[long {g + 1:2d}/{n_groups}] g={g} seed={seed:3d} "
+                f"max_iter={long_max_iter} mse={run_metrics['final_reconstruction_mse']:.6f} "
+                f"uniq={run_metrics['uniqueness']:.4f} ({elapsed_ms / 1000.0:.1f}s)"
+            )
+
+    conditions = {
+        "first": _aggregate_tokenizer_runs(first_runs, first_codes, levels=levels),
+        "best4": _aggregate_tokenizer_runs(best4_runs, best4_codes, levels=levels),
+        "long": _aggregate_tokenizer_runs(long_runs, long_codes, levels=levels),
+    }
+
+    same_seed_first_vs_long: dict[str, Any] = {
+        "prefix_1": compute_same_seed_ari(first_codes, long_codes, prefix_len=1),
+    }
+    if levels >= 2:
+        same_seed_first_vs_long["prefix_2"] = compute_same_seed_ari(
+            first_codes, long_codes, prefix_len=2
+        )
+    same_seed_first_vs_long["full_base"] = compute_same_seed_ari(
+        first_codes, long_codes, prefix_len=levels
+    )
+
+    hypothesis = evaluate_e2_hypothesis(conditions["first"], conditions["best4"])
+    total_runtime_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+
+    return {
+        "experiment": "E2",
+        "question": (
+            "Is E1's low cross-seed ARI mainly under-convergence / bad local minima, "
+            "or many near-equal partitions?"
+        ),
+        "config": {
+            "source": dataset.source,
+            "n_items": dataset.n_items,
+            "dim": dataset.dim,
+            "tokenizer": "rkmeans",
+            "levels": levels,
+            "codebook_size": codebook_size,
+            "id_space_size": codebook_size**levels,
+            "n_groups": n_groups,
+            "restarts_per_group": restarts_per_group,
+            "group_seed_stride": group_seed_stride,
+            "base_max_iter": base_max_iter,
+            "long_max_iter": long_max_iter,
+            "group_seeds": group_seeds,
+            "first_seeds": first_seeds,
+            "total_base_runs": total_base,
+            "total_long_runs": n_groups,
+            "total_runs": total_base + n_groups,
+        },
+        "provenance": provenance,
+        "hypothesis": hypothesis,
+        "groups": groups_output,
+        "conditions": conditions,
+        "same_seed_first_vs_long": same_seed_first_vs_long,
+        "runtime_breakdown_ms": {
+            "base_runs_ms": round(base_total_ms, 2),
+            "long_runs_ms": round(long_total_ms, 2),
+            "total_ms": total_runtime_ms,
+        },
         "total_runtime_ms": total_runtime_ms,
     }

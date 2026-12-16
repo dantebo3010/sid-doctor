@@ -8,8 +8,13 @@ import unittest
 from sid_doctor.data import Dataset, generate_synthetic_embeddings
 from sid_doctor.stability import (
     adjusted_rand_index,
+    compute_same_seed_ari,
+    e2_group_seeds,
     evaluate_e1_hypothesis,
+    evaluate_e2_hypothesis,
     run_e1_experiment,
+    run_e2_experiment,
+    select_best_restart,
 )
 from sid_doctor.tokenizer import (
     ProductQuantizationTokenizer,
@@ -216,6 +221,131 @@ class TestE1ExperimentAggregation(unittest.TestCase):
         v_fal2 = evaluate_e1_hypothesis(falsified_range)
         self.assertEqual(v_fal2["status"], "falsified")
         self.assertFalse(v_fal2["uniqueness_stable"])
+
+
+class TestE2Experiment(unittest.TestCase):
+    def test_e2_group_seeds_default_and_validation(self) -> None:
+        groups = e2_group_seeds()
+        self.assertEqual(
+            groups,
+            [
+                [0, 1, 2, 3],
+                [100, 101, 102, 103],
+                [200, 201, 202, 203],
+                [300, 301, 302, 303],
+                [400, 401, 402, 403],
+            ],
+        )
+        with self.assertRaises(ValueError):
+            e2_group_seeds(n_groups=1)
+        with self.assertRaises(ValueError):
+            e2_group_seeds(restarts_per_group=0)
+        with self.assertRaises(ValueError):
+            e2_group_seeds(restarts_per_group=5, group_seed_stride=4)
+
+    def test_select_best_restart_and_tie_breaking(self) -> None:
+        restarts = [
+            {"seed": 102, "final_reconstruction_mse": 0.650},
+            {"seed": 100, "final_reconstruction_mse": 0.655},
+            {"seed": 103, "final_reconstruction_mse": 0.642},
+            {"seed": 101, "final_reconstruction_mse": 0.642},
+        ]
+        chosen = select_best_restart(restarts)
+        self.assertEqual(chosen["seed"], 101)
+        self.assertAlmostEqual(chosen["final_reconstruction_mse"], 0.642, places=12)
+
+        with self.assertRaises(ValueError):
+            select_best_restart([])
+        with self.assertRaises(ValueError):
+            select_best_restart([{"seed": 0, "final_reconstruction_mse": None}])
+
+    def test_compute_same_seed_ari(self) -> None:
+        a = {0: [(0, 1), (0, 2), (1, 1), (1, 2)], 100: [(0, 0), (1, 1), (0, 1), (1, 0)]}
+        b = {0: [(5, 1), (5, 2), (9, 1), (9, 2)], 100: [(0, 0), (1, 1), (0, 1), (1, 0)]}
+        res = compute_same_seed_ari(a, b, prefix_len=1)
+        self.assertEqual(res["n_seeds"], 2)
+        self.assertAlmostEqual(res["summary"]["mean"], 1.0, places=12)
+
+        with self.assertRaises(ValueError):
+            compute_same_seed_ari({0: [(0,)]}, {1: [(0,)]}, prefix_len=1)
+
+    def test_evaluate_e2_hypothesis_verdicts(self) -> None:
+        def _cond(mse: float, p1_ari: float) -> dict:
+            return {
+                "metrics_summary": {"final_reconstruction_mse": {"mean": mse}},
+                "stability_ari": {"prefix_1": {"summary": {"mean": p1_ari}}},
+            }
+
+        # Supported: MSE strictly lower AND prefix_1 ARI gain >= 0.10
+        v_sup = evaluate_e2_hypothesis(_cond(0.655, 0.20), _cond(0.648, 0.31))
+        self.assertEqual(v_sup["status"], "supported")
+        self.assertTrue(v_sup["supported"])
+        self.assertTrue(v_sup["mse_improved"])
+        self.assertTrue(v_sup["ari_gain_meets_threshold"])
+
+        # Falsified (partition ambiguity): MSE improves, ARI gain < 0.10
+        v_amb = evaluate_e2_hypothesis(_cond(0.655, 0.20), _cond(0.648, 0.25))
+        self.assertEqual(v_amb["status"], "falsified")
+        self.assertFalse(v_amb["supported"])
+        self.assertTrue(v_amb["mse_improved"])
+        self.assertFalse(v_amb["ari_gain_meets_threshold"])
+        self.assertIn("partition ambiguity", v_amb["interpretation"])
+
+        # Falsified (no MSE improvement): MSE equal or higher even with large ARI gain
+        v_no_mse = evaluate_e2_hypothesis(_cond(0.650, 0.20), _cond(0.650, 0.45))
+        self.assertEqual(v_no_mse["status"], "falsified")
+        self.assertFalse(v_no_mse["mse_improved"])
+        self.assertTrue(v_no_mse["ari_gain_meets_threshold"])
+
+    def test_run_e2_experiment_synthetic_end_to_end(self) -> None:
+        ds = generate_synthetic_embeddings(n_items=40, dim=8, n_clusters=4, seed=7)
+        res = run_e2_experiment(
+            ds,
+            levels=3,
+            codebook_size=4,
+            n_groups=3,
+            restarts_per_group=2,
+            group_seed_stride=100,
+            base_max_iter=4,
+            long_max_iter=8,
+            provenance={"dataset_name": "synthetic-e2-test"},
+        )
+        decoded = json.loads(json.dumps(res))
+        self.assertEqual(decoded["experiment"], "E2")
+        self.assertEqual(decoded["config"]["total_base_runs"], 6)
+        self.assertEqual(decoded["config"]["total_long_runs"], 3)
+        self.assertEqual(decoded["config"]["first_seeds"], [0, 100, 200])
+        self.assertEqual(len(decoded["groups"]), 3)
+
+        for g_idx, grp in enumerate(decoded["groups"]):
+            self.assertEqual(grp["group"], g_idx)
+            self.assertEqual(len(grp["restarts"]), 2)
+            expected_best = select_best_restart(grp["restarts"])
+            self.assertEqual(grp["selected_best4_seed"], expected_best["seed"])
+            self.assertEqual(
+                decoded["conditions"]["best4"]["runs"][g_idx]["seed"],
+                expected_best["seed"],
+            )
+            self.assertEqual(
+                decoded["conditions"]["first"]["runs"][g_idx]["seed"],
+                grp["first_seed"],
+            )
+            self.assertEqual(
+                decoded["conditions"]["long"]["runs"][g_idx]["seed"],
+                grp["first_seed"],
+            )
+            self.assertEqual(decoded["conditions"]["long"]["runs"][g_idx]["max_iter"], 8)
+
+        for cond_name in ("first", "best4", "long"):
+            cond = decoded["conditions"][cond_name]
+            self.assertEqual(len(cond["runs"]), 3)
+            for p_key in ("prefix_1", "prefix_2", "full_base"):
+                self.assertEqual(cond["stability_ari"][p_key]["n_pairs"], 3)
+
+        ss = decoded["same_seed_first_vs_long"]
+        self.assertEqual(ss["prefix_1"]["n_seeds"], 3)
+        self.assertEqual(ss["full_base"]["n_seeds"], 3)
+        self.assertIn(decoded["hypothesis"]["status"], ("supported", "falsified"))
 
 
 if __name__ == "__main__":
