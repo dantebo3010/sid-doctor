@@ -35,6 +35,7 @@ from .data import (
     load_item_ids,
 )
 from .diagnostics import DiagnosticReport, diagnose
+from .repair import RepairReport, repair_sid_file, repair_sids, validate_repair_output_path
 from .sidfiles import MAX_SID_ITEMS, SidCatalog, export_sids_jsonl, load_sids, parse_code
 from .stability import adjusted_rand_index, run_e1_experiment
 from .tokenizer import (
@@ -69,6 +70,7 @@ __all__ = [
     "ProductQuantizationTokenizer",
     "RKMeansTokenizer",
     "RandomCodeTokenizer",
+    "RepairReport",
     "SidCatalog",
     "TokenizationResult",
     "__version__",
@@ -89,6 +91,9 @@ __all__ = [
     "parse_code",
     "plan_codebook",
     "recommend_codebook_size",
+    "repair_sid_file",
+    "repair_sids",
     "run_e1_experiment",
     "subspace_slices",
+    "validate_repair_output_path",
 ]

@@ -11,13 +11,14 @@ src/sid_doctor/
 ├── data.py          # Deterministic synthetic generator + JSON/CSV/NPY loader + safety caps
 ├── sidfiles.py      # Pre-computed SID file parser (.json, .jsonl/.ndjson, .csv) & JSONL export
 ├── audit.py         # Exact pre-computed SID audit & before/after comparison metrics
+├── repair.py        # Deterministic collision-suffix repair & exact cost report
 ├── clinc150.py      # Reproducible CLINC150 fetcher/cache/parser + deterministic hashed TF-IDF
 ├── calculator.py    # Uniform-random occupancy codebook size planner (reference baseline)
 ├── tokenizer.py     # Residual K-Means (RK-Means) SID tokenizer with collision suffix
 ├── trie.py          # PrefixTrie for valid SID membership & trie-constrained decoding
 ├── diagnostics.py   # Metric computations, 0-100 health score, plain-English findings
 ├── report.py        # ASCII terminal formatter, Markdown report card, SVG visual, JSON serializer
-└── cli.py           # argparse CLI (`demo`, `check`, `clinc150`, `plan`, `audit`, `compare`)
+└── cli.py           # argparse CLI (`demo`, `check`, `clinc150`, `plan`, `audit`, `compare`, `repair`)
 ```
 
 ## 1. Data & Safety Caps (`data.py`)
@@ -116,3 +117,10 @@ Given `before` and `after` catalogs:
   - `precision = pairs_both / pairs_after` (`None` / `null` / `n/a` when `pairs_after == 0`)
   - `recall = pairs_both / pairs_before` (`None` / `null` / `n/a` when `pairs_before == 0`)
   - `f1 = 2 * P * R / (P + R)` (`None` / `null` / `n/a` when either `P` or `R` is `None`; `0.0` when both are defined and `pairs_both == 0`).
+
+### Deterministic Collision-Suffix Repair (`repair.py`)
+Provides an honest, deterministic uniqueness-repair path for existing semantic IDs with collisions, reusing `load_sids` and `write_sids_jsonl` from `sidfiles.py` (including all validation and `MAX_SID_ITEMS=2,000,000`):
+
+- **Path & format safety (validated before loading input):** `--out` must have a `.jsonl` or `.ndjson` extension, refuses to overwrite the input file (checked via `os.path.samefile` and resolved paths, even with `--force`), and refuses to overwrite an existing `--out` unless `--force` is passed.
+- **Deterministic suffixing:** sorts `(item_id, base_code)` pairs lexicographically by `item_id` and appends one 0-based within-bucket rank token (`0, 1, 2, ...`) to every item so all repaired codes have consistent length `L + 1` and both assigned codes and emitted row order are invariant to input row order. Post-repair uniqueness (`unique_repaired_codes == n_items`, `1.0`) is verified in code before writing JSONL.
+- **Exact cost report & caveats:** reports `n_items`, `levels_before`/`levels_after`, `unique_base_codes`, `pre_repair_collision_rate = (n - unique) / n`, `colliding_buckets`, `max_bucket_size`, `suffix_vocab_size = max_bucket_size`, `items_needing_nonzero_suffix`, `colliding_item_fraction`, `extra_tokens_total = n_items`, and `post_repair_uniqueness = 1.0`. Explicitly discloses that within-bucket item-ID ordering is deterministic but semantically arbitrary, suffix repair guarantees unique IDs only (does not fix semantic crowding; the suffix token is hard to predict from a query), and no downstream retrieval quality is claimed.

@@ -240,7 +240,7 @@ PYTHONPATH=src python3 -m sid_doctor clinc150 --offline \
   --svg /tmp/sid_doctor_clinc150.svg
 ```
 
-## 6. Audit & Compare Pre-Computed Semantic IDs (`audit`, `compare`)
+## 6. Audit, Compare & Repair Pre-Computed Semantic IDs (`audit`, `compare`, `repair`)
 
 If you already have semantic IDs from an RQ-VAE, TIGER, or custom tokenizer, run exact diagnostics or before/after stability comparisons without embeddings.
 
@@ -272,11 +272,19 @@ PYTHONPATH=src python3 -m sid_doctor audit examples/sids_before.jsonl --codebook
 PYTHONPATH=src python3 -m sid_doctor compare examples/sids_before.jsonl examples/sids_after.jsonl
 PYTHONPATH=src python3 -m sid_doctor compare examples/sids_before.jsonl examples/sids_after.jsonl --json
 PYTHONPATH=src python3 -m sid_doctor compare examples/sids_before.jsonl examples/sids_after.jsonl --report -
+
+# Deterministically repair collisions by appending 1 suffix token per item (L -> L+1), then audit:
+PYTHONPATH=src python3 -m sid_doctor repair examples/sids_before.jsonl --out /tmp/sids_repaired.jsonl
+PYTHONPATH=src python3 -m sid_doctor repair examples/sids_before.jsonl --out /tmp/sids_repaired.jsonl --force --json
+PYTHONPATH=src python3 -m sid_doctor repair examples/sids_before.jsonl --out /tmp/sids_repaired.jsonl --force --report -
+PYTHONPATH=src python3 -m sid_doctor audit /tmp/sids_repaired.jsonl --codebook-sizes 4,4,4,3
+rm -f /tmp/sids_repaired.jsonl
 ```
 
 Measured output highlights on the tiny synthetic illustration files:
 - `audit examples/sids_before.jsonl --codebook-size 4`: `9/12` unique base codes, `25.00%` pre-suffix collision rate (`3/12` dupes; `41.67%` [`5/12`] items in colliding buckets, max bucket `3`, min suffix alphabet `3`), `83.33%` mean utilization (`1/4` dead at L0 and L1), `14.0625%` exact catalog coverage (`9/64`), `85.9375%` exact uniform unconstrained invalid rate vs. `0.00%` trie-constrained invalid by construction. No 0–100 health score is computed (no embeddings / reconstruction MSE).
 - `compare examples/sids_before.jsonl examples/sids_after.jsonl`: `11` common items (`1` only in before, `1` only in after), `Prefix length 1 ARI = +1.0000`, `Prefix length 2 ARI = +1.0000`, `Full-code ARI = +0.6497`, `Exact full-code match = 0.00% (0/11)` (relabeling caveat), `Full-code pair retention: before=4, after=2, both=2 | P=1.0000, R=0.5000, F1=0.6667`.
+- `repair examples/sids_before.jsonl --out /tmp/sids_repaired.jsonl`: `12` items, `L = 3 -> 4`, `9/12` unique base codes (`25.00%` pre-repair collision rate), `2` colliding buckets, max bucket `3`, suffix vocabulary size `3` (`0..2`), `3/12` items needing a nonzero suffix, `41.67%` (`5/12`) items in colliding buckets, `12` extra tokens total, and verified `100.00%` (`12/12`) post-repair uniqueness. Auditing `/tmp/sids_repaired.jsonl` with `--codebook-sizes 4,4,4,3` confirms `0.00%` collisions (`12/12` unique). Note: suffix repair guarantees unique IDs only; the item-ID suffix order is deterministic but semantically arbitrary, does not fix semantic crowding, and carries no downstream retrieval quality claim.
 
 ### Checked-In Example Artifacts
 

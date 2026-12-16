@@ -15,6 +15,7 @@ from .calculator import plan_codebook
 from .clinc150 import DEFAULT_CACHE_DIR, load_clinc150_catalog
 from .data import apply_item_ids, generate_synthetic_embeddings, load_embeddings, load_item_ids
 from .diagnostics import DiagnosticReport, diagnose
+from .repair import repair_sid_file
 from .report import (
     format_audit_json,
     format_audit_markdown,
@@ -26,6 +27,9 @@ from .report import (
     format_markdown,
     format_plan_json,
     format_plan_terminal,
+    format_repair_json,
+    format_repair_markdown,
+    format_repair_terminal,
     format_svg,
     format_terminal,
 )
@@ -563,6 +567,54 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write a Markdown comparison report to PATH (use '-' for stdout).",
     )
 
+    # `sid-doctor repair`
+    repair = subparsers.add_parser(
+        "repair",
+        help=(
+            "Append one deterministic collision-disambiguation suffix token per item "
+            "(guarantees unique IDs only; does not fix semantic crowding)."
+        ),
+        description=(
+            "Deterministically repair base semantic ID collisions by appending one "
+            "0-based within-bucket suffix token (ordered by item ID, length L -> L+1). "
+            "Guarantees unique IDs only; does not fix semantic crowding, the suffix "
+            "token is semantically arbitrary and hard to predict from a query, and no "
+            "downstream retrieval quality is claimed."
+        ),
+    )
+    repair.add_argument(
+        "file",
+        type=str,
+        help="Path to input semantic ID file (.json, .jsonl, .ndjson, or .csv).",
+    )
+    repair.add_argument(
+        "--out",
+        type=str,
+        required=True,
+        metavar="PATH",
+        help=(
+            "Output JSONL path (.jsonl or .ndjson; refuses to overwrite input or "
+            "existing file unless --force is passed)."
+        ),
+    )
+    repair.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite an existing --out file (still refuses to overwrite the input file).",
+    )
+    repair.add_argument(
+        "--json",
+        action="store_true",
+        help="Output exact repair cost report as machine-readable JSON.",
+    )
+    repair.add_argument(
+        "--report",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help="Write a Markdown repair cost report card to PATH (use '-' for stdout).",
+    )
+
     return parser
 
 
@@ -712,6 +764,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                 format_compare_terminal(cmp_rep),
                 format_compare_markdown(cmp_rep),
                 format_compare_json(cmp_rep),
+                as_json=args.json,
+                report_path=args.report,
+            )
+            return 0
+
+        if args.command == "repair":
+            rep_report = repair_sid_file(
+                args.file,
+                args.out,
+                force=args.force,
+            )
+            _emit_text_report(
+                format_repair_terminal(rep_report),
+                format_repair_markdown(rep_report),
+                format_repair_json(rep_report),
                 as_json=args.json,
                 report_path=args.report,
             )

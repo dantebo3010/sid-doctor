@@ -15,7 +15,7 @@ On real public text (**CLINC150 `val`**, 3,000 utterances across 150 intents, un
 git clone https://github.com/deep1blue/sid-doctor.git && cd sid-doctor && PYTHONPATH=src python3 -m sid_doctor clinc150
 ```
 
-Prefer an instant offline synthetic sanity check (~0.2s)? Run `PYTHONPATH=src python3 -m sid_doctor demo`. Already have RQ-VAE / TIGER / custom semantic IDs? Run `sid-doctor audit <file>` or `sid-doctor compare <before> <after>` ([details below](#already-have-semantic-ids-audit-and-compare-them)).
+Prefer an instant offline synthetic sanity check (~0.2s)? Run `PYTHONPATH=src python3 -m sid_doctor demo`. Already have RQ-VAE / TIGER / custom semantic IDs? Run `sid-doctor audit <file>`, `sid-doctor compare <before> <after>`, or `sid-doctor repair <file> --out repaired.jsonl` ([details below](#already-have-semantic-ids-audit-and-compare-them)).
 
 > **Links:** [Copy-Paste Recipes (`examples/README.md`)](examples/README.md) · [Real CLINC150 Report Card (`examples/clinc150-report-card.md`)](examples/clinc150-report-card.md) · [Synthetic Report Card (`examples/report-card.md`)](examples/report-card.md) · [Seed-Stability Experiments E1–E5 (`experiments/README.md`)](experiments/README.md) · [RK-Means CPU Scaling Benchmark (`benchmarks/README.md`)](benchmarks/README.md) · [Interactive First-Principles Guide (GitHub Pages)](https://deep1blue.github.io/sid-doctor/) (offline fallback: [`docs/index.html`](docs/index.html))
 
@@ -204,6 +204,53 @@ Co-Membership Pair Retention (O(n) from contingency counts)
 ====================================================================
 ```
 
+### Deterministic Collision-Suffix Repair (`repair`)
+
+In E4 and E5 above, pre-suffix uniqueness on dense neural embeddings stayed below `0.45` even at larger codebook capacity. When you have existing semantic IDs with collisions and need guaranteed-unique codes, `sid-doctor repair` appends exactly one deterministic 0-based within-bucket suffix token to every item (consistent length `L -> L+1`, following the collision-disambiguation suffix pattern in TIGER, Rajput et al., 2023, [arXiv:2305.05065](https://arxiv.org/abs/2305.05065)), ordered lexicographically by item ID so output rows and suffixes are invariant to input row order:
+
+```bash
+# Repair collisions into a new JSONL file (.jsonl or .ndjson) and inspect the exact cost report:
+PYTHONPATH=src python3 -m sid_doctor repair examples/sids_before.jsonl --out /tmp/sids_repaired.jsonl
+PYTHONPATH=src python3 -m sid_doctor repair examples/sids_before.jsonl --out /tmp/sids_repaired.jsonl --force --json --report /tmp/repair.md
+
+# Verify zero collisions on the repaired file:
+PYTHONPATH=src python3 -m sid_doctor audit /tmp/sids_repaired.jsonl --codebook-sizes 4,4,4,3
+```
+
+- **Safety & format:** reuses `sidfiles.py` parsing and caps, validates that `--out` ends with `.jsonl` or `.ndjson` before reading input, refuses to overwrite the input file (even with `--force`), refuses to overwrite an existing `--out` unless `--force` is passed, and verifies post-repair uniqueness `== 1.0` before writing. Supports `--json` and `--report PATH`.
+- **Exact cost report:** reports items, levels before/after, unique base codes, pre-repair collision rate `(n - unique) / n`, colliding buckets, max bucket size, suffix vocabulary size (`= max bucket size`), items needing a nonzero suffix, fraction of items in colliding buckets, extra tokens total (`1` per item), and post-repair uniqueness (`1.0`).
+- **Honesty caveats:** within-bucket item-ID ordering (`0, 1, ...`) is deterministic and invariant to input row order, but **semantically arbitrary**. Suffix repair guarantees **unique IDs only** (`post_repair_uniqueness = 1.0`)—it does not fix semantic crowding, the appended suffix token is hard to predict from a query, and no downstream retrieval quality (Recall@K / NDCG@K / MRR) is claimed.
+
+Actual output captured on the tiny 12-item **synthetic** illustration file (`examples/sids_before.jsonl`):
+
+```text
+====================================================================
+  sid-doctor  |  Deterministic Collision-Suffix Repair
+====================================================================
+Source: jsonl:sids_before.jsonl | Items: 12 | Levels: 3 -> 4 | Runtime: 0.8 ms
+Output: /tmp/sids_repaired.jsonl
+
+Exact Repair Cost Summary
+--------------------------------------------------------------------
+  Unique base codes           : 9 / 12
+  Pre-repair collision rate   :  25.00%  (3/12 dupes)
+  Colliding buckets (size>=2) : 2
+  Max bucket size             : 3
+  Suffix vocabulary size      : 3  (tokens 0..2)
+  Items needing nonzero suffix: 3 / 12
+  Items in colliding buckets  :  41.67%  (5/12 in buckets >= 2)
+  Extra tokens total          : 12  (1 per item; L=3 -> 4)
+  Post-repair uniqueness      : 100.00%  (12/12, verified)
+
+Ordering & Honesty Caveat
+--------------------------------------------------------------------
+  * Within each base-code bucket, suffix tokens (0, 1, 2, ...) are assigned by sorting item IDs lexicographically. This ordering is deterministic and invariant to input row order, but semantically arbitrary.
+  * Suffix repair guarantees unique IDs only (post-repair uniqueness = 1.0). It does not fix semantic crowding, the appended suffix token is semantically arbitrary and hard to predict from a query, and no downstream retrieval quality (Recall/NDCG/MRR) is claimed.
+====================================================================
+```
+
+Running `sid-doctor audit /tmp/sids_repaired.jsonl --codebook-sizes 4,4,4,3` confirms `12 / 12` unique codes (`0.00%` collision rate, max bucket `1`).
+
 ### What Codebook Size Do I Need? (Uniform-Random Reference)
 
 Before fitting a tokenizer, estimate the codebook size `K` needed to meet a target collision rate under a **uniform-random occupancy reference baseline**:
@@ -336,7 +383,7 @@ Grades: **A** (`>=85`), **B** (`>=70`), **C** (`>=55`), **D** (`>=40`), **F** (`
 - **RK-Means, not RQ-VAE**: `sid-doctor` implements pure-Python Residual K-Means (RK-Means), not neural Residual Quantized VAEs (RQ-VAE) with learned encoders/commit losses.
 - **Heuristic health score**: The 0–100 score and penalty weights are hand-tuned heuristics designed to surface common failure modes quickly, not a universal quality metric.
 - **No downstream retrieval quality claim**: Good codebook hygiene (low collisions, balanced prefixes, 0% invalid constrained decoding) is necessary for sanity, not sufficient to guarantee strong Recall@K or NDCG@K on your downstream task.
-- **Pure-Python CPU performance & memory**: Embedding commands (`check`, `demo`, `clinc150`) enforce safety caps (`MAX_ITEMS=50,000`, `MAX_DIM=512`) to prevent accidental OOM or multi-hour runs in pure Python. Measured synthetic scaling (single run per config, `L=3, K=24, max_iter=20`, Python 3.12; timings vary run to run): `n=1,000` takes `5.27 s` (`dim=64`) / `24.64 s` (`dim=384`), and `n=3,000` takes `25.09 s` (`dim=64`) / `118.76 s` (`dim=384`, ~2 minutes, not 30 seconds)—so `dim=384` is slow at `n >= 3,000` in pure Python ([`benchmarks/README.md`](benchmarks/README.md)). Pre-computed SID commands (`audit`, `compare`) are `O(n)` and use a separate cap (`MAX_SID_ITEMS=2,000,000`), though SID files are loaded in memory.
+- **Pure-Python CPU performance & memory**: Embedding commands (`check`, `demo`, `clinc150`) enforce safety caps (`MAX_ITEMS=50,000`, `MAX_DIM=512`) to prevent accidental OOM or multi-hour runs in pure Python. Measured synthetic scaling (single run per config, `L=3, K=24, max_iter=20`, Python 3.12; timings vary run to run): `n=1,000` takes `5.27 s` (`dim=64`) / `24.64 s` (`dim=384`), and `n=3,000` takes `25.09 s` (`dim=64`) / `118.76 s` (`dim=384`, ~2 minutes, not 30 seconds)—so `dim=384` is slow at `n >= 3,000` in pure Python ([`benchmarks/README.md`](benchmarks/README.md)). Pre-computed SID commands (`audit`, `compare`, `repair`) are `O(n)` (`O(n log n)` for `repair` due to item-ID sorting) and use a separate cap (`MAX_SID_ITEMS=2,000,000`), though SID files are loaded in memory.
 
 ## Roadmap
 

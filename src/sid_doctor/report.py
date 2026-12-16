@@ -8,6 +8,7 @@ import json
 from .audit import AuditReport, CompareReport, PairRetention
 from .calculator import CodebookEstimate, PlanResult
 from .diagnostics import DiagnosticReport
+from .repair import RepairReport
 
 
 def ascii_bar(fraction: float, width: int = 20) -> str:
@@ -881,4 +882,119 @@ def format_compare_markdown(report: CompareReport) -> str:
 
 def format_compare_json(report: CompareReport) -> str:
     """Serialize CompareReport as formatted JSON."""
+    return json.dumps(report.to_dict(), indent=2)
+
+
+def format_repair_terminal(report: RepairReport) -> str:
+    """Render an exact terminal cost report for `sid-doctor repair`."""
+    lines: list[str] = []
+    lines.append("=" * 68)
+    lines.append("  sid-doctor  |  Deterministic Collision-Suffix Repair")
+    lines.append("=" * 68)
+    lines.append(
+        f"Source: {report.source} | Items: {report.n_items:,} | "
+        f"Levels: {report.levels_before} -> {report.levels_after} | "
+        f"Runtime: {report.runtime_ms:.1f} ms"
+    )
+    if report.output_path:
+        lines.append(f"Output: {report.output_path}")
+    lines.append("")
+
+    lines.append("Exact Repair Cost Summary")
+    lines.append("-" * 68)
+    lines.append(
+        f"  Unique base codes           : {report.unique_base_codes:,} / {report.n_items:,}"
+    )
+    lines.append(
+        f"  Pre-repair collision rate   : {report.pre_repair_collision_rate * 100:6.2f}%  "
+        f"({report.pre_repair_collision_count:,}/{report.n_items:,} dupes)"
+    )
+    lines.append(
+        f"  Colliding buckets (size>=2) : {report.colliding_buckets:,}"
+    )
+    lines.append(
+        f"  Max bucket size             : {report.max_bucket_size:,}"
+    )
+    lines.append(
+        f"  Suffix vocabulary size      : {report.suffix_vocab_size:,}  (tokens 0..{report.suffix_vocab_size - 1})"
+    )
+    lines.append(
+        f"  Items needing nonzero suffix: {report.items_needing_nonzero_suffix:,} / {report.n_items:,}"
+    )
+    lines.append(
+        f"  Items in colliding buckets  : {report.colliding_item_fraction * 100:6.2f}%  "
+        f"({report.colliding_items:,}/{report.n_items:,} in buckets >= 2)"
+    )
+    lines.append(
+        f"  Extra tokens total          : {report.extra_tokens_total:,}  (1 per item; L={report.levels_before} -> {report.levels_after})"
+    )
+    lines.append(
+        f"  Post-repair uniqueness      : {report.post_repair_uniqueness * 100:6.2f}%  "
+        f"({report.unique_repaired_codes:,}/{report.n_items:,}, verified)"
+    )
+    lines.append("")
+
+    lines.append("Ordering & Honesty Caveat")
+    lines.append("-" * 68)
+    lines.append(f"  * {report.ordering_note}")
+    lines.append(f"  * {report.honesty_caveat}")
+    lines.append("=" * 68)
+    return "\n".join(lines)
+
+
+def format_repair_markdown(report: RepairReport) -> str:
+    """Render a Markdown repair cost report card for `sid-doctor repair --report`."""
+    lines: list[str] = []
+    lines.append("# sid-doctor Collision-Suffix Repair Report")
+    lines.append("")
+    lines.append(f"- **Source:** `{report.source}`")
+    if report.output_path:
+        lines.append(f"- **Output:** `{report.output_path}`")
+    lines.append(
+        f"- **Items:** {report.n_items:,} | **Levels:** {report.levels_before} -> {report.levels_after} "
+        f"| **Runtime:** {report.runtime_ms:.2f} ms"
+    )
+    lines.append("")
+
+    lines.append("## Exact Cost Summary")
+    lines.append("")
+    lines.append("| Metric | Value |")
+    lines.append("| --- | --- |")
+    lines.append(f"| Items | {report.n_items:,} |")
+    lines.append(f"| Levels (before -> after) | {report.levels_before} -> {report.levels_after} |")
+    lines.append(f"| Unique base codes | {report.unique_base_codes:,} / {report.n_items:,} |")
+    lines.append(
+        f"| Pre-repair collision rate `(n - unique) / n` | {report.pre_repair_collision_rate * 100:.2f}% "
+        f"({report.pre_repair_collision_count:,}/{report.n_items:,} duplicates) |"
+    )
+    lines.append(f"| Colliding buckets (`size >= 2`) | {report.colliding_buckets:,} |")
+    lines.append(f"| Max bucket size | {report.max_bucket_size:,} |")
+    lines.append(
+        f"| Suffix vocabulary size | {report.suffix_vocab_size:,} "
+        f"(tokens `0..{report.suffix_vocab_size - 1}`) |"
+    )
+    lines.append(
+        f"| Items needing nonzero suffix (`suffix > 0`) | {report.items_needing_nonzero_suffix:,} / {report.n_items:,} |"
+    )
+    lines.append(
+        f"| Items in colliding buckets (`size >= 2`) | {report.colliding_item_fraction * 100:.2f}% "
+        f"({report.colliding_items:,}/{report.n_items:,}) |"
+    )
+    lines.append(f"| Extra tokens total | {report.extra_tokens_total:,} (1 per item) |")
+    lines.append(
+        f"| Post-repair uniqueness | {report.post_repair_uniqueness * 100:.2f}% "
+        f"({report.unique_repaired_codes:,}/{report.n_items:,}, verified) |"
+    )
+    lines.append("")
+
+    lines.append("## Ordering & Honesty Caveat")
+    lines.append("")
+    lines.append(f"- {report.ordering_note}")
+    lines.append(f"- {report.honesty_caveat}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def format_repair_json(report: RepairReport) -> str:
+    """Serialize RepairReport as formatted JSON."""
     return json.dumps(report.to_dict(), indent=2)
