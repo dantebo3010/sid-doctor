@@ -9,10 +9,18 @@ from pathlib import Path
 from typing import Sequence
 
 from . import __version__
+from .calculator import plan_codebook
 from .clinc150 import DEFAULT_CACHE_DIR, load_clinc150_catalog
 from .data import generate_synthetic_embeddings, load_embeddings
 from .diagnostics import DiagnosticReport, diagnose
-from .report import format_json, format_markdown, format_svg, format_terminal
+from .report import (
+    format_json,
+    format_markdown,
+    format_plan_json,
+    format_plan_terminal,
+    format_svg,
+    format_terminal,
+)
 from .tokenizer import RKMeansTokenizer
 
 
@@ -337,6 +345,45 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write a data-driven SVG diagnostic visual to PATH.",
     )
 
+    # `sid-doctor plan`
+    plan = subparsers.add_parser(
+        "plan",
+        help=(
+            "Estimate codebook size K under a uniform-random occupancy "
+            "reference baseline (not a bound; real tokenizers can collide "
+            "more or less)."
+        ),
+    )
+    plan.add_argument(
+        "--items",
+        type=int,
+        required=True,
+        help="Catalog item count N (positive integer).",
+    )
+    plan.add_argument(
+        "--levels",
+        type=int,
+        default=3,
+        help="Number of hierarchical SID levels L (default: 3).",
+    )
+    plan.add_argument(
+        "--codebook-size",
+        type=int,
+        default=None,
+        help="Optional codebook size K to evaluate alongside the recommendation.",
+    )
+    plan.add_argument(
+        "--target-collision-rate",
+        type=float,
+        default=0.05,
+        help="Target maximum expected collision rate in (0, 1) (default: 0.05).",
+    )
+    plan.add_argument(
+        "--json",
+        action="store_true",
+        help="Output planning results as machine-readable JSON.",
+    )
+
     return parser
 
 
@@ -402,6 +449,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 report_path=args.report,
                 svg_path=args.svg,
             )
+            return 0
+
+        if args.command == "plan":
+            plan_res = plan_codebook(
+                n_items=args.items,
+                levels=args.levels,
+                codebook_size=args.codebook_size,
+                target_collision_rate=args.target_collision_rate,
+            )
+            if args.json:
+                print(format_plan_json(plan_res))
+            else:
+                print(format_plan_terminal(plan_res))
             return 0
 
         parser.error(f"Unknown command: {args.command}")

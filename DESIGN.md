@@ -10,11 +10,12 @@ src/sid_doctor/
 ├── __main__.py      # `python -m sid_doctor` entry point
 ├── data.py          # Deterministic synthetic generator + JSON/CSV loader + safety caps
 ├── clinc150.py      # Reproducible CLINC150 fetcher/cache/parser + deterministic hashed TF-IDF
+├── calculator.py    # Uniform-random occupancy codebook size planner (reference baseline)
 ├── tokenizer.py     # Residual K-Means (RK-Means) SID tokenizer with collision suffix
 ├── trie.py          # PrefixTrie for valid SID membership & trie-constrained decoding
 ├── diagnostics.py   # Metric computations, 0-100 health score, plain-English findings
 ├── report.py        # ASCII terminal formatter, Markdown report card, SVG visual, JSON serializer
-└── cli.py           # argparse CLI (`demo`, `check`, `clinc150`)
+└── cli.py           # argparse CLI (`demo`, `check`, `clinc150`, `plan`)
 ```
 
 ## 1. Data & Safety Caps (`data.py`)

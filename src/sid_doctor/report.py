@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import json
 
+from .calculator import CodebookEstimate, PlanResult
 from .diagnostics import DiagnosticReport
 
 
@@ -393,3 +394,135 @@ def format_svg(report: DiagnosticReport, title: str | None = None) -> str:
 def format_json(report: DiagnosticReport) -> str:
     """Serialize DiagnosticReport as formatted JSON."""
     return json.dumps(report.to_dict(), indent=2)
+
+
+def _fmt_capacity(value: int) -> str:
+    """Format an integer capacity cleanly without float overflow for huge K^L."""
+    if value < 1_000_000_000_000:
+        return f"{value:,}"
+    digits = str(value)
+    return f"{digits[0]}.{digits[1:3]}e+{len(digits) - 1}"
+
+
+def _fmt_estimate_block(lines: list[str], label: str, est: CodebookEstimate) -> None:
+    lines.append(
+        f"  {label:<28}: K = {est.codebook_size:,}  "
+        f"({est.codebook_size}^{est.levels} = {_fmt_capacity(est.capacity)} codes)"
+    )
+    lines.append(
+        f"  {'Expected occupied codes':<28}: {est.expected_occupied:,.1f} / "
+        f"{_fmt_capacity(est.capacity)} ({est.expected_coverage * 100:.2f}% coverage)"
+    )
+    lines.append(
+        f"  {'Expected colliding items':<28}: {est.expected_colliding_items:,.1f} / "
+        f"{est.n_items:,} ({est.expected_collision_rate * 100:.2f}% rate)"
+    )
+    lines.append(
+        f"  {'P(given item shares code)':<28}: {est.prob_item_shares_code * 100:.2f}%"
+    )
+    lines.append(
+        f"  {'Address bits vs. log2(N)':<28}: {est.base_bits:.2f} bits vs "
+        f"{est.min_item_bits:.2f} bits ({est.headroom_bits:+.2f} bits headroom)"
+    )
+    lines.append(
+        f"  {'Unconstrained invalid rate':<28}: "
+        f"{est.expected_unconstrained_invalid_rate * 100:.2f}% (use prefix-trie decoding)"
+    )
+
+
+def format_plan_terminal(plan: PlanResult) -> str:
+    """Render a concise, shareable terminal summary for `sid-doctor plan`."""
+    lines: list[str] = []
+    lines.append("=" * 68)
+    lines.append("  sid-doctor  |  Codebook Size Planner (Uniform-Random Reference)")
+    lines.append("=" * 68)
+    lines.append(
+        f"Items: {plan.n_items:,} | Levels: {plan.levels} | "
+        f"Target collision rate: <= {plan.target_collision_rate * 100:.2f}%"
+    )
+    lines.append(f"Model: {plan.model_assumption}")
+    lines.append("")
+
+    if plan.requested_estimate is not None:
+        est = plan.requested_estimate
+        status = (
+            "MEETS target"
+            if est.expected_collision_rate <= plan.target_collision_rate
+            else "ABOVE target"
+        )
+        lines.append(f"Requested K = {est.codebook_size:,} ({status} under uniform baseline)")
+        lines.append("-" * 68)
+        _fmt_estimate_block(lines, "Evaluated codebook size", est)
+        lines.append("")
+
+    lines.append("Recommendation (Uniform-Random Baseline)")
+    lines.append("-" * 68)
+    if plan.recommended_estimate is not None:
+        _fmt_estimate_block(
+            lines,
+            f"Reference K (<= {plan.target_collision_rate * 100:.2f}%)",
+            plan.recommended_estimate,
+        )
+    else:
+        lines.append(
+            f"  No K in [{plan.min_k:,}, {plan.max_k:,}] achieves <= "
+            f"{plan.target_collision_rate * 100:.2f}% expected collision rate"
+        )
+        lines.append("  for this (items, levels) pair; try increasing --levels.")
+    lines.append("")
+
+    lines.append(f"Candidate Comparison (L = {plan.levels}, N = {plan.n_items:,})")
+    lines.append("-" * 68)
+    lines.append(
+        f"  {'K':>8}  {'Capacity (K^L)':>15}  {'Items/Code':>10}  "
+        f"{'Coll.Rate':>9}  {'P(Share)':>8}  {'Coverage':>8}"
+    )
+    for est in plan.comparison:
+        markers: list[str] = []
+        if est.codebook_size == plan.recommended_codebook_size:
+            markers.append("ref")
+        if est.codebook_size == plan.requested_codebook_size:
+            markers.append("req")
+        prefix = "*" if markers else " "
+        suffix = f"  <-- {','.join(markers)}" if markers else ""
+        lines.append(
+            f"{prefix} {est.codebook_size:>8,}  {_fmt_capacity(est.capacity):>15}  "
+            f"{est.items_per_code:>10.4g}  {est.expected_collision_rate * 100:>8.2f}%  "
+            f"{est.prob_item_shares_code * 100:>7.2f}%  "
+            f"{est.expected_coverage * 100:>7.2f}%{suffix}"
+        )
+    lines.append("")
+
+    lines.append("Honesty Caveat")
+    lines.append("-" * 68)
+    lines.append(
+        "  * This is a uniform-random reference baseline, NOT a bound or"
+    )
+    lines.append(
+        "    prediction for real tokenizers (RK-Means, RQ-VAE)."
+    )
+    lines.append(
+        "  * Real collisions can be lower (balanced/constrained tokenizers"
+    )
+    lines.append(
+        "    when capacity permits) or higher (clustered unconstrained"
+    )
+    lines.append(
+        "    embeddings; e.g., this repo's CLINC150 val run at N=3,000,"
+    )
+    lines.append(
+        "    L=3, K=24 has 17.53% actual RK-Means vs. 10.10% uniform ref)."
+    )
+    lines.append(
+        "  * Run `sid-doctor check --input <embeddings>` on real vectors to"
+    )
+    lines.append(
+        "    measure actual collisions."
+    )
+    lines.append("=" * 68)
+    return "\n".join(lines)
+
+
+def format_plan_json(plan: PlanResult) -> str:
+    """Serialize PlanResult as formatted JSON."""
+    return json.dumps(plan.to_dict(), indent=2)

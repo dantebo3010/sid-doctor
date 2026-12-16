@@ -143,6 +143,19 @@ li { margin-bottom: 6px; }
 .ctrl-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin-bottom: 14px; }
 .ctrl label { display: flex; justify-content: space-between; font-size: 0.88rem; font-weight: 600; margin-bottom: 4px; }
 .ctrl input[type="range"] { width: 100%; accent-color: var(--indigo); cursor: pointer; }
+.ctrl input[type="number"] {
+  width: 100%; padding: 8px 10px; border-radius: 8px; border: 1.5px solid #cbd5e1;
+  font-family: var(--mono); font-size: 0.95rem; font-weight: 600; color: var(--ink); background: #fff;
+}
+.ctrl input[type="number"]:focus { outline: none; border-color: var(--indigo); box-shadow: 0 0 0 3px rgba(79,70,229,0.12); }
+.plan-row-min { background: var(--indigo-soft); font-weight: 700; }
+.plan-row-req { background: var(--amber-soft); font-weight: 700; }
+.plan-pill {
+  display: inline-block; font-size: 0.72rem; font-weight: 700; padding: 1px 7px;
+  border-radius: 999px; margin-left: 6px; vertical-align: middle;
+}
+.plan-pill-min { background: var(--indigo); color: #fff; }
+.plan-pill-req { background: var(--amber); color: #fff; }
 .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 12px 0; }
 .stat {
   background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
@@ -218,6 +231,7 @@ footer h3 { color: #fff; margin-top: 0; }
     <li><a href="#sec-8">8. Wins, Failure Modes &amp; GRID</a></li>
     <li><a href="#sec-9">9. sid-doctor (Synthetic)</a></li>
     <li><a href="#sec-10">10. Real Data: CLINC150</a></li>
+    <li><a href="#sec-plan">11. Codebook Size Planner</a></li>
   </ul>
 </nav>
 
@@ -670,6 +684,80 @@ footer h3 { color: #fff; margin-top: 0; }
   </div>
 </section>
 
+<!-- SECTION 11: CODEBOOK SIZE PLANNER -->
+<section id="sec-plan" class="card" style="--accent: var(--violet);">
+  <div class="sec-head">
+    <span class="badge">11</span>
+    <h2>What Codebook Size Do I Need? <span class="tag">Uniform-Random Reference</span></h2>
+  </div>
+  <p>Before running a tokenizer on your catalog, use the exact <strong>uniform-random occupancy</strong> model (the same formulas as <code>sid-doctor plan</code>) as a <strong>reference baseline</strong> to compute the codebook size <code>K</code> needed for <code>N</code> items across <code>L</code> levels to stay under a target expected collision rate.</p>
+
+  <div class="interactive" id="plan-calculator">
+    <div class="interactive-head">
+      <div><strong>Interactive Lab 3: Codebook Size Planning Calculator</strong> <span class="tag">Reference Baseline</span></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="pill-btn" id="plan-preset-100k">100k Catalog (L=3, 5%)</button>
+        <button type="button" class="pill-btn" id="plan-preset-clinc">CLINC150 val (N=3,000, L=3, K=24)</button>
+        <button type="button" class="pill-btn" id="plan-preset-1m">1M Catalog (L=4, 2%)</button>
+      </div>
+    </div>
+
+    <div class="ctrl-row">
+      <div class="ctrl">
+        <label for="plan-items"><span>Catalog Items (N)</span></label>
+        <input id="plan-items" type="number" min="1" max="1000000000" step="1" value="100000">
+      </div>
+      <div class="ctrl">
+        <label for="plan-levels"><span>SID Levels (L)</span></label>
+        <input id="plan-levels" type="number" min="1" max="12" step="1" value="3">
+      </div>
+      <div class="ctrl">
+        <label for="plan-target"><span>Target Max Collision Rate (%)</span></label>
+        <input id="plan-target" type="number" min="0.01" max="99.99" step="0.5" value="5">
+      </div>
+      <div class="ctrl">
+        <label for="plan-k"><span>Evaluate Specific K (optional)</span></label>
+        <input id="plan-k" type="number" min="1" max="1000000" step="1" placeholder="e.g. 64">
+      </div>
+    </div>
+
+    <div id="plan-error" class="callout bad" style="display:none;" role="alert"></div>
+
+    <div id="plan-output" aria-live="polite">
+      <div class="stat-grid">
+        <div class="stat"><div class="k">Ref K (Uniform Baseline)</div><div class="v" id="plan-rec-k" style="color:var(--indigo);">99</div></div>
+        <div class="stat"><div class="k">Total Capacity (K^L)</div><div class="v" id="plan-rec-cap">970,299</div></div>
+        <div class="stat"><div class="k">Expected Coll. Rate</div><div class="v" id="plan-rec-col" style="color:var(--amber);">4.98%</div></div>
+        <div class="stat"><div class="k">P(Item Shares Code)</div><div class="v" id="plan-rec-share">9.79%</div></div>
+        <div class="stat"><div class="k">Address Bits Headroom</div><div class="v" id="plan-rec-bits">+3.28 bits</div></div>
+        <div class="stat"><div class="k">Unconstrained Invalid</div><div class="v" id="plan-rec-inv" style="color:var(--rose);">90.21%</div></div>
+      </div>
+
+      <div id="plan-req-box" class="callout info" style="display:none;"></div>
+
+      <table>
+        <thead>
+          <tr>
+            <th>K</th>
+            <th>Capacity (K^L)</th>
+            <th>Items / Code</th>
+            <th>Exp. Collisions</th>
+            <th>Coll. Rate</th>
+            <th>P(Share)</th>
+            <th>Coverage</th>
+          </tr>
+        </thead>
+        <tbody id="plan-table-body"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="callout warn">
+    <strong>Honesty Caveat (Uniform Reference &ne; Bound or Prediction):</strong>
+    This is a <strong>uniform-random occupancy reference baseline</strong>, not a bound or a prediction for RK-Means or RQ-VAE. Real collisions can be <strong>lower</strong> (balanced/constrained tokenizers when capacity permits) or <strong>higher</strong> (clustered unconstrained embeddings &mdash; for example, on this repo's real CLINC150 <code>val</code> run at <code>N=3,000, L=3, K=24</code>, actual RK-Means pre-suffix collisions were <strong>17.53%</strong> vs. <strong>10.10%</strong> uniform reference). Run <code>sid-doctor check --input &lt;embeddings&gt;</code> on real vectors to measure actual collisions.
+  </div>
+</section>
+
 </main>
 
 <footer>
@@ -884,6 +972,271 @@ footer h3 { color: #fff; margin-top: 0; }
       "<span style=\"color:var(--muted);\">Both beams stayed inside the trie &mdash; 0% invalid IDs.</span></div>";
   });
   renderTrie();
+
+  // --- Interactive Lab 3: Codebook Size Planner (matches sid_doctor/calculator.py) ---
+  var planItems = document.getElementById("plan-items");
+  var planLevels = document.getElementById("plan-levels");
+  var planTarget = document.getElementById("plan-target");
+  var planK = document.getElementById("plan-k");
+  var planErr = document.getElementById("plan-error");
+  var planOut = document.getElementById("plan-output");
+  var planRecK = document.getElementById("plan-rec-k");
+  var planRecCap = document.getElementById("plan-rec-cap");
+  var planRecCol = document.getElementById("plan-rec-col");
+  var planRecShare = document.getElementById("plan-rec-share");
+  var planRecBits = document.getElementById("plan-rec-bits");
+  var planRecInv = document.getElementById("plan-rec-inv");
+  var planReqBox = document.getElementById("plan-req-box");
+  var planTbody = document.getElementById("plan-table-body");
+
+  function planFmtCap(cap) {
+    if (!isFinite(cap)) return ">1e308";
+    return cap >= 1e12 ? cap.toExponential(2) : Math.round(cap).toLocaleString("en-US");
+  }
+
+  function expectedCollidingSmallLoad(n, cap) {
+    var term = (n * (n - 1)) / (2 * cap);
+    var total = term;
+    if (term === 0 || !isFinite(term)) return 0;
+    var maxJ = Math.min(n, 20);
+    for (var j = 3; j <= maxJ; j++) {
+      term = -term * ((n - j + 1) / (j * cap));
+      total += term;
+      if (Math.abs(term) <= Math.abs(total) * 1e-18) break;
+    }
+    return Math.max(0, total);
+  }
+
+  function estimateCodebookJS(n, lvl, k) {
+    var cap = Math.pow(k, lvl);
+    var itemsPerCode = isFinite(cap) ? (n / cap) : 0;
+    var baseBits = lvl * Math.log2(k);
+    var minItemBits = Math.log2(n);
+    var headroomBits = baseBits - minItemBits;
+
+    var expectedOccupied, expectedColliding, expectedRate, probShares, coverage, invalidRate;
+    if (cap === 1) {
+      expectedOccupied = 1;
+      expectedColliding = n - 1;
+      expectedRate = (n - 1) / n;
+      probShares = n > 1 ? 1 : 0;
+      coverage = 1;
+      invalidRate = 0;
+    } else if (n === 1) {
+      expectedOccupied = 1;
+      expectedColliding = 0;
+      expectedRate = 0;
+      probShares = 0;
+      coverage = isFinite(cap) ? (1 / cap) : 0;
+      invalidRate = 1 - coverage;
+    } else {
+      var inv = isFinite(cap) ? (1 / cap) : 0;
+      var logQ = inv === 0 ? 0 : (inv < 1e-8 ? -inv * (1 + 0.5 * inv) : Math.log1p(-inv));
+      var x = logQ !== 0 ? (n * logQ) : -itemsPerCode;
+      coverage = -Math.expm1(x);
+      invalidRate = Math.exp(x);
+
+      if (itemsPerCode <= 1e-3) {
+        expectedColliding = isFinite(cap) ? expectedCollidingSmallLoad(n, cap) : 0;
+        expectedOccupied = Math.max(0, n - expectedColliding);
+      } else {
+        expectedOccupied = Math.min(n, cap * coverage);
+        expectedColliding = Math.max(0, n - expectedOccupied);
+      }
+      expectedRate = expectedColliding / n;
+      var xShare = logQ !== 0 ? ((n - 1) * logQ) : -((n - 1) / cap);
+      probShares = -Math.expm1(xShare);
+    }
+
+    return {
+      n: n,
+      lvl: lvl,
+      k: k,
+      cap: cap,
+      itemsPerCode: itemsPerCode,
+      expectedOccupied: expectedOccupied,
+      expectedColliding: expectedColliding,
+      expectedRate: expectedRate,
+      probShares: probShares,
+      coverage: coverage,
+      invalidRate: invalidRate,
+      baseBits: baseBits,
+      minItemBits: minItemBits,
+      headroomBits: headroomBits
+    };
+  }
+
+  function recommendKJS(n, lvl, target, minK, maxK) {
+    if (estimateCodebookJS(n, lvl, maxK).expectedRate > target) return null;
+    if (estimateCodebookJS(n, lvl, minK).expectedRate <= target) return minK;
+    var lo = minK;
+    var hi = maxK;
+    while (lo < hi) {
+      var mid = Math.floor((lo + hi) / 2);
+      if (estimateCodebookJS(n, lvl, mid).expectedRate <= target) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    return lo;
+  }
+
+  function nextPow2(v) {
+    if (v <= 1) return 1;
+    var p = 1;
+    while (p < v) p *= 2;
+    return p;
+  }
+
+  function candidateKsJS(anchor, recK, reqK, minK, maxK) {
+    var set = {};
+    var mults = [0.5, 0.75, 1.0, 1.5, 2.0];
+    for (var i = 0; i < mults.length; i++) {
+      var c = Math.max(minK, Math.min(maxK, Math.round(anchor * mults[i])));
+      set[c] = true;
+    }
+    var p2Hi = nextPow2(anchor);
+    var p2Lo = Math.max(minK, Math.floor(p2Hi / 2));
+    if (p2Lo >= minK && p2Lo <= maxK) set[p2Lo] = true;
+    if (p2Hi >= minK && p2Hi <= maxK) set[p2Hi] = true;
+    if (recK !== null) set[recK] = true;
+    if (reqK !== null) set[reqK] = true;
+
+    var arr = Object.keys(set).map(Number).sort(function (a, b) { return a - b; });
+    if (arr.length > 7) {
+      var pinned = {};
+      if (recK !== null) pinned[recK] = true;
+      if (reqK !== null) pinned[reqK] = true;
+      var others = arr.filter(function (x) { return !pinned[x]; });
+      var keepN = 7 - Object.keys(pinned).length;
+      var out = Object.keys(pinned).map(Number);
+      if (keepN > 0 && others.length > 0) {
+        var step = keepN > 1 ? (others.length - 1) / (keepN - 1) : 1;
+        for (var j = 0; j < keepN; j++) {
+          var idx = Math.round(j * step);
+          if (idx < others.length && out.indexOf(others[idx]) === -1) out.push(others[idx]);
+        }
+      }
+      arr = out.sort(function (a, b) { return a - b; });
+    }
+    return arr;
+  }
+
+  function updatePlanCalculator() {
+    var n = Number(planItems.value);
+    var lvl = Number(planLevels.value);
+    var targetPct = Number(planTarget.value);
+    var rawK = planK.value.trim();
+    var reqK = rawK === "" ? null : Number(rawK);
+
+    var errs = [];
+    if (!Number.isInteger(n) || n < 1) errs.push("Catalog items N must be a positive integer (>= 1).");
+    if (!Number.isInteger(lvl) || lvl < 1 || lvl > 20) errs.push("Levels L must be an integer between 1 and 20.");
+    if (!isFinite(targetPct) || targetPct <= 0 || targetPct >= 100) errs.push("Target collision rate must be strictly between 0% and 100%.");
+    if (reqK !== null && (!Number.isInteger(reqK) || reqK < 1)) errs.push("Specific K must be a positive integer (>= 1).");
+
+    if (errs.length > 0) {
+      planErr.textContent = errs.join(" ");
+      planErr.style.display = "block";
+      planOut.style.display = "none";
+      return;
+    }
+    planErr.style.display = "none";
+    planOut.style.display = "block";
+
+    var target = targetPct / 100;
+    var minK = 2;
+    var maxK = 1000000;
+    var recK = recommendKJS(n, lvl, target, minK, maxK);
+
+    if (recK !== null) {
+      var rec = estimateCodebookJS(n, lvl, recK);
+      planRecK.textContent = "K = " + rec.k.toLocaleString("en-US");
+      planRecCap.textContent = planFmtCap(rec.cap);
+      planRecCol.textContent = (rec.expectedRate * 100).toFixed(2) + "%";
+      planRecShare.textContent = (rec.probShares * 100).toFixed(2) + "%";
+      planRecBits.textContent = (rec.headroomBits >= 0 ? "+" : "") + rec.headroomBits.toFixed(2) + " bits";
+      planRecInv.textContent = (rec.invalidRate * 100).toFixed(2) + "%";
+    } else {
+      planRecK.textContent = "> " + maxK.toLocaleString("en-US");
+      planRecCap.textContent = "N/A";
+      planRecCol.textContent = ">" + targetPct.toFixed(2) + "%";
+      planRecShare.textContent = "N/A";
+      planRecBits.textContent = "Increase L";
+      planRecInv.textContent = "N/A";
+    }
+
+    if (reqK !== null) {
+      var req = estimateCodebookJS(n, lvl, reqK);
+      var meets = req.expectedRate <= target;
+      planReqBox.className = "callout " + (meets ? "good" : "bad");
+      planReqBox.innerHTML = "<strong>Evaluated K = " + req.k.toLocaleString("en-US") + " (" +
+        (meets ? "MEETS" : "ABOVE") + " &le; " + targetPct.toFixed(2) + "% uniform baseline):</strong> " +
+        "Capacity <code>" + planFmtCap(req.cap) + "</code> &middot; " +
+        "Expected collisions <strong>" + req.expectedColliding.toFixed(1) + "</strong> (" +
+        (req.expectedRate * 100).toFixed(2) + "%) &middot; " +
+        "P(item shares code) <strong>" + (req.probShares * 100).toFixed(2) + "%</strong> &middot; " +
+        "Coverage " + (req.coverage * 100).toFixed(2) + "%.";
+      planReqBox.style.display = "block";
+    } else {
+      planReqBox.style.display = "none";
+    }
+
+    var anchor = recK !== null ? recK : (reqK !== null ? reqK : maxK);
+    var ks = candidateKsJS(anchor, recK, reqK, minK, maxK);
+    planTbody.innerHTML = "";
+    for (var i = 0; i < ks.length; i++) {
+      var est = estimateCodebookJS(n, lvl, ks[i]);
+      var tr = document.createElement("tr");
+      var isMin = est.k === recK;
+      var isReq = est.k === reqK;
+      if (isMin) tr.className = "plan-row-min";
+      else if (isReq) tr.className = "plan-row-req";
+
+      var badges = "";
+      if (isMin) badges += "<span class=\"plan-pill plan-pill-min\">ref K</span>";
+      if (isReq) badges += "<span class=\"plan-pill plan-pill-req\">your K</span>";
+
+      tr.innerHTML =
+        "<td><code>" + est.k.toLocaleString("en-US") + "</code>" + badges + "</td>" +
+        "<td><code>" + planFmtCap(est.cap) + "</code></td>" +
+        "<td>" + (est.itemsPerCode < 0.0001 && est.itemsPerCode > 0 ? est.itemsPerCode.toExponential(2) : est.itemsPerCode.toPrecision(4)) + "</td>" +
+        "<td>" + est.expectedColliding.toFixed(1) + "</td>" +
+        "<td><strong>" + (est.expectedRate * 100).toFixed(2) + "%</strong></td>" +
+        "<td>" + (est.probShares * 100).toFixed(2) + "%</td>" +
+        "<td>" + (est.coverage * 100).toFixed(2) + "%</td>";
+      planTbody.appendChild(tr);
+    }
+  }
+
+  planItems.addEventListener("input", updatePlanCalculator);
+  planLevels.addEventListener("input", updatePlanCalculator);
+  planTarget.addEventListener("input", updatePlanCalculator);
+  planK.addEventListener("input", updatePlanCalculator);
+
+  document.getElementById("plan-preset-100k").addEventListener("click", function () {
+    planItems.value = "100000";
+    planLevels.value = "3";
+    planTarget.value = "5";
+    planK.value = "";
+    updatePlanCalculator();
+  });
+  document.getElementById("plan-preset-clinc").addEventListener("click", function () {
+    planItems.value = "3000";
+    planLevels.value = "3";
+    planTarget.value = "5";
+    planK.value = "24";
+    updatePlanCalculator();
+  });
+  document.getElementById("plan-preset-1m").addEventListener("click", function () {
+    planItems.value = "1000000";
+    planLevels.value = "4";
+    planTarget.value = "2";
+    planK.value = "";
+    updatePlanCalculator();
+  });
+  updatePlanCalculator();
 })();
 </script>
 </body>
