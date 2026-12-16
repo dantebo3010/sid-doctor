@@ -9,6 +9,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`.jsonl`/`.ndjson` and `.tsv` embedding inputs for `check`** (`src/sid_doctor/data.py`, `src/sid_doctor/cli.py`, `tests/test_data.py`, `tests/test_cli.py`):
+  - Extended `load_embeddings` (Python 3.10+ stdlib only) to support `.jsonl`/`.ndjson` (one record per non-blank line: bare numeric vector or JSON object mirroring `_load_json` keys `"embedding"`/`"vector"`/`"values"` and optional `"id"`, rejecting mixed explicit/implicit IDs, empty/blank-only files, and malformed JSON with line numbers) and `.tsv` (tab-delimited, sharing delimited parsing logic with `.csv` for header detection, optional ID column, and numeric-only positional inputs).
+  - Preserved all safety caps (`MAX_ITEMS`, `MAX_DIM`), finite non-boolean float validation, uniform dimensionality, unique non-empty item ID checks, and `--ids` positional compatibility / explicit-ID conflict rules.
+  - Updated CLI help text, unsupported-format errors, unit tests, `README.md`, `DESIGN.md`, `examples/README.md`, `CONTRIBUTING.md`, and `docs/index.html`.
 - **`--svg PATH` output support for `demo` and `check`** (`src/sid_doctor/cli.py`, `src/sid_doctor/report.py`, `tests/test_cli.py`):
   - Exposed `--svg PATH` on `demo` and `check`, reusing `_emit_output` and `format_svg` (creating parent directories and printing `SVG visual written to: <PATH>` in terminal mode, matching `clinc150`).
   - Updated `format_svg` so non-CLINC150 sources render a source-neutral panel subtitle (`Unsupervised Residual K-Means (RK-Means)`) instead of assuming CLINC150 real-text metadata; balanced mode continues to be labeled when `--balanced` is used, and default outputs are unchanged when `--svg` is omitted.

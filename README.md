@@ -311,12 +311,14 @@ Findings
 
 ## Usage
 
-### Diagnose your own embeddings (JSON, CSV, or NumPy `.npy`)
+### Diagnose your own embeddings (JSON, JSONL/NDJSON, CSV, TSV, or NumPy `.npy`)
 
 ```bash
 sid-doctor check --input embeddings.npy --ids item_ids.txt --levels 3 --codebook-size 16 --export-sids sids.jsonl
 sid-doctor check --input embeddings.json --levels 3 --codebook-size 16
+sid-doctor check --input embeddings.jsonl --levels 3 --codebook-size 16
 sid-doctor check --input embeddings.csv --levels 4 --codebook-size 32 --report report.md
+sid-doctor check --input embeddings.tsv --levels 4 --codebook-size 32
 sid-doctor check --input embeddings.json --json
 ```
 
@@ -324,15 +326,17 @@ Supported input formats:
 - **NumPy `.npy`** (stdlib-only parser, no `numpy` required, never uses `pickle`/`eval`/`exec`; detected by `.npy` extension or `\x93NUMPY` magic bytes):
   - 2-D C-contiguous (`fortran_order=False`) numeric arrays (`float16`/`32`/`64` and signed/unsigned 8/16/32/64-bit integers, little- or big-endian, `.npy` v1.0/v2.0/v3.0).
   - Rows are assigned sequential IDs `item_00000`, `item_00001`, ... unless `--ids PATH` is provided; object/pickle, Fortran-order, complex, structured, non-2-D, non-finite, truncated/trailing-data, and over-cap arrays (`MAX_ITEMS=50,000`, `MAX_DIM=512`) are rejected.
-- **External item IDs (`--ids PATH` on `check`)** for positional inputs (`.npy`, matrix JSON, numeric-only CSV):
+- **External item IDs (`--ids PATH` on `check`)** for positional inputs (`.npy`, matrix JSON, positional JSONL/NDJSON, numeric-only CSV/TSV):
   - UTF-8 plain text (one ID per line; strips only `\r`/`\n` line endings, preserving leading/trailing spaces or tabs on non-empty IDs) or `.json` (JSON list of strings).
   - Enforces `MAX_ITEMS=50,000` and rejects empty/whitespace-only IDs, duplicates, non-string JSON entries, count mismatches, and inputs that already carry explicit IDs (rejecting conflicts avoids silent row-order misalignment, especially for JSON object maps).
 - **JSON**:
   - List of objects: `[{"id": "doc-1", "embedding": [0.1, 0.2, ...]}, ...]` (`vector` or `values` keys also accepted)
   - Object map: `{"doc-1": [0.1, 0.2, ...], ...}`
   - Matrix: `[[0.1, 0.2, ...], [0.3, 0.4, ...]]`
-- **CSV**:
-  - With or without header row; optional string ID column in column 0, followed by numeric embedding columns.
+- **JSONL / NDJSON** (`.jsonl`, `.ndjson`):
+  - One JSON record per non-blank line: either a bare numeric vector (`[0.1, 0.2, ...]`, positional) or a JSON object (`{"id": "doc-1", "embedding": [0.1, 0.2, ...]}`; `vector`/`values` keys accepted; optional `id` must be consistently present or absent across all records).
+- **CSV / TSV** (`.csv`, `.tsv`):
+  - Comma- or tab-delimited, with or without header row; optional string ID column in column 0, followed by numeric embedding columns.
 
 ### Export semantic IDs for `audit` and `compare` (`--export-sids`)
 
@@ -397,7 +401,7 @@ Grades: **A** (`>=85`), **B** (`>=70`), **C** (`>=55`), **D** (`>=40`), **F** (`
 
 ## Honest Limitations
 
-- **Hashed TF-IDF, not neural embeddings (for `clinc150`)**: The built-in CLINC150 demo uses deterministic `blake2b` signed hashed TF-IDF over real utterances to stay stdlib-only and CPU-only. For neural representations, export your own embeddings to `.npy`, `.json`, or `.csv` and run `sid-doctor check --input ...`.
+- **Hashed TF-IDF, not neural embeddings (for `clinc150`)**: The built-in CLINC150 demo uses deterministic `blake2b` signed hashed TF-IDF over real utterances to stay stdlib-only and CPU-only. For neural representations, export your own embeddings to `.npy`, `.json`, `.jsonl`/`.ndjson`, `.csv`, or `.tsv` and run `sid-doctor check --input ...`.
 - **Synthetic default (`demo`)**: `demo` (and `check` without `--input`) uses deterministic clustered Gaussian-like synthetic vectors, which compress much more cleanly than real sparse text or long-tail catalogs.
 - **RK-Means, not RQ-VAE**: `sid-doctor` implements pure-Python Residual K-Means (RK-Means), not neural Residual Quantized VAEs (RQ-VAE) with learned encoders/commit losses.
 - **Heuristic health score**: The 0–100 score and penalty weights are hand-tuned heuristics designed to surface common failure modes quickly, not a universal quality metric.

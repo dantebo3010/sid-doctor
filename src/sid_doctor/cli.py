@@ -294,7 +294,7 @@ def build_parser() -> argparse.ArgumentParser:
     # `sid-doctor check`
     check = subparsers.add_parser(
         "check",
-        help="Diagnose semantic IDs from a JSON/CSV/NPY embeddings file or synthetic data.",
+        help="Diagnose semantic IDs from a JSON/JSONL/CSV/TSV/NPY embeddings file or synthetic data.",
     )
     check.add_argument(
         "--input",
@@ -303,8 +303,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="PATH",
         help=(
-            "Path to .json, .csv, or 2-D C-contiguous numeric .npy embeddings file "
-            "(omit to use synthetic data; .npy rows get IDs item_00000, ... unless --ids is set)."
+            "Path to .json, .jsonl/.ndjson, .csv, .tsv, or 2-D C-contiguous numeric .npy "
+            "embeddings file (omit to use synthetic data; positional rows get IDs "
+            "item_00000, ... unless --ids is set)."
         ),
     )
     check.add_argument(
@@ -315,7 +316,8 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Path to UTF-8 item IDs file (plain text: one ID per line; or .json: "
             "JSON list of strings) for positional inputs (.npy, matrix JSON, "
-            "numeric-only CSV). Rejects inputs that already carry explicit IDs."
+            "positional JSONL/NDJSON, numeric-only CSV/TSV). Rejects inputs that "
+            "already carry explicit IDs."
         ),
     )
     check.add_argument(

@@ -1,4 +1,4 @@
-"""Tests for synthetic embedding generation and JSON/CSV import."""
+"""Tests for synthetic embedding generation and JSON/JSONL/CSV/TSV/NPY import."""
 
 from __future__ import annotations
 
@@ -140,6 +140,180 @@ class TestFileImport(unittest.TestCase):
 
             with self.assertRaises(FileNotFoundError):
                 load_embeddings(Path(tmp) / "missing.json")
+
+
+class TestJsonlAndTsvImport(unittest.TestCase):
+    def test_load_jsonl_bare_vectors_and_blank_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "vecs.jsonl"
+            p.write_text(
+                "\n"
+                "[1.0, 2.0, 3.0]\n"
+                "   \n"
+                "[4.0, 5.0, 6.0]\n"
+                "\t\n",
+                encoding="utf-8",
+            )
+            ds = load_embeddings(p)
+            self.assertEqual(ds.source, "jsonl:vecs.jsonl")
+            self.assertFalse(ds.has_explicit_ids)
+            self.assertEqual(ds.item_ids, ["item_00000", "item_00001"])
+            self.assertEqual(ds.vectors, [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+
+    def test_load_jsonl_objects_with_ids_and_alt_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "objs.jsonl"
+            p.write_text(
+                json.dumps({"id": "doc-a", "embedding": [1.0, 2.0]}) + "\n"
+                + json.dumps({"id": "doc-b", "vector": [3.0, 4.0]}) + "\n"
+                + json.dumps({"id": "doc-c", "values": [5.0, 6.0]}) + "\n",
+                encoding="utf-8",
+            )
+            ds = load_embeddings(p)
+            self.assertEqual(ds.source, "jsonl:objs.jsonl")
+            self.assertTrue(ds.has_explicit_ids)
+            self.assertEqual(ds.item_ids, ["doc-a", "doc-b", "doc-c"])
+            self.assertEqual(ds.vectors, [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+
+    def test_load_ndjson_extension_and_objects_without_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "items.ndjson"
+            p.write_text(
+                json.dumps({"embedding": [0.5, -0.5]}) + "\n"
+                + json.dumps({"embedding": [1.5, 2.5]}) + "\n",
+                encoding="utf-8",
+            )
+            ds = load_embeddings(p)
+            self.assertEqual(ds.source, "jsonl:items.ndjson")
+            self.assertFalse(ds.has_explicit_ids)
+            self.assertEqual(ds.item_ids, ["item_00000", "item_00001"])
+            self.assertEqual(ds.vectors, [[0.5, -0.5], [1.5, 2.5]])
+
+    def test_load_jsonl_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cases: list[tuple[str, str, str]] = [
+                ("empty.jsonl", "", "empty"),
+                ("blank_only.jsonl", "\n   \n\t\n", "empty"),
+                ("malformed.jsonl", "[1.0, 2.0]\n{not valid json\n", "line 2"),
+                (
+                    "mixed_obj_ids.jsonl",
+                    json.dumps({"id": "a", "embedding": [1.0, 2.0]}) + "\n"
+                    + json.dumps({"embedding": [3.0, 4.0]}) + "\n",
+                    "Mixed records",
+                ),
+                (
+                    "mixed_bare_and_id.jsonl",
+                    "[1.0, 2.0]\n" + json.dumps({"id": "b", "embedding": [3.0, 4.0]}) + "\n",
+                    "Mixed records",
+                ),
+                ("nan.jsonl", "[1.0, NaN]\n[2.0, 3.0]\n", "non-finite"),
+                ("inf.jsonl", "[1.0, Infinity]\n[2.0, 3.0]\n", "non-finite"),
+                ("bool.jsonl", "[1.0, true]\n[2.0, 3.0]\n", "Boolean"),
+                ("ragged.jsonl", "[1.0, 2.0]\n[3.0]\n", "dimension"),
+                (
+                    "dup_id.jsonl",
+                    json.dumps({"id": "a", "embedding": [1.0, 2.0]}) + "\n"
+                    + json.dumps({"id": "a", "embedding": [3.0, 4.0]}) + "\n",
+                    "Duplicate",
+                ),
+                (
+                    "empty_id.jsonl",
+                    json.dumps({"id": "  ", "embedding": [1.0, 2.0]}) + "\n",
+                    "Empty",
+                ),
+            ]
+            for name, content, expected_substr in cases:
+                with self.subTest(case=name):
+                    p = Path(tmp) / name
+                    p.write_text(content, encoding="utf-8")
+                    with self.assertRaises(ValueError) as ctx:
+                        load_embeddings(p)
+                    self.assertIn(expected_substr, str(ctx.exception))
+
+    def test_load_tsv_variants_and_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # Numeric-only, no header
+            p_num = Path(tmp) / "raw.tsv"
+            p_num.write_text("1.0\t2.0\n3.0\t4.0\n5.0\t6.0\n", encoding="utf-8")
+            ds_num = load_embeddings(p_num)
+            self.assertEqual(ds_num.source, "tsv:raw.tsv")
+            self.assertFalse(ds_num.has_explicit_ids)
+            self.assertEqual(ds_num.item_ids, ["item_00000", "item_00001", "item_00002"])
+            self.assertEqual(ds_num.vectors, [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+
+            # Header + ID column
+            p_hdr = Path(tmp) / "items.tsv"
+            p_hdr.write_text(
+                "id\td0\td1\td2\n"
+                "item_a\t1.0\t0.0\t-1.0\n"
+                "item_b\t0.5\t0.5\t0.5\n",
+                encoding="utf-8",
+            )
+            ds_hdr = load_embeddings(p_hdr)
+            self.assertEqual(ds_hdr.source, "tsv:items.tsv")
+            self.assertTrue(ds_hdr.has_explicit_ids)
+            self.assertEqual(ds_hdr.item_ids, ["item_a", "item_b"])
+            self.assertEqual(ds_hdr.vectors, [[1.0, 0.0, -1.0], [0.5, 0.5, 0.5]])
+
+            # Headerless with string IDs
+            p_noidhdr = Path(tmp) / "nohdr_id.tsv"
+            p_noidhdr.write_text("doc-1\t1.0\t2.0\ndoc-2\t3.0\t4.0\n", encoding="utf-8")
+            ds_noidhdr = load_embeddings(p_noidhdr)
+            self.assertTrue(ds_noidhdr.has_explicit_ids)
+            self.assertEqual(ds_noidhdr.item_ids, ["doc-1", "doc-2"])
+
+            # Errors: empty, non-finite, inconsistent dims, duplicate IDs
+            for name, content, expected_substr in [
+                ("empty.tsv", "\n\t\n", "empty"),
+                ("nan.tsv", "1.0\tnan\n2.0\t3.0\n", "non-finite"),
+                ("ragged.tsv", "1.0\t2.0\n3.0\n", "dimension"),
+                ("dup.tsv", "id\td0\td1\na\t1.0\t2.0\na\t3.0\t4.0\n", "Duplicate"),
+            ]:
+                with self.subTest(case=name):
+                    p = Path(tmp) / name
+                    p.write_text(content, encoding="utf-8")
+                    with self.assertRaises(ValueError) as ctx:
+                        load_embeddings(p)
+                    self.assertIn(expected_substr, str(ctx.exception))
+
+    def test_apply_item_ids_with_jsonl_and_tsv(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # Positional JSONL accepts --ids
+            p_pos_jsonl = Path(tmp) / "pos.jsonl"
+            p_pos_jsonl.write_text("[1.0, 2.0]\n[3.0, 4.0]\n", encoding="utf-8")
+            ds_pos = load_embeddings(p_pos_jsonl)
+            self.assertFalse(ds_pos.has_explicit_ids)
+            ds_labeled = apply_item_ids(ds_pos, ["sku-1", "sku-2"])
+            self.assertEqual(ds_labeled.item_ids, ["sku-1", "sku-2"])
+            self.assertTrue(ds_labeled.has_explicit_ids)
+
+            # Positional TSV accepts --ids
+            p_pos_tsv = Path(tmp) / "pos.tsv"
+            p_pos_tsv.write_text("1.0\t2.0\n3.0\t4.0\n", encoding="utf-8")
+            ds_tsv = load_embeddings(p_pos_tsv)
+            self.assertFalse(ds_tsv.has_explicit_ids)
+            self.assertEqual(
+                apply_item_ids(ds_tsv, ["sku-1", "sku-2"]).item_ids,
+                ["sku-1", "sku-2"],
+            )
+
+            # Explicit-ID JSONL and TSV reject --ids conflict
+            p_id_jsonl = Path(tmp) / "id.jsonl"
+            p_id_jsonl.write_text(
+                json.dumps({"id": "doc-1", "embedding": [1.0, 2.0]}) + "\n"
+                + json.dumps({"id": "doc-2", "embedding": [3.0, 4.0]}) + "\n",
+                encoding="utf-8",
+            )
+            p_id_tsv = Path(tmp) / "id.tsv"
+            p_id_tsv.write_text("id\td0\td1\ndoc-1\t1.0\t2.0\ndoc-2\t3.0\t4.0\n", encoding="utf-8")
+
+            for p_conflict in (p_id_jsonl, p_id_tsv):
+                with self.subTest(conflict=p_conflict.name):
+                    ds_c = load_embeddings(p_conflict)
+                    self.assertTrue(ds_c.has_explicit_ids)
+                    with self.assertRaises(ValueError) as ctx:
+                        apply_item_ids(ds_c, ["sku-1", "sku-2"])
+                    self.assertIn("already contains explicit item IDs", str(ctx.exception))
 
 
 class TestNpyImport(unittest.TestCase):

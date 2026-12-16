@@ -8,7 +8,7 @@
 src/sid_doctor/
 ├── __init__.py      # Public package exports and version
 ├── __main__.py      # `python -m sid_doctor` entry point
-├── data.py          # Deterministic synthetic generator + JSON/CSV/NPY loader + safety caps
+├── data.py          # Deterministic synthetic generator + JSON/JSONL/CSV/TSV/NPY loader + safety caps
 ├── sidfiles.py      # Pre-computed SID file parser (.json, .jsonl/.ndjson, .csv) & JSONL export
 ├── audit.py         # Exact pre-computed SID audit & before/after comparison metrics
 ├── repair.py        # Deterministic collision-suffix repair & exact cost report
@@ -31,7 +31,7 @@ src/sid_doctor/
   - `MAX_ITEMS = 50_000`
   - `MAX_DIM = 512`
   - `MAX_CLUSTERS = 1_000`
-- File import (`load_embeddings`) supports `.json` (list of objects, id-to-vector map, or 2D list), `.csv` (with or without headers and optional ID column), and `.npy` (stdlib-only parser, detected by `.npy` extension or `\x93NUMPY` magic bytes, supporting `.npy` v1.0/v2.0/v3.0 headers parsed via `ast.literal_eval`, 2-D C-contiguous real numeric arrays `float16/32/64` and `int/uint 8/16/32/64` little-/big-endian, assigning row-index IDs `item_00000`, ..., and rejecting object/pickle, `fortran_order=True`, complex, structured, non-2-D, truncated/trailing, non-finite, and over-cap arrays), validating uniform dimensionality and finite float values.
+- File import (`load_embeddings`) supports `.json` (list of objects, id-to-vector map, or 2D list), `.jsonl`/`.ndjson` (one record per non-blank line: either a bare JSON list of numbers or a JSON object using `"embedding"`, `"vector"`, or `"values"` and an optional `"id"` key, rejecting mixed explicit/implicit IDs, blank-only/empty files, and malformed JSON with line numbers), `.csv` and `.tsv` (shared delimited parser supporting comma or tab delimiters, with or without headers and optional ID column), and `.npy` (stdlib-only parser, detected by `.npy` extension or `\x93NUMPY` magic bytes, supporting `.npy` v1.0/v2.0/v3.0 headers parsed via `ast.literal_eval`, 2-D C-contiguous real numeric arrays `float16/32/64` and `int/uint 8/16/32/64` little-/big-endian, assigning row-index IDs `item_00000`, ..., and rejecting object/pickle, `fortran_order=True`, complex, structured, non-2-D, truncated/trailing, non-finite, and over-cap arrays), validating uniform dimensionality, finite non-boolean float values, and unique non-empty item IDs.
 
 ## 2. Residual K-Means Tokenizer (`tokenizer.py`)
 

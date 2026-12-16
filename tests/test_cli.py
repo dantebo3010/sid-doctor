@@ -130,6 +130,112 @@ class TestCLI(unittest.TestCase):
             self.assertIn("# sid-doctor Report Card", out)
             self.assertIn("`csv:catalog.csv`", out)
 
+    def test_check_with_jsonl_and_tsv_embeddings_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jsonl_path = Path(tmp) / "catalog.jsonl"
+            jsonl_lines = [
+                json.dumps(
+                    {
+                        "id": f"doc_{i}",
+                        "embedding": [float(i % 4), float((i * 3) % 5), float(i) * 0.1],
+                    }
+                )
+                for i in range(16)
+            ]
+            jsonl_path.write_text("\n".join(jsonl_lines) + "\n", encoding="utf-8")
+
+            code, out, err = _run_cli(
+                [
+                    "check",
+                    "--input",
+                    str(jsonl_path),
+                    "--levels",
+                    "2",
+                    "--codebook-size",
+                    "4",
+                    "--samples",
+                    "100",
+                    "--json",
+                ]
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(err, "")
+            data = json.loads(out)
+            self.assertEqual(data["source"], "jsonl:catalog.jsonl")
+            self.assertEqual(data["n_items"], 16)
+            self.assertEqual(data["unique_full_codes"], 16)
+            self.assertEqual(data["trie_constrained_invalid_rate"], 0.0)
+
+            # Positional JSONL + --ids + --export-sids
+            pos_jsonl = Path(tmp) / "pos.ndjson"
+            pos_jsonl.write_text(
+                "\n".join(
+                    json.dumps([float(i % 4), float((i * 2) % 3), float(i) * 0.1])
+                    for i in range(8)
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            ids_path = Path(tmp) / "ids.txt"
+            expected_ids = [f"sku-{i:02d}" for i in range(8)]
+            ids_path.write_text("\n".join(expected_ids) + "\n", encoding="utf-8")
+            sids_out = Path(tmp) / "sids.jsonl"
+
+            code_p, _, err_p = _run_cli(
+                [
+                    "check",
+                    "--input",
+                    str(pos_jsonl),
+                    "--ids",
+                    str(ids_path),
+                    "--levels",
+                    "2",
+                    "--codebook-size",
+                    "4",
+                    "--export-sids",
+                    str(sids_out),
+                ]
+            )
+            self.assertEqual(code_p, 0)
+            self.assertEqual(err_p, "")
+            exported = [
+                json.loads(line)["id"]
+                for line in sids_out.read_text(encoding="utf-8").splitlines()
+            ]
+            self.assertEqual(exported, expected_ids)
+
+            # TSV with header and IDs
+            tsv_path = Path(tmp) / "catalog.tsv"
+            tsv_lines = ["id\tx\ty\tz"] + [
+                f"item_{i}\t{i % 3:.1f}\t{(i * 2) % 4:.1f}\t{i * 0.25:.2f}"
+                for i in range(12)
+            ]
+            tsv_path.write_text("\n".join(tsv_lines) + "\n", encoding="utf-8")
+            code_t, out_t, err_t = _run_cli(
+                [
+                    "check",
+                    "--input",
+                    str(tsv_path),
+                    "--levels",
+                    "2",
+                    "--codebook-size",
+                    "4",
+                    "--json",
+                ]
+            )
+            self.assertEqual(code_t, 0)
+            self.assertEqual(err_t, "")
+            self.assertEqual(json.loads(out_t)["source"], "tsv:catalog.tsv")
+
+            # Explicit-ID JSONL conflicts with --ids cleanly
+            code_c, out_c, err_c = _run_cli(
+                ["check", "--input", str(jsonl_path), "--ids", str(ids_path)]
+            )
+            self.assertEqual(code_c, 1)
+            self.assertEqual(out_c, "")
+            self.assertIn("already contains explicit item IDs", err_c)
+            self.assertNotIn("Traceback", err_c)
+
     def test_check_missing_file_returns_nonzero(self) -> None:
         code, _, err = _run_cli(["check", "--input", "/nonexistent/path/embeddings.json"])
         self.assertEqual(code, 1)

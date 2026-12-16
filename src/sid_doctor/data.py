@@ -1,4 +1,4 @@
-"""Synthetic embedding generation and JSON/CSV/NPY embedding import."""
+"""Synthetic embedding generation and JSON/JSONL/CSV/TSV/NPY embedding import."""
 
 from __future__ import annotations
 
@@ -70,6 +70,17 @@ def _validate_vectors(vectors: list[list[float]], item_ids: list[str]) -> None:
             f"Embedding dimension {dim} exceeds safety cap MAX_DIM={MAX_DIM}."
         )
 
+    seen_ids: dict[str, int] = {}
+    for idx, item_id in enumerate(item_ids):
+        if not item_id or not item_id.strip():
+            raise ValueError(f"Empty or whitespace-only item ID at index {idx}.")
+        if item_id in seen_ids:
+            raise ValueError(
+                f"Duplicate item ID {item_id!r} at index {idx} "
+                f"(first seen at index {seen_ids[item_id]})."
+            )
+        seen_ids[item_id] = idx
+
     for idx, vec in enumerate(vectors):
         if len(vec) != dim:
             raise ValueError(
@@ -139,10 +150,17 @@ def generate_synthetic_embeddings(
 def _coerce_float_list(raw: Any, index: int) -> list[float]:
     if not isinstance(raw, list):
         raise ValueError(f"Expected list of numbers for vector at index {index}.")
-    try:
-        return [float(x) for x in raw]
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"Non-numeric value in vector at index {index}.") from exc
+    result: list[float] = []
+    for x in raw:
+        if isinstance(x, bool):
+            raise ValueError(
+                f"Boolean value {x!r} is not a valid number in vector at index {index}."
+            )
+        try:
+            result.append(float(x))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Non-numeric value in vector at index {index}.") from exc
+    return result
 
 
 def _load_json(path: Path) -> Dataset:
@@ -201,6 +219,95 @@ def _load_json(path: Path) -> Dataset:
     )
 
 
+def _load_jsonl(path: Path) -> Dataset:
+    item_ids: list[str] = []
+    vectors: list[list[float]] = []
+    has_explicit_ids: bool | None = None
+
+    try:
+        with path.open("r", encoding="utf-8") as f:
+            for line_no, raw_line in enumerate(f, start=1):
+                line = raw_line.strip()
+                if not line:
+                    continue
+                if len(vectors) >= MAX_ITEMS:
+                    raise ValueError(
+                        f"Dataset exceeds safety cap MAX_ITEMS={MAX_ITEMS}."
+                    )
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        f"Malformed JSON on line {line_no} of '{path.name}': {exc.msg}."
+                    ) from exc
+
+                idx = len(vectors)
+                if isinstance(record, list):
+                    rec_has_id = False
+                    item_id = f"item_{idx:05d}"
+                    vec = _coerce_float_list(record, idx)
+                elif isinstance(record, dict):
+                    vec_raw = (
+                        record.get("embedding")
+                        if "embedding" in record
+                        else (
+                            record.get("vector")
+                            if "vector" in record
+                            else record.get("values")
+                        )
+                    )
+                    if vec_raw is None:
+                        raise ValueError(
+                            f"Line {line_no} missing 'embedding', 'vector', or 'values' key."
+                        )
+                    rec_has_id = "id" in record
+                    if rec_has_id:
+                        raw_id = record["id"]
+                        if raw_id is None or isinstance(raw_id, bool):
+                            raise ValueError(
+                                f"Invalid item ID {raw_id!r} on line {line_no}."
+                            )
+                        item_id = str(raw_id)
+                        if not item_id.strip():
+                            raise ValueError(
+                                f"Empty or whitespace-only item ID on line {line_no}."
+                            )
+                    else:
+                        item_id = f"item_{idx:05d}"
+                    vec = _coerce_float_list(vec_raw, idx)
+                else:
+                    raise ValueError(
+                        f"Line {line_no} must be a JSON list of numbers or JSON object, "
+                        f"got {type(record).__name__}."
+                    )
+
+                if has_explicit_ids is None:
+                    has_explicit_ids = rec_has_id
+                elif rec_has_id != has_explicit_ids:
+                    raise ValueError(
+                        f"Mixed records with and without explicit 'id' in '{path.name}' "
+                        f"(first mismatch at line {line_no})."
+                    )
+
+                item_ids.append(item_id)
+                vectors.append(vec)
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"JSONL file '{path.name}' is not valid UTF-8: {exc}"
+        ) from exc
+
+    if not vectors:
+        raise ValueError(f"JSONL file '{path.name}' is empty.")
+
+    _validate_vectors(vectors, item_ids)
+    return Dataset(
+        item_ids=item_ids,
+        vectors=vectors,
+        source=f"jsonl:{path.name}",
+        has_explicit_ids=bool(has_explicit_ids),
+    )
+
+
 def _is_float(token: str) -> bool:
     try:
         float(token)
@@ -209,12 +316,22 @@ def _is_float(token: str) -> bool:
         return False
 
 
-def _load_csv(path: Path) -> Dataset:
+def _load_delimited(
+    path: Path,
+    *,
+    delimiter: str,
+    label: str,
+    source_prefix: str,
+) -> Dataset:
     with path.open("r", encoding="utf-8", newline="") as f:
-        rows = [row for row in csv.reader(f) if any(cell.strip() for cell in row)]
+        rows = [
+            row
+            for row in csv.reader(f, delimiter=delimiter)
+            if any(cell.strip() for cell in row)
+        ]
 
     if not rows:
-        raise ValueError("CSV file is empty.")
+        raise ValueError(f"{label} file is empty.")
 
     # Detect header row: if none of the cells from column 1 onward parse as floats, skip it.
     first_row = [c.strip() for c in rows[0]]
@@ -226,7 +343,7 @@ def _load_csv(path: Path) -> Dataset:
 
     data_rows = rows[1:] if has_header else rows
     if not data_rows:
-        raise ValueError("CSV file contains only a header and no data rows.")
+        raise ValueError(f"{label} file contains only a header and no data rows.")
 
     # Detect whether column 0 is an item ID (non-numeric in any row, or header named id/item_id/doc_id).
     first_col_is_id = False
@@ -241,7 +358,7 @@ def _load_csv(path: Path) -> Dataset:
         cells = [c.strip() for c in raw_row]
         if first_col_is_id:
             if len(cells) < 2:
-                raise ValueError(f"CSV row {idx} has an ID column but no embedding values.")
+                raise ValueError(f"{label} row {idx} has an ID column but no embedding values.")
             item_ids.append(cells[0])
             num_cells = cells[1:]
         else:
@@ -250,16 +367,24 @@ def _load_csv(path: Path) -> Dataset:
         try:
             vec = [float(c) for c in num_cells]
         except ValueError as exc:
-            raise ValueError(f"Non-numeric value in CSV row {idx}.") from exc
+            raise ValueError(f"Non-numeric value in {label} row {idx}.") from exc
         vectors.append(vec)
 
     _validate_vectors(vectors, item_ids)
     return Dataset(
         item_ids=item_ids,
         vectors=vectors,
-        source=f"csv:{path.name}",
+        source=f"{source_prefix}:{path.name}",
         has_explicit_ids=first_col_is_id,
     )
+
+
+def _load_csv(path: Path) -> Dataset:
+    return _load_delimited(path, delimiter=",", label="CSV", source_prefix="csv")
+
+
+def _load_tsv(path: Path) -> Dataset:
+    return _load_delimited(path, delimiter="\t", label="TSV", source_prefix="tsv")
 
 
 def _parse_npy_dtype(descr: Any) -> tuple[str, str, int, bool]:
@@ -487,7 +612,7 @@ def _load_npy(path: Path) -> Dataset:
 
 
 def load_embeddings(path: str | Path) -> Dataset:
-    """Load embeddings from a JSON, CSV, or NumPy .npy file."""
+    """Load embeddings from a JSON, JSONL/NDJSON, CSV, TSV, or NumPy .npy file."""
     file_path = Path(path)
     if not file_path.exists():
         raise FileNotFoundError(f"Embeddings file not found: {file_path}")
@@ -503,10 +628,15 @@ def load_embeddings(path: str | Path) -> Dataset:
 
     if suffix == ".json":
         return _load_json(file_path)
+    if suffix in (".jsonl", ".ndjson"):
+        return _load_jsonl(file_path)
     if suffix == ".csv":
         return _load_csv(file_path)
+    if suffix == ".tsv":
+        return _load_tsv(file_path)
     raise ValueError(
-        f"Unsupported file format '{suffix}'. Please provide a .json, .csv, or .npy file."
+        f"Unsupported file format '{suffix}'. "
+        "Please provide a .json, .jsonl, .ndjson, .csv, .tsv, or .npy file."
     )
 
 
@@ -623,7 +753,7 @@ def apply_item_ids(dataset: Dataset, item_ids: Sequence[str]) -> Dataset:
         raise ValueError(
             f"Input '{dataset.source}' already contains explicit item IDs; "
             "cannot combine with --ids (omit --ids to use the input's IDs, "
-            "or use a positional input such as .npy, matrix JSON, or numeric-only CSV)."
+            "or use a positional input such as .npy, matrix JSON, positional JSONL, or numeric-only CSV/TSV)."
         )
     if len(item_ids) != dataset.n_items:
         raise ValueError(

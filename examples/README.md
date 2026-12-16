@@ -59,7 +59,7 @@ For `N = 3,000, L = 3`, the uniform-random reference gives `10.10%` expected col
 
 ## 3. Check Your Own Embeddings (`check --input`) & Export SIDs (`--export-sids`)
 
-`sid-doctor check --input PATH` loads `.npy`, `.json`, or `.csv` files directly using only the Python standard library (verified against [`src/sid_doctor/data.py`](../src/sid_doctor/data.py)).
+`sid-doctor check --input PATH` loads `.npy`, `.json`, `.jsonl`/`.ndjson`, `.csv`, or `.tsv` files directly using only the Python standard library (verified against [`src/sid_doctor/data.py`](../src/sid_doctor/data.py)).
 
 ### Accepted Input Formats
 
@@ -100,7 +100,20 @@ np.save("embeddings.npy", np.ascontiguousarray(embeddings, dtype=np.float32))
    ]
    ```
 
-**CSV (`.csv`)** — blank rows are ignored; three variants are accepted:
+**JSONL / NDJSON (`.jsonl`, `.ndjson`)** — blank lines are ignored; one JSON record per non-blank line in either shape:
+
+1. **JSON objects** (`"embedding"`, `"vector"`, or `"values"` key; `"id"` is optional, but all records must consistently include or omit `"id"`):
+   ```jsonl
+   {"id": "doc-01", "embedding": [1.0, 0.1, 0.0, 0.2]}
+   {"id": "doc-02", "embedding": [0.9, 0.2, 0.1, 0.1]}
+   ```
+2. **Bare numeric vectors** (positional; auto-assigns `item_00000`, ..., or pair with `--ids`):
+   ```jsonl
+   [1.0, 0.1, 0.0, 0.2]
+   [0.9, 0.2, 0.1, 0.1]
+   ```
+
+**CSV (`.csv`) & TSV (`.tsv`)** — comma- or tab-delimited; blank rows are ignored; three variants are accepted:
 
 1. **Header + ID column** (column 0 is treated as an item ID when the header is `id`, `item_id`, `doc_id`, `document_id`, or `name` (case-insensitive), or when any data row has a non-numeric value in column 0):
    ```csv
@@ -159,7 +172,36 @@ PYTHONPATH=src python3 -m sid_doctor check \
 
 Both commands produce `Health Score: 95.0/100 (Grade A)`, `0.00%` pre-suffix collisions, `100.00%` codebook utilization, and `0.00%` trie-constrained invalid IDs (vs. `49.20%` uniform unconstrained). Clean up with `rm -f /tmp/sid_doctor_sample.json /tmp/sid_doctor_sample.csv`.
 
-**External item IDs (`--ids PATH` on `check`)** — attach real item IDs to positional inputs (`.npy`, matrix JSON, numeric-only CSV):
+### Copy-Paste JSONL & TSV Smoke Tests
+
+```bash
+cat <<'EOF' > /tmp/sid_doctor_sample.jsonl
+{"id": "doc-01", "embedding": [1.0, 0.1, 0.0, 0.2]}
+{"id": "doc-02", "embedding": [0.9, 0.2, 0.1, 0.1]}
+{"id": "doc-03", "embedding": [0.0, 1.0, 0.1, 0.2]}
+{"id": "doc-04", "embedding": [0.1, 0.9, 0.2, 0.0]}
+{"id": "doc-05", "embedding": [0.0, 0.1, 1.0, 0.2]}
+{"id": "doc-06", "embedding": [0.2, 0.0, 0.9, 0.1]}
+{"id": "doc-07", "embedding": [0.1, 0.0, 0.2, 1.0]}
+{"id": "doc-08", "embedding": [0.0, 0.2, 0.1, 0.9]}
+EOF
+
+PYTHONPATH=src python3 -m sid_doctor check \
+  --input /tmp/sid_doctor_sample.jsonl \
+  --levels 2 --codebook-size 4 --seed 42
+```
+
+```bash
+printf "id\td0\td1\td2\td3\ndoc-01\t1.0\t0.1\t0.0\t0.2\ndoc-02\t0.9\t0.2\t0.1\t0.1\ndoc-03\t0.0\t1.0\t0.1\t0.2\ndoc-04\t0.1\t0.9\t0.2\t0.0\ndoc-05\t0.0\t0.1\t1.0\t0.2\ndoc-06\t0.2\t0.0\t0.9\t0.1\ndoc-07\t0.1\t0.0\t0.2\t1.0\ndoc-08\t0.0\t0.2\t0.1\t0.9\n" > /tmp/sid_doctor_sample.tsv
+
+PYTHONPATH=src python3 -m sid_doctor check \
+  --input /tmp/sid_doctor_sample.tsv \
+  --levels 2 --codebook-size 4 --seed 42
+```
+
+Both commands produce `Health Score: 95.0/100 (Grade A)`, `0.00%` pre-suffix collisions, `100.00%` codebook utilization, and `0.00%` trie-constrained invalid IDs (vs. `49.20%` uniform unconstrained). Clean up with `rm -f /tmp/sid_doctor_sample.jsonl /tmp/sid_doctor_sample.tsv`.
+
+**External item IDs (`--ids PATH` on `check`)** — attach real item IDs to positional inputs (`.npy`, matrix JSON, positional JSONL/NDJSON, numeric-only CSV/TSV):
 
 - **Plain text** (any extension other than `.json`, e.g., `.txt`, `.ids`): UTF-8, one ID per line. Only `\r`/`\n` line endings are stripped; leading/trailing spaces or tabs on non-empty IDs are preserved.
 - **JSON** (`.json`): UTF-8 JSON list of strings (e.g., `["sku-0000", "sku-0001"]`). Non-string entries are rejected.
