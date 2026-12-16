@@ -289,7 +289,73 @@ Raw per-seed outputs, pairwise ARI tables, hashes, validation checks, runtimes, 
 - **Random baseline caveat:** `random` kept higher uniqueness (`0.8979`, range `0.0117`) than both learned tokenizers, which is **not** "better": random codes ignore embeddings completely, yielding `~0.000` ARI and undefined (`null`) reconstruction MSE.
 - **E4 Limitations:** Single corpus (CLINC150 `val`, `3,000` short intent utterances), single dense embedding model (`all-MiniLM-L6-v2`), single codebook geometry (`L=3, K=24`), no seq2seq model trained, and no downstream Recall@K, NDCG@K, or MRR@K claim. Replication/resource evidence only; SID churn/stability is not claimed as a novel theme.
 
+---
+
+## Preregistered Experiment E5
+
+### Research Question
+
+Does increasing RK-Means code-space capacity (wider `K=48, L=3` or deeper `K=24, L=4`) substantially raise uniqueness on dense neural embeddings (`all-MiniLM-L6-v2` on CLINC150 `val`) relative to E4's `K=24, L=3` baseline, and how does it affect cross-seed ARI?
+
+### Fixed Protocol & Provenance
+
+- **Cached Embeddings (Identical to E4):** Strictly offline, stdlib-only run loading the exact cached E4 `.npy` file (`.cache/e4_minilm/clinc150_val_minilm_l6_v2.npy`, `3,000` CLINC150 `val` utterances, `150` intents, `384`-dim `sentence-transformers/all-MiniLM-L6-v2`, `Apache-2.0`, revision `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`), verified by byte count (`4,608,128` bytes), L2 normalization (`max_abs_norm_error = 1.07e-7 <= 0.001`), and SHA-256 (`1127bec5fcf291801c1611ea33a05bf930eb852f22b007ee1537570bd01ee929`, `sha256_matches_e4: true`) against `experiments/results/e4_clinc150_minilm.json` (SHA-256 `180476ceba745d53c1262e3b98745258d16cf5c721701a683303d2d10d258507`).
+- **Tokenizer & Seeds:** `rkmeans` only (`max_iter=20`), seeds `0, 1, 2` (`C(3, 2) = 3` pairwise ARI comparisons per configuration).
+- **Capacity Configurations:**
+  - `k24_l3` (baseline, `K=24, L=3`, `13,824` base IDs): **reused** from `experiments/results/e4_clinc150_minilm.json` for seeds `0, 1, 2` rather than rerun.
+  - `k48_l3` (wider, `K=48, L=3`, `110,592` base IDs): newly fit across seeds `0, 1, 2`.
+  - `k24_l4` (deeper, `K=24, L=4`, `331,776` base IDs): newly fit across seeds `0, 1, 2`.
+- **Preregistered Primary Hypothesis (fixed prior to running):**
+  - Both larger configurations (`k48_l3` and `k24_l4`) achieve mean uniqueness `>=` the same-seed `k24_l3` baseline mean `+ 0.20` (`0.2402 + 0.20 = 0.4402`).
+  - Falsified if either configuration fails to meet the threshold.
+
+### Reproduction Commands
+
+```bash
+# 1. Run E5 strictly offline from E4's cached embeddings and E4's baseline JSON (stdlib-only):
+PYTHONPATH=src python3 experiments/run_e5.py --output experiments/results/e5_clinc150_minilm_capacity.json
+
+# 2. Regenerate E5 SVG strictly from real E5 JSON:
+python3 experiments/make_e5_svg.py \
+  --input experiments/results/e5_clinc150_minilm_capacity.json \
+  --output examples/e5-minilm-capacity-sweep.svg
+```
+
+Raw per-seed outputs, pairwise ARI tables, hashes, validation checks, runtimes, and provenance are recorded in [`results/e5_clinc150_minilm_capacity.json`](results/e5_clinc150_minilm_capacity.json).
+
+![sid-doctor E5 RK-Means capacity sweep on all-MiniLM-L6-v2 visual](../examples/e5-minilm-capacity-sweep.svg)
+
+### Measured Results (CLINC150 `val`, `N=3,000`, `384`-dim `all-MiniLM-L6-v2`, RK-Means, seeds `0..2`)
+
+*This-machine measured CPU runtimes from JSON: new fits `1,117.9 s` (`1,117,888 ms`: `k48_l3` `663.3 s`, `k24_l4` `454.6 s`); baseline `k24_l3` `345.3 s` (`345,275 ms`) reused from E4 (not rerun).*
+
+**Preregistered Hypothesis Verdict: `FALSIFIED`**
+
+- Baseline `k24_l3` (seeds `0, 1, 2`, reused from E4): mean uniqueness `0.2402`; preregistered threshold (`+0.20`) = `0.4402`.
+- Condition 1 (`k48_l3_mean_uniqueness_ge_threshold`): **False** — measured mean uniqueness `0.4121` (`+0.1719` vs. baseline; `< 0.4402`).
+- Condition 2 (`k24_l4_mean_uniqueness_ge_threshold`): **True** — measured mean uniqueness `0.4438` (`+0.2036` vs. baseline; `>= 0.4402`).
+
+#### Aggregate Diagnostics (Mean ± Std [Range] across seeds `0..2`)
+
+| Config | ID Space | Uniqueness | Pre-Suffix Collision | Mean Util. | L0 Norm. Entropy | Final Recon. MSE | Runtime (3 seeds, this machine) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `k24_l3` *(reused from E4)* | `13,824` | `0.2402 ± 0.0478` [`0.0957`] | `0.7598 ± 0.0478` [`0.0957`] | `1.0000 ± 0.0000` [`0.0000`] | `0.9527 ± 0.0193` [`0.0362`] | `0.5799 ± 0.0033` [`0.0066`] | `345.3 s` *(reused)* |
+| `k48_l3` | `110,592` | `0.4121 ± 0.0195` [`0.0347`] | `0.5879 ± 0.0195` [`0.0347`] | `1.0000 ± 0.0000` [`0.0000`] | `0.9678 ± 0.0038` [`0.0067`] | `0.4881 ± 0.0026` [`0.0051`] | `663.3 s` |
+| `k24_l4` | `331,776` | `0.4438 ± 0.0575` [`0.1133`] | `0.5562 ± 0.0575` [`0.1133`] | `1.0000 ± 0.0000` [`0.0000`] | `0.9527 ± 0.0193` [`0.0362`] | `0.5389 ± 0.0025` [`0.0050`] | `454.6 s` |
+
+#### Pairwise Seed Stability — Adjusted Rand Index (Mean ± Std [Min, Max], 3 seed pairs)
+
+| Config | `prefix_1` ARI | `full_base` ARI |
+| --- | --- | --- |
+| `k24_l3` *(reused from E4, len 3)* | `0.5293 ± 0.0416` [`0.4912`, `0.5737`] | `0.3689 ± 0.0083` [`0.3641`, `0.3785`] |
+| `k48_l3` *(len 3)* | `0.5273 ± 0.0089` [`0.5197`, `0.5371`] | `0.3593 ± 0.0215` [`0.3375`, `0.3804`] |
+| `k24_l4` *(len 4)* | `0.5293 ± 0.0416` [`0.4912`, `0.5737`] | `0.3229 ± 0.0160` [`0.3106`, `0.3410`] |
+
+**Reading E5 accurately (descriptive only):** Increasing code-space capacity raised mean uniqueness via both routes on these vectors (`0.2402 -> 0.4121` for `k48_l3` and `0.2402 -> 0.4438` for `k24_l4`), with adding a level (`k24_l4`) meeting the preregistered `+0.20` threshold (`+0.2036`) while doubling `K` (`k48_l3`) fell short (`+0.1719`), **falsifying** the preregistered hypothesis. Final reconstruction MSE moved the other way: `k48_l3` achieved lower MSE (`0.4881`) than `k24_l4` (`0.5389`, vs. baseline `0.5799`), and `k48_l3` had a narrower uniqueness range across the 3 seeds (`0.0347`) than `k24_l4` (`0.1133`) or `k24_l3` (`0.0957`). Cross-seed `prefix_1` ARI was virtually unchanged (`0.5293`, `0.5273`, `0.5293`; `k24_l4` shares `k24_l3`'s level-0 fit for identical seeds), while `full_base` ARI was lower at `L=4` (`0.3229` vs. `0.3689` baseline and `0.3593` for `k48_l3`). These results are descriptive of this specific run only: do not treat them as a general law about width vs. depth, and they do not prove the semantic-cluster explanation floated after E4.
+
+- **E5 Limitations:** Single corpus (CLINC150 `val`, `3,000` short utterances), single dense neural embedding model (`all-MiniLM-L6-v2`, `384`-dim), small seed count (`3` seeds `0, 1, 2`, yielding only `3` pairwise ARI comparisons per configuration), baseline `K=24, L=3` reused from E4 rather than rerun, no downstream retrieval model trained and no Recall@K, NDCG@K, or MRR@K claim. Replication and resource-evidence check only; cross-seed assignment churn is not claimed as a novel theme.
+
 ## Next Steps
 
-1. Run a codebook-size sweep (varying `K` and `L`) on the cached `all-MiniLM-L6-v2` embeddings to test the hypothesis that E4's low uniqueness and wider uniqueness range stem from tight semantic clusters at small fixed `K=24, L=3`.
+1. Expand capacity and stability checks across additional corpora, embedding models, and larger seed counts before drawing any broader conclusions about `K` vs. `L` tradeoffs.
 2. If downstream training is added in future work, test whether cross-seed assignment churn affects seq2seq training convergence or checkpoint compatibility under identical aggregate diagnostics.

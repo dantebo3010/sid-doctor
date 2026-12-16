@@ -1,0 +1,623 @@
+{
+  "experiment": "E5",
+  "question": "Does increasing RK-Means code-space capacity (wider K=48 L=3 or deeper K=24 L=4) substantially raise uniqueness on dense neural embeddings (all-MiniLM-L6-v2 on CLINC150 val) relative to E4's K=24 L=3 baseline, and how does it affect cross-seed ARI?",
+  "config": {
+    "source": "clinc150:val:all-MiniLM-L6-v2",
+    "n_items": 3000,
+    "dim": 384,
+    "tokenizer": "rkmeans",
+    "max_iter": 20,
+    "seeds": [
+      0,
+      1,
+      2
+    ],
+    "baseline_config": "k24_l3",
+    "new_configs": [
+      "k48_l3",
+      "k24_l4"
+    ],
+    "capacity_configs": [
+      {
+        "name": "k24_l3",
+        "codebook_size": 24,
+        "levels": 3,
+        "id_space_size": 13824,
+        "reused": true
+      },
+      {
+        "name": "k48_l3",
+        "codebook_size": 48,
+        "levels": 3,
+        "id_space_size": 110592,
+        "reused": false
+      },
+      {
+        "name": "k24_l4",
+        "codebook_size": 24,
+        "levels": 4,
+        "id_space_size": 331776,
+        "reused": false
+      }
+    ]
+  },
+  "provenance": {
+    "reused_from_e4_results": "experiments/results/e4_clinc150_minilm.json",
+    "dataset": {
+      "dataset_name": "CLINC150, Larson et al. (2019), An Evaluation Dataset for Intent Classification and Out-of-Scope Prediction",
+      "authors_repo": "https://github.com/clinc/oos-eval/",
+      "license_name": "Creative Commons Attribution 3.0 Unported (CC BY 3.0)",
+      "license_url": "https://github.com/clinc/oos-eval/blob/master/LICENSE",
+      "download_url": "https://raw.githubusercontent.com/clinc/oos-eval/master/data/data_full.json",
+      "master_revision": "828f8093932c8fe6ca7936c3d2e52903b1c523de",
+      "github_blob_sha": "7a7b26c5f2dfbbf213f3e67d2dd0727e1af545aa",
+      "uci_citation": "CLINC150 [Dataset]. (2020). UCI Machine Learning Repository. https://doi.org/10.24432/C5MP58",
+      "expected_bytes": 2495390,
+      "observed_bytes": 2495390,
+      "size_matches_expected": true,
+      "sha256": "36923c3705a59e08fe9c3883d8bc2dd966ef93e22cb78ac41171782a698d56e0",
+      "split": "val",
+      "n_items": 3000,
+      "n_intents": 150,
+      "tokenizer_supervision": "unsupervised (intent labels used only for provenance/counts)",
+      "input_source": "cache:.cache/clinc150/data_full.json"
+    },
+    "model": {
+      "repo": "sentence-transformers/all-MiniLM-L6-v2",
+      "license": "Apache-2.0",
+      "revision": "1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+      "architecture": "Transformer + mean-token pooling + L2 normalize",
+      "pooling": "mean_tokens",
+      "l2_normalized": true,
+      "max_seq_length": 256,
+      "embedding_dim": 384,
+      "onnx_input_names": [
+        "input_ids",
+        "attention_mask",
+        "token_type_ids"
+      ],
+      "onnx_output_names": [
+        "last_hidden_state"
+      ],
+      "onnx_providers": [
+        "CPUExecutionProvider"
+      ]
+    },
+    "item_order_note": "Rows 0..2999 correspond 1-to-1 to parse_clinc150_split(raw, split='val') order (clinc150_val_00000..clinc150_val_02999) without deduplication or shuffling, identical to E1.",
+    "embeddings_created_utc": "2026-12-16T18:00:04.439004+00:00",
+    "embed_dependencies": {
+      "python": "3.12.3",
+      "numpy": "2.5.5",
+      "onnxruntime": "1.32.0",
+      "tokenizers": "1.0.0"
+    }
+  },
+  "hashes": {
+    "clinc150_data_full_json": {
+      "sha256": "36923c3705a59e08fe9c3883d8bc2dd966ef93e22cb78ac41171782a698d56e0",
+      "observed_bytes": 2495390
+    },
+    "model_onnx": {
+      "sha256": "6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452",
+      "observed_bytes": 90405214,
+      "expected_bytes": 90405214,
+      "size_matches_expected": true
+    },
+    "tokenizer_json": {
+      "sha256": "be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037",
+      "observed_bytes": 466247
+    },
+    "embeddings_npy": {
+      "filename": "clinc150_val_minilm_l6_v2.npy",
+      "sha256": "1127bec5fcf291801c1611ea33a05bf930eb852f22b007ee1537570bd01ee929",
+      "observed_bytes": 4608128,
+      "sha256_matches_e4": true
+    },
+    "metadata_json": {
+      "filename": "clinc150_val_minilm_l6_v2.meta.json",
+      "sha256": "019254bf2b2636e4a83abef168cf444696d40291971428c1e2a381ef4f1cd875",
+      "observed_bytes": 3242
+    },
+    "e4_results_json": {
+      "filename": "e4_clinc150_minilm.json",
+      "sha256": "180476ceba745d53c1262e3b98745258d16cf5c721701a683303d2d10d258507",
+      "observed_bytes": 29295
+    }
+  },
+  "embedding_validation": {
+    "n_items": 3000,
+    "dim": 384,
+    "all_finite": true,
+    "l2_normalized": true,
+    "norm_tolerance": 0.001,
+    "min_l2_norm": 0.9999998930433608,
+    "max_l2_norm": 1.0000000999779934,
+    "max_abs_norm_error": 1.0695663921200804e-07,
+    "sha256_verified": true,
+    "bytes_verified": true
+  },
+  "hypothesis": {
+    "status": "falsified",
+    "supported": false,
+    "baseline_config": "k24_l3",
+    "baseline_seeds": [
+      0,
+      1,
+      2
+    ],
+    "baseline_mean_uniqueness": 0.24022222222222223,
+    "uniqueness_gain_threshold": 0.2,
+    "required_mean_uniqueness": 0.44022222222222224,
+    "per_config": {
+      "k48_l3": {
+        "codebook_size": 48,
+        "levels": 3,
+        "id_space_size": 110592,
+        "mean_uniqueness": 0.4121111111111111,
+        "delta_vs_baseline": 0.17188888888888887,
+        "meets_threshold": false
+      },
+      "k24_l4": {
+        "codebook_size": 24,
+        "levels": 4,
+        "id_space_size": 331776,
+        "mean_uniqueness": 0.44377777777777777,
+        "delta_vs_baseline": 0.20355555555555555,
+        "meets_threshold": true
+      }
+    },
+    "conditions": {
+      "k48_l3_mean_uniqueness_ge_threshold": false,
+      "k24_l4_mean_uniqueness_ge_threshold": true
+    }
+  },
+  "configs": {
+    "k24_l3": {
+      "codebook_size": 24,
+      "levels": 3,
+      "id_space_size": 13824,
+      "max_iter": 20,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "reused": true,
+      "reused_from": "experiments/results/e4_clinc150_minilm.json",
+      "runs": [
+        {
+          "n_items": 3000,
+          "unique_base_codes": 577,
+          "uniqueness": 0.19233333333333333,
+          "pre_suffix_collision_rate": 0.8076666666666666,
+          "mean_codebook_utilization": 1.0,
+          "level0_normalized_entropy": 0.9384765944317177,
+          "final_reconstruction_mse": 0.5830504450908194,
+          "runtime_ms": 112173.37,
+          "seed": 0
+        },
+        {
+          "n_items": 3000,
+          "unique_base_codes": 721,
+          "uniqueness": 0.24033333333333334,
+          "pre_suffix_collision_rate": 0.7596666666666667,
+          "mean_codebook_utilization": 1.0,
+          "level0_normalized_entropy": 0.9449530436039727,
+          "final_reconstruction_mse": 0.580051984927865,
+          "runtime_ms": 116947.65,
+          "seed": 1
+        },
+        {
+          "n_items": 3000,
+          "unique_base_codes": 864,
+          "uniqueness": 0.288,
+          "pre_suffix_collision_rate": 0.712,
+          "mean_codebook_utilization": 1.0,
+          "level0_normalized_entropy": 0.9747181414965801,
+          "final_reconstruction_mse": 0.576448896971142,
+          "runtime_ms": 116153.5,
+          "seed": 2
+        }
+      ],
+      "metrics_summary": {
+        "uniqueness": {
+          "mean": 0.24022222222222223,
+          "std": 0.04783343011991756,
+          "min": 0.19233333333333333,
+          "max": 0.288,
+          "range": 0.09566666666666665
+        },
+        "pre_suffix_collision_rate": {
+          "mean": 0.7597777777777778,
+          "std": 0.04783343011991757,
+          "min": 0.712,
+          "max": 0.8076666666666666,
+          "range": 0.09566666666666668
+        },
+        "mean_codebook_utilization": {
+          "mean": 1.0,
+          "std": 0.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0
+        },
+        "level0_normalized_entropy": {
+          "mean": 0.9527159265107569,
+          "std": 0.01932767954727079,
+          "min": 0.9384765944317177,
+          "max": 0.9747181414965801,
+          "range": 0.03624154706486238
+        },
+        "final_reconstruction_mse": {
+          "mean": 0.5798504423299421,
+          "std": 0.0033053855990167256,
+          "min": 0.576448896971142,
+          "max": 0.5830504450908194,
+          "range": 0.006601548119677392
+        }
+      },
+      "stability_ari": {
+        "prefix_1": {
+          "prefix_len": 1,
+          "n_pairs": 3,
+          "summary": {
+            "mean": 0.5293358252710653,
+            "std": 0.041621910784077364,
+            "min": 0.4911875382721698,
+            "max": 0.5737262600985319,
+            "range": 0.08253872182636207
+          },
+          "pairs": [
+            {
+              "seed_a": 0,
+              "seed_b": 1,
+              "ari": 0.5230936774424942
+            },
+            {
+              "seed_a": 0,
+              "seed_b": 2,
+              "ari": 0.4911875382721698
+            },
+            {
+              "seed_a": 1,
+              "seed_b": 2,
+              "ari": 0.5737262600985319
+            }
+          ]
+        },
+        "full_base": {
+          "prefix_len": 3,
+          "n_pairs": 3,
+          "summary": {
+            "mean": 0.36892122890375334,
+            "std": 0.008337321224241882,
+            "min": 0.36406073043181303,
+            "max": 0.3785481851053706,
+            "range": 0.014487454673557554
+          },
+          "pairs": [
+            {
+              "seed_a": 0,
+              "seed_b": 1,
+              "ari": 0.36415477117407635
+            },
+            {
+              "seed_a": 0,
+              "seed_b": 2,
+              "ari": 0.36406073043181303
+            },
+            {
+              "seed_a": 1,
+              "seed_b": 2,
+              "ari": 0.3785481851053706
+            }
+          ]
+        }
+      },
+      "total_runtime_ms": 345274.52
+    },
+    "k48_l3": {
+      "codebook_size": 48,
+      "levels": 3,
+      "id_space_size": 110592,
+      "max_iter": 20,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "reused": false,
+      "runs": [
+        {
+          "n_items": 3000,
+          "unique_base_codes": 1267,
+          "uniqueness": 0.42233333333333334,
+          "pre_suffix_collision_rate": 0.5776666666666667,
+          "mean_codebook_utilization": 1.0,
+          "level0_normalized_entropy": 0.9654994278515286,
+          "final_reconstruction_mse": 0.49078796956897575,
+          "runtime_ms": 214154.87,
+          "seed": 0
+        },
+        {
+          "n_items": 3000,
+          "unique_base_codes": 1273,
+          "uniqueness": 0.42433333333333334,
+          "pre_suffix_collision_rate": 0.5756666666666667,
+          "mean_codebook_utilization": 1.0,
+          "level0_normalized_entropy": 0.9657945923931451,
+          "final_reconstruction_mse": 0.4879207560922275,
+          "runtime_ms": 227311.97,
+          "seed": 1
+        },
+        {
+          "n_items": 3000,
+          "unique_base_codes": 1169,
+          "uniqueness": 0.38966666666666666,
+          "pre_suffix_collision_rate": 0.6103333333333333,
+          "mean_codebook_utilization": 1.0,
+          "level0_normalized_entropy": 0.9721761977660349,
+          "final_reconstruction_mse": 0.48564209645212425,
+          "runtime_ms": 221808.5,
+          "seed": 2
+        }
+      ],
+      "metrics_summary": {
+        "uniqueness": {
+          "mean": 0.4121111111111111,
+          "std": 0.01946316559079779,
+          "min": 0.38966666666666666,
+          "max": 0.42433333333333334,
+          "range": 0.03466666666666668
+        },
+        "pre_suffix_collision_rate": {
+          "mean": 0.5878888888888888,
+          "std": 0.01946316559079776,
+          "min": 0.5756666666666667,
+          "max": 0.6103333333333333,
+          "range": 0.03466666666666662
+        },
+        "mean_codebook_utilization": {
+          "mean": 1.0,
+          "std": 0.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0
+        },
+        "level0_normalized_entropy": {
+          "mean": 0.9678234060035695,
+          "std": 0.003772516086406604,
+          "min": 0.9654994278515286,
+          "max": 0.9721761977660349,
+          "range": 0.006676769914506275
+        },
+        "final_reconstruction_mse": {
+          "mean": 0.4881169407044425,
+          "std": 0.0025785400588775407,
+          "min": 0.48564209645212425,
+          "max": 0.49078796956897575,
+          "range": 0.005145873116851496
+        }
+      },
+      "stability_ari": {
+        "prefix_1": {
+          "prefix_len": 1,
+          "n_pairs": 3,
+          "summary": {
+            "mean": 0.5273095501968428,
+            "std": 0.00888976653705787,
+            "min": 0.5196575140580921,
+            "max": 0.5370611658126124,
+            "range": 0.0174036517545203
+          },
+          "pairs": [
+            {
+              "seed_a": 0,
+              "seed_b": 1,
+              "ari": 0.5196575140580921
+            },
+            {
+              "seed_a": 0,
+              "seed_b": 2,
+              "ari": 0.5252099707198238
+            },
+            {
+              "seed_a": 1,
+              "seed_b": 2,
+              "ari": 0.5370611658126124
+            }
+          ]
+        },
+        "full_base": {
+          "prefix_len": 3,
+          "n_pairs": 3,
+          "summary": {
+            "mean": 0.3592947658032661,
+            "std": 0.021465495069686237,
+            "min": 0.3374797360900564,
+            "max": 0.38039275844776477,
+            "range": 0.042913022357708386
+          },
+          "pairs": [
+            {
+              "seed_a": 0,
+              "seed_b": 1,
+              "ari": 0.38039275844776477
+            },
+            {
+              "seed_a": 0,
+              "seed_b": 2,
+              "ari": 0.3600118028719771
+            },
+            {
+              "seed_a": 1,
+              "seed_b": 2,
+              "ari": 0.3374797360900564
+            }
+          ]
+        }
+      },
+      "total_runtime_ms": 663275.34
+    },
+    "k24_l4": {
+      "codebook_size": 24,
+      "levels": 4,
+      "id_space_size": 331776,
+      "max_iter": 20,
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "reused": false,
+      "runs": [
+        {
+          "n_items": 3000,
+          "unique_base_codes": 1144,
+          "uniqueness": 0.38133333333333336,
+          "pre_suffix_collision_rate": 0.6186666666666667,
+          "mean_codebook_utilization": 1.0,
+          "level0_normalized_entropy": 0.9384765944317177,
+          "final_reconstruction_mse": 0.5414339247249448,
+          "runtime_ms": 148594.25,
+          "seed": 0
+        },
+        {
+          "n_items": 3000,
+          "unique_base_codes": 1484,
+          "uniqueness": 0.49466666666666664,
+          "pre_suffix_collision_rate": 0.5053333333333333,
+          "mean_codebook_utilization": 1.0,
+          "level0_normalized_entropy": 0.9449530436039727,
+          "final_reconstruction_mse": 0.536450680576279,
+          "runtime_ms": 153218.89,
+          "seed": 1
+        },
+        {
+          "n_items": 3000,
+          "unique_base_codes": 1366,
+          "uniqueness": 0.4553333333333333,
+          "pre_suffix_collision_rate": 0.5446666666666666,
+          "mean_codebook_utilization": 1.0,
+          "level0_normalized_entropy": 0.9747181414965801,
+          "final_reconstruction_mse": 0.5389192868746283,
+          "runtime_ms": 152737.48,
+          "seed": 2
+        }
+      ],
+      "metrics_summary": {
+        "uniqueness": {
+          "mean": 0.44377777777777777,
+          "std": 0.05754354228981091,
+          "min": 0.38133333333333336,
+          "max": 0.49466666666666664,
+          "range": 0.11333333333333329
+        },
+        "pre_suffix_collision_rate": {
+          "mean": 0.5562222222222223,
+          "std": 0.05754354228981097,
+          "min": 0.5053333333333333,
+          "max": 0.6186666666666667,
+          "range": 0.1133333333333334
+        },
+        "mean_codebook_utilization": {
+          "mean": 1.0,
+          "std": 0.0,
+          "min": 1.0,
+          "max": 1.0,
+          "range": 0.0
+        },
+        "level0_normalized_entropy": {
+          "mean": 0.9527159265107569,
+          "std": 0.01932767954727079,
+          "min": 0.9384765944317177,
+          "max": 0.9747181414965801,
+          "range": 0.03624154706486238
+        },
+        "final_reconstruction_mse": {
+          "mean": 0.538934630725284,
+          "std": 0.0024916575078886127,
+          "min": 0.536450680576279,
+          "max": 0.5414339247249448,
+          "range": 0.0049832441486658
+        }
+      },
+      "stability_ari": {
+        "prefix_1": {
+          "prefix_len": 1,
+          "n_pairs": 3,
+          "summary": {
+            "mean": 0.5293358252710653,
+            "std": 0.041621910784077364,
+            "min": 0.4911875382721698,
+            "max": 0.5737262600985319,
+            "range": 0.08253872182636207
+          },
+          "pairs": [
+            {
+              "seed_a": 0,
+              "seed_b": 1,
+              "ari": 0.5230936774424942
+            },
+            {
+              "seed_a": 0,
+              "seed_b": 2,
+              "ari": 0.4911875382721698
+            },
+            {
+              "seed_a": 1,
+              "seed_b": 2,
+              "ari": 0.5737262600985319
+            }
+          ]
+        },
+        "full_base": {
+          "prefix_len": 4,
+          "n_pairs": 3,
+          "summary": {
+            "mean": 0.32290570799500046,
+            "std": 0.016035493971144354,
+            "min": 0.3106134899739065,
+            "max": 0.3410440269349152,
+            "range": 0.030430536961008725
+          },
+          "pairs": [
+            {
+              "seed_a": 0,
+              "seed_b": 1,
+              "ari": 0.31705960707617975
+            },
+            {
+              "seed_a": 0,
+              "seed_b": 2,
+              "ari": 0.3106134899739065
+            },
+            {
+              "seed_a": 1,
+              "seed_b": 2,
+              "ari": 0.3410440269349152
+            }
+          ]
+        }
+      },
+      "total_runtime_ms": 454550.62
+    }
+  },
+  "runtimes_ms": {
+    "new_fits_ms": 1117887.51,
+    "by_new_config_ms": {
+      "k48_l3": 663275.34,
+      "k24_l4": 454550.62
+    },
+    "reused_baseline_e4_ms": 345274.52
+  },
+  "total_runtime_ms": 1117887.51,
+  "limitations": [
+    "Single corpus only: CLINC150 val split (3,000 short utterances).",
+    "Single dense neural embedding model only: sentence-transformers/all-MiniLM-L6-v2 (384-dim).",
+    "Small seed count: 3 seeds (0, 1, 2), yielding 3 pairwise ARI comparisons per configuration.",
+    "No downstream retrieval model is trained and no Recall@K, NDCG@K, or MRR@K claim is made.",
+    "Replication and resource-evidence check only; cross-seed assignment churn is not claimed as a novel theme.",
+    "Baseline K=24, L=3 (seeds 0, 1, 2) is reused from experiments/results/e4_clinc150_minilm.json rather than rerun."
+  ]
+}
