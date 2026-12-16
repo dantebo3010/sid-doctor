@@ -1,4 +1,4 @@
-"""Tests for synthetic embedding generation and JSON/JSONL/CSV/TSV/NPY import."""
+"""Tests for synthetic embedding generation and JSON/JSONL/CSV/TSV/NPY/NPZ import."""
 
 from __future__ import annotations
 
@@ -7,8 +7,12 @@ import math
 import struct
 import tempfile
 import unittest
+import warnings
+import zipfile
 from pathlib import Path
+from unittest import mock
 
+from sid_doctor import data
 from sid_doctor.data import (
     MAX_CLUSTERS,
     MAX_DIM,
@@ -692,6 +696,347 @@ class TestItemIds(unittest.TestCase):
                     with self.assertRaises(ValueError) as ctx:
                         apply_item_ids(ds_c, ["sku-1", "sku-2"])
                     self.assertIn("already contains explicit item IDs", str(ctx.exception))
+
+
+def _make_unicode_npy_bytes(strings: list[str], *, width: int, endian: str = "<") -> bytes:
+    codec = "utf-32-le" if endian == "<" else "utf-32-be"
+    payload = b"".join(s.ljust(width, "\x00").encode(codec) for s in strings)
+    return _make_npy_bytes(descr=f"{endian}U{width}", shape=(len(strings),), payload=payload)
+
+
+def _make_bytes_npy_bytes(items: list[bytes], *, width: int) -> bytes:
+    payload = b"".join(b.ljust(width, b"\x00") for b in items)
+    return _make_npy_bytes(descr=f"|S{width}", shape=(len(items),), payload=payload)
+
+
+def _write_npz(
+    path: Path,
+    members: list[tuple[str, bytes]],
+    *,
+    compression: int = zipfile.ZIP_STORED,
+) -> Path:
+    with zipfile.ZipFile(path, "w", compression=compression) as zf:
+        for name, raw in members:
+            zf.writestr(name, raw)
+    return path
+
+
+class TestNpzImport(unittest.TestCase):
+    def test_load_embeddings_npz_happy_paths(self) -> None:
+        emb_raw = _make_npy_bytes(
+            descr="<f4",
+            shape=(3, 2),
+            payload=struct.pack("<6f", 1.0, 2.0, 3.0, 4.0, 5.0, 6.0),
+        )
+        codes_raw = _make_npy_bytes(
+            descr="<i4",
+            shape=(3, 2),
+            payload=struct.pack("<6i", 0, 1, 1, 0, 2, 1),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            # STORED primary embeddings.npy (positional)
+            p_stored = _write_npz(
+                Path(tmp) / "emb_stored.npz",
+                [("embeddings.npy", emb_raw)],
+                compression=zipfile.ZIP_STORED,
+            )
+            ds = load_embeddings(p_stored)
+            self.assertEqual(ds.source, "npz:emb_stored.npz")
+            self.assertFalse(ds.has_explicit_ids)
+            self.assertEqual(ds.item_ids, ["item_00000", "item_00001", "item_00002"])
+            self.assertEqual(ds.vectors, [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+            # Positional .npz accepts apply_item_ids
+            labeled = apply_item_ids(ds, ["sku-a", "sku-b", "sku-c"])
+            self.assertEqual(labeled.item_ids, ["sku-a", "sku-b", "sku-c"])
+            self.assertTrue(labeled.has_explicit_ids)
+
+            # DEFLATED single-member fallback (arr_0.npy)
+            p_single = _write_npz(
+                Path(tmp) / "single.npz",
+                [("arr_0.npy", emb_raw)],
+                compression=zipfile.ZIP_DEFLATED,
+            )
+            ds_single = load_embeddings(p_single)
+            self.assertEqual(ds_single.source, "npz:single.npz")
+            self.assertFalse(ds_single.has_explicit_ids)
+            self.assertEqual(ds_single.vectors, [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+
+            # Single non-ids member fallback with optional ids.npy (arr_0.npy + ids.npy)
+            ids_u_le = _make_unicode_npy_bytes(["doc-1", "café", "doc-3"], width=6, endian="<")
+            p_single_ids = _write_npz(
+                Path(tmp) / "single_with_ids.npz",
+                [("arr_0.npy", emb_raw), ("ids.npy", ids_u_le)],
+                compression=zipfile.ZIP_DEFLATED,
+            )
+            ds_single_ids = load_embeddings(p_single_ids)
+            self.assertEqual(ds_single_ids.source, "npz:single_with_ids.npz")
+            self.assertTrue(ds_single_ids.has_explicit_ids)
+            self.assertEqual(ds_single_ids.item_ids, ["doc-1", "café", "doc-3"])
+            self.assertEqual(ds_single_ids.vectors, [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+            with self.assertRaises(ValueError) as ctx:
+                apply_item_ids(ds_single_ids, ["x", "y", "z"])
+            self.assertIn("already contains explicit item IDs", str(ctx.exception))
+
+            # embeddings.npy + Unicode <U ids.npy (+ extra .npy member codes.npy)
+            p_u = _write_npz(
+                Path(tmp) / "with_u_ids.npz",
+                [("embeddings.npy", emb_raw), ("ids.npy", ids_u_le), ("codes.npy", codes_raw)],
+                compression=zipfile.ZIP_DEFLATED,
+            )
+            ds_u = load_embeddings(p_u)
+            self.assertTrue(ds_u.has_explicit_ids)
+            self.assertEqual(ds_u.item_ids, ["doc-1", "café", "doc-3"])
+            # Explicit ids.npy inside .npz rejects apply_item_ids conflict
+            with self.assertRaises(ValueError) as ctx:
+                apply_item_ids(ds_u, ["x", "y", "z"])
+            self.assertIn("already contains explicit item IDs", str(ctx.exception))
+
+            # Big-endian Unicode >U ids.npy and fixed-width UTF-8 bytes |S ids.npy
+            ids_u_be = _make_unicode_npy_bytes(["a", "b", "c"], width=4, endian=">")
+            p_be = _write_npz(
+                Path(tmp) / "with_be_u.npz",
+                [("embeddings.npy", emb_raw), ("ids.npy", ids_u_be)],
+            )
+            self.assertEqual(load_embeddings(p_be).item_ids, ["a", "b", "c"])
+
+            ids_s = _make_bytes_npy_bytes([b"sku-1", "café".encode("utf-8"), b"sku-3"], width=8)
+            p_s = _write_npz(
+                Path(tmp) / "with_s_ids.npz",
+                [("embeddings.npy", emb_raw), ("ids.npy", ids_s)],
+            )
+            self.assertEqual(load_embeddings(p_s).item_ids, ["sku-1", "café", "sku-3"])
+
+    def test_reject_missing_ambiguous_and_extra_non_npy_members(self) -> None:
+        emb_raw = _make_npy_bytes(
+            descr="<f4", shape=(2, 2), payload=struct.pack("<4f", 1.0, 2.0, 3.0, 4.0)
+        )
+        ids_raw = _make_unicode_npy_bytes(["a", "b"], width=4)
+        with tempfile.TemporaryDirectory() as tmp:
+            cases = [
+                ("empty.npz", [], "Empty .npz"),
+                ("only_ids.npz", [("ids.npy", ids_raw)], "contains only 'ids.npy'"),
+                ("ambiguous.npz", [("a.npy", emb_raw), ("b.npy", emb_raw)], "Ambiguous"),
+                (
+                    "ambiguous_with_ids.npz",
+                    [("a.npy", emb_raw), ("b.npy", emb_raw), ("ids.npy", ids_raw)],
+                    "Ambiguous",
+                ),
+                ("extra_txt.npz", [("embeddings.npy", emb_raw), ("readme.txt", b"hi")], "non-.npy"),
+                ("dot_npy.npz", [(".npy", emb_raw)], "non-.npy"),
+            ]
+            for filename, members, expected_substr in cases:
+                with self.subTest(case=filename):
+                    p = _write_npz(Path(tmp) / filename, members)
+                    with self.assertRaises(ValueError) as ctx:
+                        load_embeddings(p)
+                    self.assertIn(expected_substr, str(ctx.exception))
+
+    def test_reject_unsafe_names_duplicates_compression_and_encryption(self) -> None:
+        emb_raw = _make_npy_bytes(
+            descr="<f4", shape=(2, 2), payload=struct.pack("<4f", 1.0, 2.0, 3.0, 4.0)
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            unsafe_cases = [
+                ("abs.npz", "/embeddings.npy", "absolute"),
+                ("parent.npz", "../embeddings.npy", "parent-directory"),
+                ("nested_parent.npz", "a/../embeddings.npy", "parent-directory"),
+                ("backslash.npz", r"dir\embeddings.npy", "backslash"),
+                ("nested.npz", "sub/embeddings.npy", "nested"),
+                ("drive.npz", "C:embeddings.npy", "drive-qualified"),
+                ("dir_entry.npz", "dir/", "directory"),
+            ]
+            for filename, member_name, expected_substr in unsafe_cases:
+                with self.subTest(case=filename):
+                    p = _write_npz(Path(tmp) / filename, [(member_name, emb_raw)])
+                    with self.assertRaises(ValueError) as ctx:
+                        load_embeddings(p)
+                    self.assertIn(expected_substr, str(ctx.exception))
+
+            # Duplicate member name
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                p_dup = _write_npz(
+                    Path(tmp) / "dup.npz",
+                    [("embeddings.npy", emb_raw), ("embeddings.npy", emb_raw)],
+                )
+            with self.assertRaises(ValueError) as ctx:
+                load_embeddings(p_dup)
+            self.assertIn("Duplicate member", str(ctx.exception))
+
+            # Unsupported compression method (e.g., BZIP2 = 12)
+            p_comp = Path(tmp) / "bzip2.npz"
+            with zipfile.ZipFile(p_comp, "w", compression=zipfile.ZIP_BZIP2) as zf:
+                zf.writestr("embeddings.npy", emb_raw)
+            with self.assertRaises(ValueError) as ctx:
+                load_embeddings(p_comp)
+            self.assertIn("Unsupported compression", str(ctx.exception))
+
+            # Encrypted flag set on ZipInfo
+            p_enc = _write_npz(Path(tmp) / "enc.npz", [("embeddings.npy", emb_raw)])
+            with mock.patch.object(
+                zipfile.ZipFile,
+                "infolist",
+                autospec=True,
+                side_effect=lambda self_zf: [
+                    setattr(info, "flag_bits", info.flag_bits | 0x1) or info
+                    for info in zipfile.ZipFile.infolist.__wrapped__(self_zf)  # type: ignore[attr-defined]
+                ]
+                if hasattr(zipfile.ZipFile.infolist, "__wrapped__")
+                else [
+                    type(
+                        "FakeInfo",
+                        (),
+                        {
+                            "filename": "embeddings.npy",
+                            "is_dir": lambda self_: False,
+                            "flag_bits": 0x1,
+                            "compress_type": zipfile.ZIP_STORED,
+                            "file_size": len(emb_raw),
+                        },
+                    )()
+                ],
+            ):
+                with self.assertRaises(ValueError) as ctx:
+                    load_embeddings(p_enc)
+                self.assertIn("Encrypted member", str(ctx.exception))
+
+    def test_reject_member_count_and_size_caps_including_bounded_read(self) -> None:
+        emb_raw = _make_npy_bytes(
+            descr="<f4", shape=(2, 2), payload=struct.pack("<4f", 1.0, 2.0, 3.0, 4.0)
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            # Excessive member count
+            p_many = _write_npz(
+                Path(tmp) / "many.npz",
+                [("embeddings.npy", emb_raw)] + [(f"extra_{i}.npy", emb_raw) for i in range(4)],
+            )
+            with mock.patch.object(data, "MAX_NPZ_MEMBERS", 3):
+                with self.assertRaises(ValueError) as ctx:
+                    load_embeddings(p_many)
+                self.assertIn("MAX_NPZ_MEMBERS=3", str(ctx.exception))
+
+            # Declared individual size cap
+            p_one = _write_npz(Path(tmp) / "one.npz", [("embeddings.npy", emb_raw)])
+            with mock.patch.object(data, "MAX_NPZ_MEMBER_BYTES", len(emb_raw) - 1):
+                with self.assertRaises(ValueError) as ctx:
+                    load_embeddings(p_one)
+                self.assertIn("MAX_NPZ_MEMBER_BYTES", str(ctx.exception))
+
+            # Declared total size cap
+            ids_raw = _make_unicode_npy_bytes(["a", "b"], width=4)
+            p_two = _write_npz(
+                Path(tmp) / "two.npz",
+                [("embeddings.npy", emb_raw), ("ids.npy", ids_raw)],
+            )
+            with mock.patch.object(
+                data, "MAX_NPZ_TOTAL_BYTES", len(emb_raw) + len(ids_raw) - 1
+            ):
+                with self.assertRaises(ValueError) as ctx:
+                    load_embeddings(p_two)
+                self.assertIn("MAX_NPZ_TOTAL_BYTES", str(ctx.exception))
+
+            # Bounded read guards against spoofed info.file_size (zip bomb)
+            p_bomb = _write_npz(
+                Path(tmp) / "bomb.npz",
+                [("embeddings.npy", b"\x00" * 4096)],
+                compression=zipfile.ZIP_DEFLATED,
+            )
+            with zipfile.ZipFile(p_bomb, "r") as zf:
+                info = zf.infolist()[0]
+                with self.assertRaises(ValueError) as ctx:
+                    data._read_zip_member_bounded(
+                        zf, info, max_bytes=128, archive_name="bomb.npz"
+                    )
+                self.assertIn("exceeds uncompressed size cap", str(ctx.exception))
+
+            # MAX_ITEMS and MAX_DIM enforced inside .npz
+            p_cap = _write_npz(
+                Path(tmp) / "cap_items.npz",
+                [("embeddings.npy", _make_npy_bytes(descr="<f4", shape=(MAX_ITEMS + 1, 2), payload=b""))],
+            )
+            with self.assertRaises(ValueError) as ctx:
+                load_embeddings(p_cap)
+            self.assertIn("MAX_ITEMS", str(ctx.exception))
+
+    def test_reject_object_pickle_corrupt_zip_and_bad_ids_npy(self) -> None:
+        emb_raw = _make_npy_bytes(
+            descr="<f4", shape=(2, 2), payload=struct.pack("<4f", 1.0, 2.0, 3.0, 4.0)
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            cases = [
+                (
+                    "obj_emb.npz",
+                    [("embeddings.npy", _make_npy_bytes(descr="|O", shape=(2, 2), payload=b"\x00" * 16))],
+                    "Object/pickle",
+                ),
+                (
+                    "obj_ids.npz",
+                    [
+                        ("embeddings.npy", emb_raw),
+                        ("ids.npy", _make_npy_bytes(descr="|O", shape=(2,), payload=b"\x00" * 16)),
+                    ],
+                    "Object/pickle",
+                ),
+                (
+                    "int_ids.npz",
+                    [
+                        ("embeddings.npy", emb_raw),
+                        ("ids.npy", _make_npy_bytes(descr="<i4", shape=(2,), payload=struct.pack("<2i", 1, 2))),
+                    ],
+                    "Unsupported .npy dtype",
+                ),
+                (
+                    "2d_ids.npz",
+                    [
+                        ("embeddings.npy", emb_raw),
+                        ("ids.npy", _make_npy_bytes(descr="<U2", shape=(2, 1), payload="ab".encode("utf-32-le") * 2)),
+                    ],
+                    "1-D",
+                ),
+                (
+                    "mismatch_ids.npz",
+                    [("embeddings.npy", emb_raw), ("ids.npy", _make_unicode_npy_bytes(["a"], width=4))],
+                    "mismatch",
+                ),
+                (
+                    "dup_ids.npz",
+                    [("embeddings.npy", emb_raw), ("ids.npy", _make_unicode_npy_bytes(["a", "a"], width=4))],
+                    "Duplicate",
+                ),
+                (
+                    "empty_id.npz",
+                    [("embeddings.npy", emb_raw), ("ids.npy", _make_unicode_npy_bytes(["a", "   "], width=4))],
+                    "Empty or whitespace-only",
+                ),
+                (
+                    "nul_id.npz",
+                    [("embeddings.npy", emb_raw), ("ids.npy", _make_unicode_npy_bytes(["a\x00b", "c"], width=4))],
+                    "embedded NUL",
+                ),
+                (
+                    "bad_utf8_ids.npz",
+                    [("embeddings.npy", emb_raw), ("ids.npy", _make_bytes_npy_bytes([b"ok", b"\xff\xfe"], width=4))],
+                    "UTF-8",
+                ),
+                (
+                    "truncated_npy_in_zip.npz",
+                    [("embeddings.npy", emb_raw[:-4])],
+                    "Truncated .npy",
+                ),
+            ]
+            for filename, members, expected_substr in cases:
+                with self.subTest(case=filename):
+                    p = _write_npz(Path(tmp) / filename, members)
+                    with self.assertRaises(ValueError) as ctx:
+                        load_embeddings(p)
+                    self.assertIn(expected_substr, str(ctx.exception))
+
+            # Corrupt / truncated zip file
+            p_bad = Path(tmp) / "corrupt.npz"
+            p_bad.write_bytes(b"PK\x03\x04not_a_valid_zip")
+            with self.assertRaises(ValueError) as ctx:
+                load_embeddings(p_bad)
+            self.assertIn("Invalid or corrupt .npz", str(ctx.exception))
 
 
 if __name__ == "__main__":

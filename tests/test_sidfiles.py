@@ -6,6 +6,8 @@ import json
 import struct
 import tempfile
 import unittest
+import warnings
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -812,6 +814,208 @@ class TestSidItemIdSidecar(unittest.TestCase):
 
                 with self.assertRaises(ValueError) as ctx:
                     load_sids(p_npy3, ids_path=p_json4)
+                self.assertIn("MAX_SID_ITEMS=3", str(ctx.exception))
+
+
+def _write_npz(
+    path: Path,
+    members: list[tuple[str, bytes]],
+    *,
+    compression: int = zipfile.ZIP_STORED,
+) -> Path:
+    with zipfile.ZipFile(path, "w", compression=compression) as zf:
+        for name, raw in members:
+            zf.writestr(name, raw)
+    return path
+
+
+def _make_unicode_npy(strings: list[str], *, width: int) -> bytes:
+    payload = b"".join(s.ljust(width, "\x00").encode("utf-32-le") for s in strings)
+    return _make_npy_bytes(descr=f"<U{width}", shape=(len(strings),), payload=payload)
+
+
+def _make_bytes_npy(items: list[bytes], *, width: int) -> bytes:
+    payload = b"".join(b.ljust(width, b"\x00") for b in items)
+    return _make_npy_bytes(descr=f"|S{width}", shape=(len(items),), payload=payload)
+
+
+class TestNpzSids(unittest.TestCase):
+    def test_load_sids_npz_happy_paths_and_sidecar_interaction(self) -> None:
+        codes_raw = _make_npy_bytes(
+            descr="<i4",
+            shape=(3, 2),
+            payload=struct.pack("<6i", 0, 1, 2, 3, 0, 1),
+        )
+        emb_raw = _make_npy_bytes(
+            descr="<f4",
+            shape=(3, 2),
+            payload=struct.pack("<6f", 1.0, 2.0, 3.0, 4.0, 5.0, 6.0),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            # Primary codes.npy (STORED, positional)
+            p_codes = _write_npz(Path(tmp) / "codes.npz", [("codes.npy", codes_raw)])
+            cat = load_sids(p_codes)
+            self.assertEqual(cat.source, "npz:codes.npz")
+            self.assertFalse(cat.has_explicit_ids)
+            self.assertEqual(cat.item_ids, ["0", "1", "2"])
+            self.assertEqual(cat.codes, [(0, 1), (2, 3), (0, 1)])
+
+            # Positional .npz accepts --ids sidecar
+            p_ids_txt = Path(tmp) / "ids.txt"
+            p_ids_txt.write_text("sku-a\nsku-b\nsku-c\n", encoding="utf-8")
+            cat_side = load_sids(p_codes, ids_path=p_ids_txt)
+            self.assertTrue(cat_side.has_explicit_ids)
+            self.assertEqual(cat_side.item_ids, ["sku-a", "sku-b", "sku-c"])
+
+            # Single-member fallback (DEFLATED)
+            p_single = _write_npz(
+                Path(tmp) / "single.npz",
+                [("arr_0.npy", codes_raw)],
+                compression=zipfile.ZIP_DEFLATED,
+            )
+            cat_single = load_sids(p_single)
+            self.assertFalse(cat_single.has_explicit_ids)
+            self.assertEqual(cat_single.codes, [(0, 1), (2, 3), (0, 1)])
+
+            # Single non-ids member fallback with optional ids.npy (arr_0.npy + ids.npy)
+            p_single_ids = _write_npz(
+                Path(tmp) / "single_with_ids.npz",
+                [
+                    ("arr_0.npy", codes_raw),
+                    ("ids.npy", _make_unicode_npy(["item-a", "item-b", "item-c"], width=8)),
+                ],
+                compression=zipfile.ZIP_DEFLATED,
+            )
+            cat_single_ids = load_sids(p_single_ids)
+            self.assertTrue(cat_single_ids.has_explicit_ids)
+            self.assertEqual(cat_single_ids.item_ids, ["item-a", "item-b", "item-c"])
+            self.assertEqual(cat_single_ids.codes, [(0, 1), (2, 3), (0, 1)])
+            with self.assertRaises(ValueError) as ctx:
+                load_sids(p_single_ids, ids_path=p_ids_txt)
+            self.assertIn("already contains explicit item IDs", str(ctx.exception))
+
+            # codes.npy + Unicode ids.npy + extra embeddings.npy
+            p_with_ids = _write_npz(
+                Path(tmp) / "with_ids.npz",
+                [
+                    ("codes.npy", codes_raw),
+                    ("ids.npy", _make_unicode_npy(["item-a", "item-b", "item-c"], width=8)),
+                    ("embeddings.npy", emb_raw),
+                ],
+                compression=zipfile.ZIP_DEFLATED,
+            )
+            cat_ids = load_sids(p_with_ids)
+            self.assertTrue(cat_ids.has_explicit_ids)
+            self.assertEqual(cat_ids.item_ids, ["item-a", "item-b", "item-c"])
+            self.assertEqual(cat_ids.codes, [(0, 1), (2, 3), (0, 1)])
+
+            # Explicit ids.npy inside .npz rejects --ids sidecar conflict
+            with self.assertRaises(ValueError) as ctx:
+                load_sids(p_with_ids, ids_path=p_ids_txt)
+            self.assertIn("already contains explicit item IDs", str(ctx.exception))
+
+            # codes.npy + |S bytes ids.npy
+            p_bytes_ids = _write_npz(
+                Path(tmp) / "bytes_ids.npz",
+                [
+                    ("codes.npy", codes_raw),
+                    ("ids.npy", _make_bytes_npy([b"x1", b"x2", b"x3"], width=4)),
+                ],
+            )
+            self.assertEqual(load_sids(p_bytes_ids).item_ids, ["x1", "x2", "x3"])
+
+    def test_reject_invalid_npz_sids_and_caps(self) -> None:
+        from sid_doctor import data
+
+        codes_raw = _make_npy_bytes(
+            descr="<i4",
+            shape=(5, 2),
+            payload=struct.pack("<10i", 0, 1, 0, 2, 1, 0, 1, 1, 2, 0),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            cases = [
+                (
+                    "float_codes.npz",
+                    [("codes.npy", _make_npy_bytes(descr="<f4", shape=(2, 2), payload=struct.pack("<4f", 0.0, 1.0, 2.0, 3.0)))],
+                    "Floating-point",
+                ),
+                (
+                    "obj_codes.npz",
+                    [("codes.npy", _make_npy_bytes(descr="|O", shape=(2, 2), payload=b"\x00" * 16))],
+                    "Object/pickle",
+                ),
+                (
+                    "neg_codes.npz",
+                    [("codes.npy", _make_npy_bytes(descr="<i4", shape=(1, 2), payload=struct.pack("<2i", 0, -1)))],
+                    "Negative token",
+                ),
+                (
+                    "ambiguous.npz",
+                    [("a.npy", codes_raw), ("b.npy", codes_raw)],
+                    "Ambiguous",
+                ),
+                (
+                    "ambiguous_with_ids.npz",
+                    [
+                        ("a.npy", codes_raw),
+                        ("b.npy", codes_raw),
+                        ("ids.npy", _make_unicode_npy(["a", "b", "c", "d", "e"], width=4)),
+                    ],
+                    "Ambiguous",
+                ),
+                (
+                    "only_ids.npz",
+                    [("ids.npy", _make_unicode_npy(["a", "b"], width=4))],
+                    "contains only 'ids.npy'",
+                ),
+                (
+                    "unsafe_name.npz",
+                    [("../codes.npy", codes_raw)],
+                    "parent-directory",
+                ),
+                (
+                    "dup.npz",
+                    [("codes.npy", codes_raw), ("codes.npy", codes_raw)],
+                    "Duplicate member",
+                ),
+                (
+                    "mismatch_ids.npz",
+                    [("codes.npy", codes_raw), ("ids.npy", _make_unicode_npy(["a", "b"], width=4))],
+                    "mismatch",
+                ),
+            ]
+            for filename, members, expected_substr in cases:
+                with self.subTest(case=filename):
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", UserWarning)
+                        p = _write_npz(Path(tmp) / filename, members)
+                    with self.assertRaises(ValueError) as ctx:
+                        load_sids(p)
+                    self.assertIn(expected_substr, str(ctx.exception))
+
+            # Corrupt zip
+            p_corrupt = Path(tmp) / "corrupt.npz"
+            p_corrupt.write_bytes(b"not a zip")
+            with self.assertRaises(ValueError) as ctx:
+                load_sids(p_corrupt)
+            self.assertIn("Invalid or corrupt .npz", str(ctx.exception))
+
+            # Uses MAX_SID_ITEMS (not embedding data.MAX_ITEMS) for both codes.npy and ids.npy
+            p_five = _write_npz(
+                Path(tmp) / "five.npz",
+                [
+                    ("codes.npy", codes_raw),
+                    ("ids.npy", _make_unicode_npy([f"id-{i}" for i in range(5)], width=6)),
+                ],
+            )
+            with mock.patch.object(data, "MAX_ITEMS", 2):
+                cat = load_sids(p_five)
+            self.assertEqual(cat.n_items, 5)
+            self.assertEqual(cat.item_ids, ["id-0", "id-1", "id-2", "id-3", "id-4"])
+
+            with mock.patch.object(sidfiles, "MAX_SID_ITEMS", 3):
+                with self.assertRaises(ValueError) as ctx:
+                    load_sids(p_five)
                 self.assertIn("MAX_SID_ITEMS=3", str(ctx.exception))
 
 

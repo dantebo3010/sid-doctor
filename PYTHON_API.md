@@ -261,13 +261,13 @@ Load your own embeddings or pre-computed semantic IDs using stdlib-only parsers 
 ### Key Exports & Signatures
 
 - `load_embeddings(path) -> Dataset`
-  Loads `.npy` (2-D C-contiguous real numeric arrays, stdlib parser, no `numpy` required), `.json`, `.jsonl`/`.ndjson`, `.csv`, or `.tsv`. Safety caps: `50,000` items, `512` dims.
+  Loads `.npy` (2-D C-contiguous real numeric arrays, stdlib parser, no `numpy` required), `.npz` (in-memory stdlib `zipfile`, `embeddings.npy` or single `.npy` member, plus optional 1-D fixed-width Unicode/bytes `ids.npy`), `.json`, `.jsonl`/`.ndjson`, `.csv`, or `.tsv`. Safety caps: `50,000` items, `512` dims (`.npz`: `16` members, `256 MiB`/member, `512 MiB` total).
 - `load_item_ids(path, *, max_items=None, cap_name="MAX_ITEMS") -> list[str]`
   Loads external item IDs from a `.json` list of strings or a line-delimited text file (`max_items` defaults to `MAX_ITEMS=50,000`; SID sidecars pass `MAX_SID_ITEMS=2,000,000`).
 - `apply_item_ids(dataset, item_ids) -> Dataset`
   Attaches external IDs to a positional `Dataset` (`has_explicit_ids=False`), rejecting count mismatches, duplicates, or datasets that already have explicit IDs.
 - `load_sids(path, *, ids_path=None) -> SidCatalog`
-  Loads pre-computed semantic IDs from `.json`, `.jsonl`/`.ndjson`, `.csv`, or `.npy` (2-D C-contiguous non-negative integer array, stdlib parser, positional item IDs `"0"`, `"1"`, ...; safety cap `MAX_SID_ITEMS = 2_000_000`). Pass `ids_path` to attach a UTF-8 item-ID sidecar (plain text one ID per line or `.json` list of strings; row order must match the code rows) to positional `.npy` or JSON list-of-codes inputs without converting codes; explicit-ID files reject `ids_path`.
+  Loads pre-computed semantic IDs from `.json`, `.jsonl`/`.ndjson`, `.csv`, `.npy` (2-D C-contiguous non-negative integer array, stdlib parser, positional item IDs `"0"`, `"1"`, ...), or `.npz` (in-memory stdlib `zipfile`, `codes.npy` or single `.npy` member, plus optional 1-D fixed-width Unicode/bytes `ids.npy`; safety cap `MAX_SID_ITEMS = 2_000_000`, `.npz` archive caps `16` members, `256 MiB`/member, `512 MiB` total). Pass `ids_path` to attach a UTF-8 item-ID sidecar (plain text one ID per line or `.json` list of strings; row order must match the code rows) to positional `.npy`, `.npz` without `ids.npy`, or JSON list-of-codes inputs without converting codes; explicit-ID files (including `.npz` with `ids.npy`) reject `ids_path`.
 - `apply_sid_item_ids(catalog, item_ids) -> SidCatalog`
   Attaches external IDs to a positional `SidCatalog` (`has_explicit_ids=False`), rejecting count mismatches, duplicates, empty/whitespace/non-string IDs, or catalogs that already carry explicit IDs.
 - `export_sids_jsonl(item_ids, base_codes, path) -> Path`

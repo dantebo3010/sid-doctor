@@ -21,25 +21,45 @@ Supported formats (dispatched by file extension):
       string indices "0", "1", ... unless paired with an external item-ID
       sidecar (`ids_path` / `--ids`, UTF-8 plain text one-per-line or JSON
       list of strings, in the same row order as the code rows).
+- .npz:
+    * Uncompressed (`STORED`) or `DEFLATED` NumPy ZIP archive read strictly in
+      memory via stdlib `zipfile` (never extracted to disk; flat `.npy` members
+      only; rejects unsafe paths, duplicates, non-`.npy` members, encryption,
+      unsupported compression, member-count/size caps, and object/pickle dtypes).
+    * Primary member name: `codes.npy` (or accepted if the archive contains
+      exactly one `.npy` member other than `ids.npy`).
+    * Optional `ids.npy` member: 1-D fixed-width Unicode (`U`) or UTF-8 bytes
+      (`S`) array of unique non-empty item IDs matching the code row count;
+      sets `has_explicit_ids=True` (combining with `ids_path` / `--ids` is
+      rejected). When `ids.npy` is absent, positional IDs `"0"`, `"1"`, ... are
+      assigned and `ids_path` / `--ids` is accepted.
 """
 
 from __future__ import annotations
 
 import csv
+import io
 import json
 import struct
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
-from .data import _read_npy_2d, load_item_ids
+from .data import (
+    _NpyArray2D,
+    _read_npy_1d_strings_stream,
+    _read_npy_2d,
+    _read_npy_2d_stream,
+    _read_npz_members,
+    load_item_ids,
+)
 
 MAX_SID_ITEMS = 2_000_000
 
 ID_KEYS = ("id", "item_id")
 CODE_KEYS = ("sid", "semantic_id", "code", "codes")
 JSONL_EXTENSIONS = (".jsonl", ".ndjson")
-SUPPORTED_EXTENSIONS = (".json", ".jsonl", ".ndjson", ".csv", ".npy")
+SUPPORTED_EXTENSIONS = (".json", ".jsonl", ".ndjson", ".csv", ".npy", ".npz")
 _NON_WS_DELIMITERS = (":", "/", "_")
 
 
@@ -408,20 +428,7 @@ def _load_csv(path: Path) -> SidCatalog:
     )
 
 
-def _load_npy(path: Path) -> SidCatalog:
-    arr = _read_npy_2d(
-        path,
-        allow_float=False,
-        max_rows=MAX_SID_ITEMS,
-        max_rows_error=(
-            f"SID file 'npy:{path.name}' has {{n_rows}} items, "
-            "exceeding safety cap MAX_SID_ITEMS={max_rows}."
-        ),
-        max_cols=None,
-        shape_hint="(n_items, levels)",
-        col_label="levels",
-    )
-
+def _unpack_npy_sid_codes(arr: _NpyArray2D) -> list[tuple[int, ...]]:
     row_struct = struct.Struct(f"{arr.endian}{arr.n_cols}{arr.fmt_char}")
     row_bytes = arr.n_cols * arr.itemsize
     is_signed = arr.fmt_char in ("b", "h", "i", "q")
@@ -436,18 +443,82 @@ def _load_npy(path: Path) -> SidCatalog:
                         f"Negative token {tok} is not allowed (row {i}, level {lvl})."
                     )
             codes.append(row)
-    else:
-        codes = [
-            row_struct.unpack_from(arr.payload, i * row_bytes)
-            for i in range(arr.n_rows)
-        ]
+        return codes
 
+    return [
+        row_struct.unpack_from(arr.payload, i * row_bytes)
+        for i in range(arr.n_rows)
+    ]
+
+
+def _load_npy(path: Path) -> SidCatalog:
+    arr = _read_npy_2d(
+        path,
+        allow_float=False,
+        max_rows=MAX_SID_ITEMS,
+        max_rows_error=(
+            f"SID file 'npy:{path.name}' has {{n_rows}} items, "
+            "exceeding safety cap MAX_SID_ITEMS={max_rows}."
+        ),
+        max_cols=None,
+        shape_hint="(n_items, levels)",
+        col_label="levels",
+    )
+
+    codes = _unpack_npy_sid_codes(arr)
     item_ids = [str(i) for i in range(arr.n_rows)]
     return SidCatalog(
         item_ids=item_ids,
         codes=codes,
         source=f"npy:{path.name}",
         has_explicit_ids=False,
+    )
+
+
+def _load_npz(path: Path) -> SidCatalog:
+    data_name, data_bytes, ids_bytes = _read_npz_members(
+        path,
+        primary_name="codes.npy",
+    )
+    arr = _read_npy_2d_stream(
+        io.BytesIO(data_bytes),
+        total_size=len(data_bytes),
+        source_name=f"{path.name}:{data_name}",
+        allow_float=False,
+        max_rows=MAX_SID_ITEMS,
+        max_rows_error=(
+            f"SID file 'npz:{path.name}' has {{n_rows}} items, "
+            "exceeding safety cap MAX_SID_ITEMS={max_rows}."
+        ),
+        max_cols=None,
+        shape_hint="(n_items, levels)",
+        col_label="levels",
+    )
+    codes = _unpack_npy_sid_codes(arr)
+
+    if ids_bytes is not None:
+        item_ids = _read_npy_1d_strings_stream(
+            io.BytesIO(ids_bytes),
+            total_size=len(ids_bytes),
+            source_name=f"{path.name}:ids.npy",
+            max_items=MAX_SID_ITEMS,
+            cap_name="MAX_SID_ITEMS",
+        )
+        if len(item_ids) != arr.n_rows:
+            raise ValueError(
+                f"Item ID count mismatch in .npz archive '{path.name}': "
+                f"'ids.npy' has {len(item_ids)} IDs, but '{data_name}' has {arr.n_rows} rows."
+            )
+        has_explicit_ids = True
+    else:
+        item_ids = [str(i) for i in range(arr.n_rows)]
+        has_explicit_ids = False
+
+    return SidCatalog(
+        item_ids=item_ids,
+        codes=codes,
+        source=f"npz:{path.name}",
+        has_explicit_ids=has_explicit_ids,
     )
 
 
@@ -504,13 +575,14 @@ def load_sids(
     *,
     ids_path: str | Path | None = None,
 ) -> SidCatalog:
-    """Load and validate pre-computed semantic IDs from .json, .jsonl, .ndjson, .csv, or .npy.
+    """Load and validate pre-computed semantic IDs from .json, .jsonl, .ndjson, .csv, .npy, or .npz.
 
     When ``ids_path`` is provided, loads an external UTF-8 item-ID sidecar (plain
     text one ID per line, or ``.json`` list of strings, capped at ``MAX_SID_ITEMS``)
-    and attaches it to a positional catalog (``.npy`` or JSON list of codes) via
-    :func:`apply_sid_item_ids`. Supplying ``ids_path`` for an input that already
-    carries explicit IDs is rejected with ``ValueError``.
+    and attaches it to a positional catalog (``.npy``, ``.npz`` without ``ids.npy``,
+    or JSON list of codes) via :func:`apply_sid_item_ids`. Supplying ``ids_path`` for
+    an input that already carries explicit IDs (including ``.npz`` with ``ids.npy``)
+    is rejected with ``ValueError``.
     """
     file_path = Path(path)
     if not file_path.exists():
@@ -525,6 +597,8 @@ def load_sids(
         catalog = _load_csv(file_path)
     elif suffix == ".npy":
         catalog = _load_npy(file_path)
+    elif suffix == ".npz":
+        catalog = _load_npz(file_path)
     else:
         raise ValueError(
             f"Unsupported SID file extension '{suffix}' for '{file_path.name}'. "

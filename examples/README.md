@@ -59,14 +59,15 @@ For `N = 3,000, L = 3`, the uniform-random reference gives `10.10%` expected col
 
 ## 3. Check Your Own Embeddings (`check --input`) & Export SIDs (`--export-sids`)
 
-`sid-doctor check --input PATH` loads `.npy`, `.json`, `.jsonl`/`.ndjson`, `.csv`, or `.tsv` files directly using only the Python standard library (verified against [`src/sid_doctor/data.py`](../src/sid_doctor/data.py)).
+`sid-doctor check --input PATH` loads `.npy`, `.npz`, `.json`, `.jsonl`/`.ndjson`, `.csv`, or `.tsv` files directly using only the Python standard library (verified against [`src/sid_doctor/data.py`](../src/sid_doctor/data.py)).
 
 ### Accepted Input Formats
 
-**NumPy (`.npy`)** — parsed with the Python standard library only (no `numpy` dependency, never `pickle`/`eval`/`exec`; detected by `.npy` extension or `\x93NUMPY` magic bytes):
+**NumPy (`.npy` / `.npz`)** — parsed with the Python standard library only (no `numpy` dependency, never `pickle`/`eval`/`exec`; `.npy` detected by `.npy` extension or `\x93NUMPY` magic bytes; `.npz` dispatched by `.npz` extension):
 
 - Supports `.npy` v1.0, v2.0, and v3.0 headers for **2-D C-contiguous** (`fortran_order=False`) real numeric arrays: `float16`/`float32`/`float64` and signed/unsigned 8/16/32/64-bit integers (little- or big-endian).
-- Item IDs are assigned sequentially by row index: `item_00000`, `item_00001`, ...
+- `.npz` archives are read strictly in memory via stdlib `zipfile` (never extracted to disk; `STORED`/`DEFLATED` flat `.npy` members only): expects `embeddings.npy` (or a single `.npy` member other than `ids.npy`), plus optional `ids.npy` (1-D fixed-width Unicode `U` or UTF-8 bytes `S` array of unique non-empty IDs; sets explicit IDs so `--ids` conflicts are rejected). Rejects unsafe paths, duplicates, non-`.npy` members, encryption, unsupported compression, object/pickle dtypes, and caps (`MAX_NPZ_MEMBERS=16`, `MAX_NPZ_MEMBER_BYTES=256 MiB`, `MAX_NPZ_TOTAL_BYTES=512 MiB` with bounded reads).
+- Item IDs are assigned sequentially by row index (`item_00000`, `item_00001`, ...) unless `ids.npy` or `--ids PATH` is provided.
 - Clearly rejects object/pickle arrays, `fortran_order=True`, complex, boolean, structured dtypes, non-2-D shapes (0-D/1-D/3-D+), truncated or trailing-data files, non-finite values (`NaN`/`Inf`), and arrays exceeding `MAX_ITEMS=50,000` or `MAX_DIM=512`.
 
 User-side export snippet (not required by `sid-doctor`; run in your own NumPy/PyTorch environment):
@@ -329,7 +330,9 @@ Dispatched by file extension (safety cap: `MAX_SID_ITEMS=2,000,000`, separate fr
 - **`.json`**: list of objects (`id`/`item_id` + `sid`/`semantic_id`/`code`/`codes`), object map `{item_id: code}`, or list of codes (assigned string indices `"0"`, `"1"`, ...).
 - **`.jsonl` / `.ndjson`**: one JSON object per non-blank line with `id`/`item_id` and `sid`/`semantic_id`/`code`/`codes`.
 - **`.csv`**: header row required — either an `id`/`item_id` column plus one code column (`sid`/`semantic_id`/`code`/`codes`), or an `id`/`item_id` column plus one integer column per level (any column names, in file order).
-- **`.npy`**: 2-D C-contiguous non-negative integer NumPy array of shape `(n_items, levels)` (signed/unsigned 8/16/32/64-bit, little-/big-endian), parsed with stdlib only (no `numpy`, no pickle/`eval`/`exec`; floats, booleans, objects, Fortran order, and negative tokens are rejected). Positional sources (`.npy` and JSON list-of-codes) assign string indices `"0"`, `"1"`, ... by default; to use real item IDs without converting your codes, supply an external UTF-8 item-ID sidecar (plain text one ID per line or `.json` list of strings, capped at `MAX_SID_ITEMS=2,000,000`; sidecar row order must match the code rows) via `--ids PATH` on `audit`/`repair`/`evaluate` or `--before-ids PATH` / `--after-ids PATH` on `compare` (explicit-ID files reject sidecars to prevent silent misalignment).
+- **`.npy`**: 2-D C-contiguous non-negative integer NumPy array of shape `(n_items, levels)` (signed/unsigned 8/16/32/64-bit, little-/big-endian), parsed with stdlib only (no `numpy`, no pickle/`eval`/`exec`; floats, booleans, objects, Fortran order, and negative tokens are rejected).
+- **`.npz`**: `STORED`/`DEFLATED` NumPy ZIP archive read strictly in memory via stdlib `zipfile` (never extracted to disk; flat `.npy` members only): expects `codes.npy` (or a single `.npy` member other than `ids.npy`), plus optional `ids.npy` (1-D fixed-width Unicode `U` or UTF-8 bytes `S` array of unique non-empty IDs; sets explicit IDs so `--ids` conflicts are rejected). Rejects unsafe paths, duplicates, non-`.npy` members, encryption, unsupported compression, object/pickle dtypes, and caps (`MAX_NPZ_MEMBERS=16`, `MAX_NPZ_MEMBER_BYTES=256 MiB`, `MAX_NPZ_TOTAL_BYTES=512 MiB` with bounded reads).
+- Positional sources (`.npy`, `.npz` without `ids.npy`, and JSON list-of-codes) assign string indices `"0"`, `"1"`, ... by default; to use real item IDs without converting your codes, supply an external UTF-8 item-ID sidecar (plain text one ID per line or `.json` list of strings, capped at `MAX_SID_ITEMS=2,000,000`; sidecar row order must match the code rows) via `--ids PATH` on `audit`/`repair`/`evaluate` or `--before-ids PATH` / `--after-ids PATH` on `compare` (explicit-ID files, including `.npz` with `ids.npy`, reject sidecars to prevent silent misalignment).
 - **Code syntax** (text formats): list of non-negative ints (digit strings accepted; booleans rejected) or string of ints separated by `-`, `_`, `/`, `:`, or whitespace.
 
 ### Run on the Included Tiny Synthetic Illustration Files

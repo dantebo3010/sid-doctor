@@ -9,6 +9,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Safe `.npz` archive input for embeddings and pre-computed semantic IDs (`src/sid_doctor/data.py`, `src/sid_doctor/sidfiles.py`, `src/sid_doctor/cli.py`, `tests/test_data.py`, `tests/test_sidfiles.py`, `tests/test_cli.py`)**:
+  - Added stdlib-only `zipfile` + streaming `.npy` parsing for `.npz` archives (read strictly in memory, never extracted to disk; no `numpy`, never `pickle`/`eval`/`exec`, reusing `ast.literal_eval` header parsing and existing `MAX_ITEMS`/`MAX_DIM`/`MAX_SID_ITEMS` caps).
+  - Archive convention: `embeddings.npy` for `load_embeddings` / `check` and `codes.npy` for `load_sids` (`audit`, `compare`, `repair`, `trie`, `evaluate`), with single-member fallback when an archive contains exactly one `.npy` member (other than `ids.npy`).
+  - Optional `ids.npy` member: 1-D fixed-width Unicode (`U`) or UTF-8 bytes (`S`) array of unique non-empty item IDs matching row count (rejects object/pickle `|O`, numeric, multi-D, embedded NUL, invalid UTF-8, duplicates, and count mismatches). Sets `has_explicit_ids=True` so combining with `--ids` / `ids_path` is rejected consistently; archives without `ids.npy` remain positional and accept `--ids` / `ids_path`.
+  - Archive hardening: allows only flat `.npy` members with `STORED` (0) or `DEFLATED` (8) compression; rejects unsafe member names (absolute paths, `..`, backslashes, nested/directory/drive paths, NUL bytes), duplicate member names, non-`.npy` members, encrypted members, unsupported compression, corrupt/truncated archives, and enforces `MAX_NPZ_MEMBERS = 16`, `MAX_NPZ_MEMBER_BYTES = 256 MiB`, and `MAX_NPZ_TOTAL_BYTES = 512 MiB` with bounded streaming reads against zip bombs.
+
 - **External item-ID sidecar for positional semantic-ID files (`src/sid_doctor/sidfiles.py`, `src/sid_doctor/data.py`, `src/sid_doctor/repair.py`, `src/sid_doctor/evaluate.py`, `src/sid_doctor/cli.py`, `src/sid_doctor/__init__.py`, `tests/test_sidfiles.py`, `tests/test_cli.py`)**:
   - Added backward-compatible `has_explicit_ids: bool = False` on `SidCatalog` (`False` for positional `.npy` and JSON list-of-codes; `True` for JSON objects/maps, JSONL/NDJSON, and CSV).
   - Parameterized `data.load_item_ids(..., max_items=None, cap_name="MAX_ITEMS")` (preserving default `MAX_ITEMS=50,000` behavior and error messages for embeddings) so SID sidecars reuse the same UTF-8 plain-text / JSON-list validation under `MAX_SID_ITEMS=2,000,000`.

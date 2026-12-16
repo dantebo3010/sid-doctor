@@ -8,6 +8,7 @@ import struct
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
+import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -941,6 +942,126 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(eval_data["colliding_target_queries"], 1)
             self.assertAlmostEqual(eval_data["per_k"][0]["sid_hit"], 1.0)
             self.assertAlmostEqual(eval_data["per_k"][0]["item_hit"], 1.0)
+
+    def test_npz_cli_smoke_check_and_all_sid_commands(self) -> None:
+        from sid_doctor.sidfiles import load_sids
+
+        def _make_u_npy(strings: list[str], width: int = 8) -> bytes:
+            payload = b"".join(s.ljust(width, "\x00").encode("utf-32-le") for s in strings)
+            hdr = f"{{'descr': '<U{width}', 'fortran_order': False, 'shape': ({len(strings)},), }}".encode("latin-1")
+            pad = (64 - ((10 + len(hdr) + 1) % 64)) % 64
+            hdr_padded = hdr + (b" " * pad) + b"\n"
+            return b"\x93NUMPY\x01\x00" + struct.pack("<H", len(hdr_padded)) + hdr_padded + payload
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) check --input emb.npz (with ids.npy) + --export-sids + --ids conflict
+            emb_rows = [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.9, 0.1, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.9, 0.1, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.9, 0.1],
+            ]
+            emb_ids = [f"prod-{i}" for i in range(6)]
+            p_emb_npz = Path(tmp) / "emb.npz"
+            with zipfile.ZipFile(p_emb_npz, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("embeddings.npy", _make_npy_float32(emb_rows))
+                zf.writestr("ids.npy", _make_u_npy(emb_ids))
+
+            p_exported = Path(tmp) / "exported.jsonl"
+            cc, outc, errc = _run_cli(
+                [
+                    "check",
+                    "--input",
+                    str(p_emb_npz),
+                    "--levels",
+                    "2",
+                    "--codebook-size",
+                    "3",
+                    "--samples",
+                    "20",
+                    "--export-sids",
+                    str(p_exported),
+                    "--json",
+                ]
+            )
+            self.assertEqual(cc, 0, msg=errc)
+            self.assertEqual(errc, "")
+            check_data = json.loads(outc)
+            self.assertEqual(check_data["n_items"], 6)
+            self.assertEqual(load_sids(p_exported).item_ids, emb_ids)
+
+            p_sidecar = Path(tmp) / "sidecar.txt"
+            p_sidecar.write_text("\n".join(emb_ids) + "\n", encoding="utf-8")
+            cconf, _, errconf = _run_cli(
+                ["check", "--input", str(p_emb_npz), "--ids", str(p_sidecar)]
+            )
+            self.assertEqual(cconf, 1)
+            self.assertIn("already contains explicit item IDs", errconf)
+            self.assertNotIn("Traceback", errconf)
+
+            # 2) SID commands: audit, compare, repair, trie, evaluate on .npz
+            p_before = Path(tmp) / "before.npz"
+            p_after = Path(tmp) / "after.npz"
+            with zipfile.ZipFile(p_before, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("codes.npy", _make_npy_int32([(0, 1), (0, 1), (1, 0)]))
+                zf.writestr("ids.npy", _make_u_npy(["sku-a", "sku-b", "sku-c"]))
+            with zipfile.ZipFile(p_after, "w", compression=zipfile.ZIP_STORED) as zf:
+                zf.writestr("codes.npy", _make_npy_int32([(0, 1), (1, 1), (1, 0)]))
+                zf.writestr("ids.npy", _make_u_npy(["sku-a", "sku-b", "sku-c"]))
+
+            ca, outa, erra = _run_cli(["audit", str(p_before), "--codebook-size", "4", "--json"])
+            self.assertEqual(ca, 0, msg=erra)
+            self.assertEqual(json.loads(outa)["unique_base_codes"], 2)
+
+            cm, outm, errm = _run_cli(["compare", str(p_before), str(p_after), "--json"])
+            self.assertEqual(cm, 0, msg=errm)
+            self.assertEqual(json.loads(outm)["common_items"], 3)
+
+            p_rep = Path(tmp) / "repaired.jsonl"
+            cr, outr, errr = _run_cli(
+                ["repair", str(p_before), "--out", str(p_rep), "--json"]
+            )
+            self.assertEqual(cr, 0, msg=errr)
+            self.assertEqual(json.loads(outr)["post_repair_uniqueness"], 1.0)
+            self.assertEqual(load_sids(p_rep).item_ids, ["sku-a", "sku-b", "sku-c"])
+
+            p_trie = Path(tmp) / "trie.json"
+            ct, outt, errt = _run_cli(["trie", str(p_before), "--out", str(p_trie), "--json"])
+            self.assertEqual(ct, 0, msg=errt)
+            self.assertEqual(json.loads(outt)["n_unique_codes"], 2)
+
+            p_preds = Path(tmp) / "preds.jsonl"
+            p_preds.write_text(
+                json.dumps(
+                    {"query_id": "q1", "target": "sku-b", "predictions": [[0, 1], [1, 0]]}
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            ce, oute, erre = _run_cli(
+                [
+                    "evaluate",
+                    "--sids",
+                    str(p_before),
+                    "--predictions",
+                    str(p_preds),
+                    "--k",
+                    "2",
+                    "--json",
+                ]
+            )
+            self.assertEqual(ce, 0, msg=erre)
+            self.assertEqual(json.loads(oute)["colliding_target_queries"], 1)
+
+            # Corrupt .npz exits 1 cleanly without traceback
+            p_bad = Path(tmp) / "bad.npz"
+            p_bad.write_bytes(b"corrupt")
+            cb, _, errb = _run_cli(["audit", str(p_bad)])
+            self.assertEqual(cb, 1)
+            self.assertIn("Invalid or corrupt .npz", errb)
+            self.assertNotIn("Traceback", errb)
 
 
 if __name__ == "__main__":

@@ -1,21 +1,30 @@
-"""Synthetic embedding generation and JSON/JSONL/CSV/TSV/NPY embedding import."""
+"""Synthetic embedding generation and JSON/JSONL/CSV/TSV/NPY/NPZ embedding import."""
 
 from __future__ import annotations
 
 import ast
 import csv
+import io
 import json
 import math
 import random
 import struct
 import sys
+import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, BinaryIO, Sequence
 
 MAX_ITEMS = 50_000
 MAX_DIM = 512
 MAX_CLUSTERS = 1_000
+
+MAX_NPZ_MEMBERS = 16
+MAX_NPZ_MEMBER_BYTES = 256 * 1024 * 1024  # 256 MiB per member
+MAX_NPZ_TOTAL_BYTES = 512 * 1024 * 1024  # 512 MiB total across archive
+_NPZ_READ_CHUNK_BYTES = 65_536
+_NPZ_ALLOWED_COMPRESSIONS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
 
 _NPY_MAGIC = b"\x93NUMPY"
 _MAX_NPY_HEADER_BYTES = 1_048_576  # 1 MiB safety cap on .npy header
@@ -460,6 +469,202 @@ class _NpyArray2D:
     payload: bytes
 
 
+def _parse_npy_header(
+    stream: BinaryIO,
+    *,
+    total_size: int,
+    source_name: str,
+) -> tuple[dict[str, Any], int]:
+    """Parse and validate a NumPy .npy v1.0/v2.0/v3.0 header from a binary stream."""
+    if total_size < len(_NPY_MAGIC) + 2:
+        raise ValueError(f"Truncated .npy file '{source_name}': file is too small.")
+
+    magic = stream.read(len(_NPY_MAGIC))
+    if magic != _NPY_MAGIC:
+        raise ValueError(
+            f"Invalid .npy file '{source_name}': missing NumPy magic header."
+        )
+
+    version_bytes = stream.read(2)
+    if len(version_bytes) != 2:
+        raise ValueError(f"Truncated .npy file '{source_name}': missing version bytes.")
+    major, minor = version_bytes[0], version_bytes[1]
+
+    if (major, minor) == (1, 0):
+        len_bytes = stream.read(2)
+        if len(len_bytes) != 2:
+            raise ValueError(f"Truncated .npy file '{source_name}': missing header length.")
+        (header_len,) = struct.unpack("<H", len_bytes)
+        prefix_len = 10
+        header_encoding = "latin-1"
+    elif (major, minor) in ((2, 0), (3, 0)):
+        len_bytes = stream.read(4)
+        if len(len_bytes) != 4:
+            raise ValueError(f"Truncated .npy file '{source_name}': missing header length.")
+        (header_len,) = struct.unpack("<I", len_bytes)
+        prefix_len = 12
+        header_encoding = "utf-8" if major == 3 else "latin-1"
+    else:
+        raise ValueError(
+            f"Unsupported .npy format version {major}.{minor} in '{source_name}'; "
+            "supported versions are 1.0, 2.0, and 3.0."
+        )
+
+    if header_len == 0 or header_len > _MAX_NPY_HEADER_BYTES:
+        raise ValueError(
+            f"Invalid .npy header length {header_len} in '{source_name}' "
+            f"(must be 1..{_MAX_NPY_HEADER_BYTES})."
+        )
+    if prefix_len + header_len > total_size:
+        raise ValueError(
+            f"Truncated .npy file '{source_name}': header length {header_len} exceeds file size."
+        )
+
+    header_raw = stream.read(header_len)
+    if len(header_raw) != header_len:
+        raise ValueError(f"Truncated .npy file '{source_name}': incomplete header.")
+
+    try:
+        header_text = header_raw.decode(header_encoding).strip()
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"Invalid {header_encoding} encoding in .npy header of '{source_name}'."
+        ) from exc
+
+    if not (header_text.startswith("{") and header_text.endswith("}")):
+        raise ValueError(
+            f"Malformed .npy header in '{source_name}': expected a Python dict literal."
+        )
+
+    try:
+        header = ast.literal_eval(header_text)
+    except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError) as exc:
+        raise ValueError(
+            f"Malformed .npy header dict in '{source_name}': {exc}"
+        ) from exc
+
+    if not isinstance(header, dict):
+        raise ValueError(
+            f"Malformed .npy header in '{source_name}': expected dict, got {type(header).__name__}."
+        )
+
+    expected_keys = {"descr", "fortran_order", "shape"}
+    if set(header.keys()) != expected_keys:
+        raise ValueError(
+            f"Malformed .npy header in '{source_name}': expected keys "
+            f"{sorted(expected_keys)}, got {sorted(map(str, header.keys()))}."
+        )
+
+    fortran_order = header["fortran_order"]
+    if not isinstance(fortran_order, bool):
+        raise ValueError(
+            f"Malformed .npy header in '{source_name}': fortran_order must be a bool."
+        )
+    if fortran_order:
+        raise ValueError(
+            f"Fortran-order (column-major) .npy array in '{source_name}' is not supported; "
+            "save a C-contiguous array (e.g., np.ascontiguousarray(arr))."
+        )
+
+    shape = header["shape"]
+    if not isinstance(shape, tuple) or any(
+        isinstance(dim_v, bool) or not isinstance(dim_v, int) for dim_v in shape
+    ):
+        raise ValueError(
+            f"Malformed .npy header in '{source_name}': shape must be a tuple of integers."
+        )
+
+    return header, prefix_len + header_len
+
+
+def _read_npy_2d_stream(
+    stream: BinaryIO,
+    *,
+    total_size: int,
+    source_name: str,
+    allow_float: bool = True,
+    max_rows: int | None = None,
+    max_rows_error: str | None = None,
+    max_cols: int | None = None,
+    max_cols_error: str | None = None,
+    shape_hint: str = "(n_items, dim)",
+    col_label: str = "dimension",
+) -> _NpyArray2D:
+    """Safely parse a 2-D C-contiguous NumPy .npy stream using only the stdlib."""
+    header, header_total_len = _parse_npy_header(
+        stream,
+        total_size=total_size,
+        source_name=source_name,
+    )
+
+    endian, fmt_char, itemsize, is_float = _parse_npy_dtype(header["descr"])
+    if not allow_float and is_float:
+        raise ValueError(
+            f"Floating-point .npy dtype {header['descr']!r} is not supported for semantic IDs; "
+            "expected a 2-D integer array (signed/unsigned 8/16/32/64-bit)."
+        )
+
+    shape = header["shape"]
+    if len(shape) != 2:
+        raise ValueError(
+            f"Expected a 2-D .npy array of shape {shape_hint} in '{source_name}', "
+            f"got {len(shape)}-D shape {shape}."
+        )
+
+    n_rows, n_cols = shape
+    if n_rows < 1:
+        raise ValueError(
+            f".npy array in '{source_name}' must contain at least one item, got shape {shape}."
+        )
+    if n_cols < 1:
+        raise ValueError(
+            f".npy array in '{source_name}' must have {col_label} >= 1, got shape {shape}."
+        )
+    if max_rows is not None and n_rows > max_rows:
+        raise ValueError(
+            max_rows_error.format(n_rows=n_rows, max_rows=max_rows)
+            if max_rows_error is not None
+            else f".npy array in '{source_name}' has {n_rows} items, exceeding safety cap {max_rows}."
+        )
+    if max_cols is not None and n_cols > max_cols:
+        raise ValueError(
+            max_cols_error.format(n_cols=n_cols, max_cols=max_cols)
+            if max_cols_error is not None
+            else f".npy array in '{source_name}' has {col_label} {n_cols}, exceeding safety cap {max_cols}."
+        )
+
+    expected_payload = n_rows * n_cols * itemsize
+    actual_payload = total_size - header_total_len
+    if actual_payload < expected_payload:
+        raise ValueError(
+            f"Truncated .npy file '{source_name}': expected {expected_payload} payload bytes "
+            f"for shape {shape} and dtype {header['descr']!r}, got {actual_payload}."
+        )
+    if actual_payload > expected_payload:
+        raise ValueError(
+            f"Trailing data in .npy file '{source_name}': expected {expected_payload} payload bytes "
+            f"for shape {shape} and dtype {header['descr']!r}, got {actual_payload}."
+        )
+
+    payload = stream.read(expected_payload)
+    if len(payload) != expected_payload:
+        raise ValueError(
+            f"Truncated .npy file '{source_name}': expected {expected_payload} payload bytes, "
+            f"read {len(payload)}."
+        )
+
+    return _NpyArray2D(
+        n_rows=n_rows,
+        n_cols=n_cols,
+        endian=endian,
+        fmt_char=fmt_char,
+        itemsize=itemsize,
+        is_float=is_float,
+        descr=header["descr"],
+        payload=payload,
+    )
+
+
 def _read_npy_2d(
     path: Path,
     *,
@@ -473,169 +678,369 @@ def _read_npy_2d(
 ) -> _NpyArray2D:
     """Safely parse a 2-D C-contiguous NumPy .npy array using only the stdlib."""
     file_size = path.stat().st_size
-    if file_size < len(_NPY_MAGIC) + 2:
-        raise ValueError(f"Truncated .npy file '{path.name}': file is too small.")
-
     with path.open("rb") as f:
-        magic = f.read(len(_NPY_MAGIC))
-        if magic != _NPY_MAGIC:
+        return _read_npy_2d_stream(
+            f,
+            total_size=file_size,
+            source_name=path.name,
+            allow_float=allow_float,
+            max_rows=max_rows,
+            max_rows_error=max_rows_error,
+            max_cols=max_cols,
+            max_cols_error=max_cols_error,
+            shape_hint=shape_hint,
+            col_label=col_label,
+        )
+
+
+def _parse_npy_string_dtype(descr: Any) -> tuple[str, int, int]:
+    """Validate a fixed-width string/bytes .npy dtype; return (codec, width, itemsize)."""
+    if isinstance(descr, list):
+        raise ValueError(
+            "Structured .npy dtypes are not supported for item IDs; "
+            "expected a 1-D fixed-width Unicode (U) or UTF-8 bytes (S) array."
+        )
+    if not isinstance(descr, str) or len(descr) < 2:
+        raise ValueError(f"Invalid .npy dtype descriptor for item IDs: {descr!r}.")
+
+    if descr[0] in ("<", ">", "|", "="):
+        byteorder = descr[0]
+        type_code = descr[1:]
+    else:
+        byteorder = "="
+        type_code = descr
+
+    if not type_code:
+        raise ValueError(f"Invalid .npy dtype descriptor for item IDs: {descr!r}.")
+
+    kind = type_code[0]
+    if kind == "O":
+        raise ValueError(
+            f"Object/pickle .npy arrays (dtype {descr!r}) are rejected for safety."
+        )
+
+    width_str = type_code[1:]
+    if kind == "U":
+        if not (width_str and width_str.isascii() and width_str.isdigit()):
+            raise ValueError(f"Invalid Unicode .npy dtype descriptor {descr!r}.")
+        width = int(width_str)
+        if width < 1:
             raise ValueError(
-                f"Invalid .npy file '{path.name}': missing NumPy magic header."
+                f"Item IDs .npy array has zero string width (dtype {descr!r}); "
+                "item IDs must be non-empty."
             )
-
-        version_bytes = f.read(2)
-        if len(version_bytes) != 2:
-            raise ValueError(f"Truncated .npy file '{path.name}': missing version bytes.")
-        major, minor = version_bytes[0], version_bytes[1]
-
-        if (major, minor) == (1, 0):
-            len_bytes = f.read(2)
-            if len(len_bytes) != 2:
-                raise ValueError(f"Truncated .npy file '{path.name}': missing header length.")
-            (header_len,) = struct.unpack("<H", len_bytes)
-            prefix_len = 10
-            header_encoding = "latin-1"
-        elif (major, minor) in ((2, 0), (3, 0)):
-            len_bytes = f.read(4)
-            if len(len_bytes) != 4:
-                raise ValueError(f"Truncated .npy file '{path.name}': missing header length.")
-            (header_len,) = struct.unpack("<I", len_bytes)
-            prefix_len = 12
-            header_encoding = "utf-8" if major == 3 else "latin-1"
+        if byteorder == "|":
+            raise ValueError(
+                f"Invalid byte order '|' for Unicode .npy dtype {descr!r}."
+            )
+        if byteorder == "=":
+            codec = "utf-32-le" if sys.byteorder == "little" else "utf-32-be"
+        elif byteorder == "<":
+            codec = "utf-32-le"
         else:
-            raise ValueError(
-                f"Unsupported .npy format version {major}.{minor} in '{path.name}'; "
-                "supported versions are 1.0, 2.0, and 3.0."
-            )
+            codec = "utf-32-be"
+        return codec, width, width * 4
 
-        if header_len == 0 or header_len > _MAX_NPY_HEADER_BYTES:
+    if kind in ("S", "a"):
+        if not (width_str and width_str.isascii() and width_str.isdigit()):
+            raise ValueError(f"Invalid byte-string .npy dtype descriptor {descr!r}.")
+        width = int(width_str)
+        if width < 1:
             raise ValueError(
-                f"Invalid .npy header length {header_len} in '{path.name}' "
-                f"(must be 1..{_MAX_NPY_HEADER_BYTES})."
+                f"Item IDs .npy array has zero string width (dtype {descr!r}); "
+                "item IDs must be non-empty."
             )
-        if prefix_len + header_len > file_size:
-            raise ValueError(
-                f"Truncated .npy file '{path.name}': header length {header_len} exceeds file size."
-            )
+        return "utf-8", width, width
 
-        header_raw = f.read(header_len)
-        if len(header_raw) != header_len:
-            raise ValueError(f"Truncated .npy file '{path.name}': incomplete header.")
-
-        try:
-            header_text = header_raw.decode(header_encoding).strip()
-        except UnicodeDecodeError as exc:
-            raise ValueError(
-                f"Invalid {header_encoding} encoding in .npy header of '{path.name}'."
-            ) from exc
-
-        if not (header_text.startswith("{") and header_text.endswith("}")):
-            raise ValueError(
-                f"Malformed .npy header in '{path.name}': expected a Python dict literal."
-            )
-
-        try:
-            header = ast.literal_eval(header_text)
-        except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError) as exc:
-            raise ValueError(
-                f"Malformed .npy header dict in '{path.name}': {exc}"
-            ) from exc
-
-        if not isinstance(header, dict):
-            raise ValueError(
-                f"Malformed .npy header in '{path.name}': expected dict, got {type(header).__name__}."
-            )
-
-        expected_keys = {"descr", "fortran_order", "shape"}
-        if set(header.keys()) != expected_keys:
-            raise ValueError(
-                f"Malformed .npy header in '{path.name}': expected keys "
-                f"{sorted(expected_keys)}, got {sorted(map(str, header.keys()))}."
-            )
-
-        fortran_order = header["fortran_order"]
-        if not isinstance(fortran_order, bool):
-            raise ValueError(
-                f"Malformed .npy header in '{path.name}': fortran_order must be a bool."
-            )
-        if fortran_order:
-            raise ValueError(
-                f"Fortran-order (column-major) .npy array in '{path.name}' is not supported; "
-                "save a C-contiguous array (e.g., np.ascontiguousarray(arr))."
-            )
-
-        endian, fmt_char, itemsize, is_float = _parse_npy_dtype(header["descr"])
-        if not allow_float and is_float:
-            raise ValueError(
-                f"Floating-point .npy dtype {header['descr']!r} is not supported for semantic IDs; "
-                "expected a 2-D integer array (signed/unsigned 8/16/32/64-bit)."
-            )
-
-        shape = header["shape"]
-        if not isinstance(shape, tuple) or any(
-            isinstance(dim_v, bool) or not isinstance(dim_v, int) for dim_v in shape
-        ):
-            raise ValueError(
-                f"Malformed .npy header in '{path.name}': shape must be a tuple of integers."
-            )
-        if len(shape) != 2:
-            raise ValueError(
-                f"Expected a 2-D .npy array of shape {shape_hint} in '{path.name}', "
-                f"got {len(shape)}-D shape {shape}."
-            )
-
-        n_rows, n_cols = shape
-        if n_rows < 1:
-            raise ValueError(
-                f".npy array in '{path.name}' must contain at least one item, got shape {shape}."
-            )
-        if n_cols < 1:
-            raise ValueError(
-                f".npy array in '{path.name}' must have {col_label} >= 1, got shape {shape}."
-            )
-        if max_rows is not None and n_rows > max_rows:
-            raise ValueError(
-                max_rows_error.format(n_rows=n_rows, max_rows=max_rows)
-                if max_rows_error is not None
-                else f".npy array in '{path.name}' has {n_rows} items, exceeding safety cap {max_rows}."
-            )
-        if max_cols is not None and n_cols > max_cols:
-            raise ValueError(
-                max_cols_error.format(n_cols=n_cols, max_cols=max_cols)
-                if max_cols_error is not None
-                else f".npy array in '{path.name}' has {col_label} {n_cols}, exceeding safety cap {max_cols}."
-            )
-
-        expected_payload = n_rows * n_cols * itemsize
-        actual_payload = file_size - (prefix_len + header_len)
-        if actual_payload < expected_payload:
-            raise ValueError(
-                f"Truncated .npy file '{path.name}': expected {expected_payload} payload bytes "
-                f"for shape {shape} and dtype {header['descr']!r}, got {actual_payload}."
-            )
-        if actual_payload > expected_payload:
-            raise ValueError(
-                f"Trailing data in .npy file '{path.name}': expected {expected_payload} payload bytes "
-                f"for shape {shape} and dtype {header['descr']!r}, got {actual_payload}."
-            )
-
-        payload = f.read(expected_payload)
-        if len(payload) != expected_payload:
-            raise ValueError(
-                f"Truncated .npy file '{path.name}': expected {expected_payload} payload bytes, "
-                f"read {len(payload)}."
-            )
-
-    return _NpyArray2D(
-        n_rows=n_rows,
-        n_cols=n_cols,
-        endian=endian,
-        fmt_char=fmt_char,
-        itemsize=itemsize,
-        is_float=is_float,
-        descr=header["descr"],
-        payload=payload,
+    raise ValueError(
+        f"Unsupported .npy dtype {descr!r} for item IDs; "
+        "expected fixed-width Unicode (e.g. '<U16') or UTF-8 bytes (e.g. '|S16')."
     )
+
+
+def _read_npy_1d_strings_stream(
+    stream: BinaryIO,
+    *,
+    total_size: int,
+    source_name: str,
+    max_items: int,
+    cap_name: str,
+) -> list[str]:
+    """Safely parse a 1-D fixed-width Unicode or UTF-8 bytes .npy stream as item IDs."""
+    header, header_total_len = _parse_npy_header(
+        stream,
+        total_size=total_size,
+        source_name=source_name,
+    )
+    codec, _width, itemsize = _parse_npy_string_dtype(header["descr"])
+
+    shape = header["shape"]
+    if len(shape) != 1:
+        raise ValueError(
+            f"Expected a 1-D .npy array for item IDs in '{source_name}', "
+            f"got {len(shape)}-D shape {shape}."
+        )
+    n_items = shape[0]
+    if n_items < 1:
+        raise ValueError(
+            f"Item IDs .npy array in '{source_name}' must contain at least one ID, got shape {shape}."
+        )
+    if n_items > max_items:
+        raise ValueError(
+            f"Item IDs .npy array in '{source_name}' has {n_items} IDs, "
+            f"exceeding safety cap {cap_name}={max_items}."
+        )
+
+    expected_payload = n_items * itemsize
+    actual_payload = total_size - header_total_len
+    if actual_payload < expected_payload:
+        raise ValueError(
+            f"Truncated .npy file '{source_name}': expected {expected_payload} payload bytes "
+            f"for shape {shape} and dtype {header['descr']!r}, got {actual_payload}."
+        )
+    if actual_payload > expected_payload:
+        raise ValueError(
+            f"Trailing data in .npy file '{source_name}': expected {expected_payload} payload bytes "
+            f"for shape {shape} and dtype {header['descr']!r}, got {actual_payload}."
+        )
+
+    payload = stream.read(expected_payload)
+    if len(payload) != expected_payload:
+        raise ValueError(
+            f"Truncated .npy file '{source_name}': expected {expected_payload} payload bytes, "
+            f"read {len(payload)}."
+        )
+
+    is_bytes_dtype = codec == "utf-8"
+    item_ids: list[str] = []
+    seen: dict[str, int] = {}
+    for idx in range(n_items):
+        raw = payload[idx * itemsize : (idx + 1) * itemsize]
+        if is_bytes_dtype:
+            trimmed = raw.rstrip(b"\x00")
+            if b"\x00" in trimmed:
+                raise ValueError(
+                    f"Item ID at index {idx} in '{source_name}' contains an embedded NUL byte."
+                )
+            try:
+                item_id = trimmed.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise ValueError(
+                    f"Item ID at index {idx} in '{source_name}' is not valid UTF-8: {exc}"
+                ) from exc
+        else:
+            try:
+                decoded = raw.decode(codec)
+            except UnicodeDecodeError as exc:
+                raise ValueError(
+                    f"Item ID at index {idx} in '{source_name}' is not valid {codec}: {exc}"
+                ) from exc
+            item_id = decoded.rstrip("\x00")
+            if "\x00" in item_id:
+                raise ValueError(
+                    f"Item ID at index {idx} in '{source_name}' contains an embedded NUL character."
+                )
+
+        if not item_id or not item_id.strip():
+            raise ValueError(
+                f"Empty or whitespace-only item ID at index {idx} in '{source_name}'."
+            )
+        if item_id in seen:
+            raise ValueError(
+                f"Duplicate item ID {item_id!r} at index {idx} in '{source_name}' "
+                f"(first seen at index {seen[item_id]})."
+            )
+        seen[item_id] = idx
+        item_ids.append(item_id)
+
+    return item_ids
+
+
+def _validate_npz_member_name(name: str, *, archive_name: str, is_dir: bool) -> None:
+    """Validate that a .npz archive member name is a flat, safe .npy filename."""
+    if not name:
+        raise ValueError(f"Empty member name in .npz archive '{archive_name}'.")
+    if "\x00" in name:
+        raise ValueError(
+            f"Unsafe member name {name!r} containing NUL byte in .npz archive '{archive_name}'."
+        )
+    if name.startswith("/") or name.startswith("\\"):
+        raise ValueError(
+            f"Unsafe absolute member path {name!r} in .npz archive '{archive_name}'."
+        )
+    if "\\" in name:
+        raise ValueError(
+            f"Unsafe member name {name!r} containing backslash in .npz archive '{archive_name}'."
+        )
+    parts = name.split("/")
+    if any(part == ".." for part in parts):
+        raise ValueError(
+            f"Unsafe member path {name!r} with parent-directory component in .npz archive '{archive_name}'."
+        )
+    if is_dir or name.endswith("/"):
+        raise ValueError(
+            f"Unsafe directory member {name!r} in .npz archive '{archive_name}'; "
+            "only flat .npy members are allowed."
+        )
+    if "/" in name or ":" in name:
+        raise ValueError(
+            f"Unsafe nested or drive-qualified member path {name!r} in .npz archive '{archive_name}'; "
+            "only flat .npy members are allowed."
+        )
+    if not name.endswith(".npy") or name == ".npy":
+        raise ValueError(
+            f"Unsupported non-.npy member {name!r} in .npz archive '{archive_name}'; "
+            "only flat .npy members are allowed."
+        )
+
+
+def _read_zip_member_bounded(
+    zf: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    *,
+    max_bytes: int,
+    archive_name: str,
+) -> bytes:
+    """Stream-read a single ZIP member into memory with a strict upper bound on bytes."""
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        with zf.open(info, "r") as zstream:
+            while True:
+                remaining = max_bytes - total
+                to_read = min(_NPZ_READ_CHUNK_BYTES, remaining + 1)
+                chunk = zstream.read(to_read)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError(
+                        f"Member {info.filename!r} in .npz archive '{archive_name}' "
+                        f"exceeds uncompressed size cap ({max_bytes} bytes)."
+                    )
+                chunks.append(chunk)
+    except ValueError:
+        raise
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, OSError) as exc:
+        raise ValueError(
+            f"Corrupt or truncated .npz archive '{archive_name}' while reading "
+            f"{info.filename!r}: {exc}"
+        ) from exc
+    return b"".join(chunks)
+
+
+def _read_npz_members(
+    path: Path,
+    *,
+    primary_name: str,
+    optional_ids_name: str = "ids.npy",
+) -> tuple[str, bytes, bytes | None]:
+    """Safely open a .npz archive in memory and return (data_member_name, data_bytes, ids_bytes)."""
+    if path.is_dir():
+        raise ValueError(f".npz path is a directory, not a file: {path}")
+
+    archive_name = path.name
+    try:
+        zf = zipfile.ZipFile(path, "r")
+    except (zipfile.BadZipFile, EOFError, OSError) as exc:
+        raise ValueError(
+            f"Invalid or corrupt .npz archive '{archive_name}': {exc}"
+        ) from exc
+
+    with zf:
+        infos = zf.infolist()
+        if not infos:
+            raise ValueError(f"Empty .npz archive '{archive_name}': contains no members.")
+        if len(infos) > MAX_NPZ_MEMBERS:
+            raise ValueError(
+                f".npz archive '{archive_name}' has {len(infos)} members, "
+                f"exceeding safety cap MAX_NPZ_MEMBERS={MAX_NPZ_MEMBERS}."
+            )
+
+        by_name: dict[str, zipfile.ZipInfo] = {}
+        declared_total = 0
+        for info in infos:
+            name = info.filename
+            _validate_npz_member_name(name, archive_name=archive_name, is_dir=info.is_dir())
+            if name in by_name:
+                raise ValueError(
+                    f"Duplicate member {name!r} in .npz archive '{archive_name}'."
+                )
+            if info.flag_bits & 0x1:
+                raise ValueError(
+                    f"Encrypted member {name!r} in .npz archive '{archive_name}' is not supported."
+                )
+            if info.compress_type not in _NPZ_ALLOWED_COMPRESSIONS:
+                raise ValueError(
+                    f"Unsupported compression method {info.compress_type} for member "
+                    f"{name!r} in .npz archive '{archive_name}'; "
+                    "only STORED (0) and DEFLATED (8) are supported."
+                )
+            if info.file_size < 0 or info.file_size > MAX_NPZ_MEMBER_BYTES:
+                raise ValueError(
+                    f"Member {name!r} in .npz archive '{archive_name}' declares "
+                    f"{info.file_size} uncompressed bytes, exceeding safety cap "
+                    f"MAX_NPZ_MEMBER_BYTES={MAX_NPZ_MEMBER_BYTES}."
+                )
+            declared_total += info.file_size
+            if declared_total > MAX_NPZ_TOTAL_BYTES:
+                raise ValueError(
+                    f".npz archive '{archive_name}' declares {declared_total} total "
+                    f"uncompressed bytes, exceeding safety cap "
+                    f"MAX_NPZ_TOTAL_BYTES={MAX_NPZ_TOTAL_BYTES}."
+                )
+            by_name[name] = info
+
+        if primary_name in by_name:
+            data_name = primary_name
+        else:
+            non_ids = [name for name in by_name if name != optional_ids_name]
+            if not non_ids:
+                raise ValueError(
+                    f".npz archive '{archive_name}' contains only {optional_ids_name!r} "
+                    f"and no {primary_name!r} array."
+                )
+            if len(non_ids) == 1:
+                data_name = non_ids[0]
+            else:
+                found = sorted(by_name.keys())
+                raise ValueError(
+                    f"Ambiguous .npz archive '{archive_name}': expected {primary_name!r} "
+                    f"(or a single .npy member other than {optional_ids_name!r}), found {found}."
+                )
+
+        data_bytes = _read_zip_member_bounded(
+            zf,
+            by_name[data_name],
+            max_bytes=min(MAX_NPZ_MEMBER_BYTES, MAX_NPZ_TOTAL_BYTES),
+            archive_name=archive_name,
+        )
+
+        ids_bytes: bytes | None = None
+        if optional_ids_name in by_name and data_name != optional_ids_name:
+            remaining_total = MAX_NPZ_TOTAL_BYTES - len(data_bytes)
+            ids_bytes = _read_zip_member_bounded(
+                zf,
+                by_name[optional_ids_name],
+                max_bytes=min(MAX_NPZ_MEMBER_BYTES, remaining_total),
+                archive_name=archive_name,
+            )
+
+    return data_name, data_bytes, ids_bytes
+
+
+def _unpack_npy_float_vectors(arr: _NpyArray2D) -> list[list[float]]:
+    row_struct = struct.Struct(f"{arr.endian}{arr.n_cols}{arr.fmt_char}")
+    row_bytes = arr.n_cols * arr.itemsize
+    if arr.is_float:
+        return [
+            list(row_struct.unpack_from(arr.payload, i * row_bytes))
+            for i in range(arr.n_rows)
+        ]
+    return [
+        [float(v) for v in row_struct.unpack_from(arr.payload, i * row_bytes)]
+        for i in range(arr.n_rows)
+    ]
 
 
 def _load_npy(path: Path) -> Dataset:
@@ -651,31 +1056,68 @@ def _load_npy(path: Path) -> Dataset:
         col_label="dimension",
     )
 
-    row_struct = struct.Struct(f"{arr.endian}{arr.n_cols}{arr.fmt_char}")
-    row_bytes = arr.n_cols * arr.itemsize
-    if arr.is_float:
-        vectors = [
-            list(row_struct.unpack_from(arr.payload, i * row_bytes))
-            for i in range(arr.n_rows)
-        ]
-    else:
-        vectors = [
-            [float(v) for v in row_struct.unpack_from(arr.payload, i * row_bytes)]
-            for i in range(arr.n_rows)
-        ]
-
+    vectors = _unpack_npy_float_vectors(arr)
     item_ids = [f"item_{i:05d}" for i in range(arr.n_rows)]
     _validate_vectors(vectors, item_ids)
     return Dataset(item_ids=item_ids, vectors=vectors, source=f"npy:{path.name}")
 
 
+def _load_npz(path: Path) -> Dataset:
+    """Load embeddings (and optional fixed-width string ids.npy) from a NumPy .npz archive."""
+    data_name, data_bytes, ids_bytes = _read_npz_members(
+        path,
+        primary_name="embeddings.npy",
+    )
+    arr = _read_npy_2d_stream(
+        io.BytesIO(data_bytes),
+        total_size=len(data_bytes),
+        source_name=f"{path.name}:{data_name}",
+        allow_float=True,
+        max_rows=MAX_ITEMS,
+        max_rows_error="Dataset has {n_rows} items, exceeding safety cap MAX_ITEMS={max_rows}.",
+        max_cols=MAX_DIM,
+        max_cols_error="Embedding dimension {n_cols} exceeds safety cap MAX_DIM={max_cols}.",
+        shape_hint="(n_items, dim)",
+        col_label="dimension",
+    )
+    vectors = _unpack_npy_float_vectors(arr)
+
+    if ids_bytes is not None:
+        item_ids = _read_npy_1d_strings_stream(
+            io.BytesIO(ids_bytes),
+            total_size=len(ids_bytes),
+            source_name=f"{path.name}:ids.npy",
+            max_items=MAX_ITEMS,
+            cap_name="MAX_ITEMS",
+        )
+        if len(item_ids) != arr.n_rows:
+            raise ValueError(
+                f"Item ID count mismatch in .npz archive '{path.name}': "
+                f"'ids.npy' has {len(item_ids)} IDs, but '{data_name}' has {arr.n_rows} rows."
+            )
+        has_explicit_ids = True
+    else:
+        item_ids = [f"item_{i:05d}" for i in range(arr.n_rows)]
+        has_explicit_ids = False
+
+    _validate_vectors(vectors, item_ids)
+    return Dataset(
+        item_ids=item_ids,
+        vectors=vectors,
+        source=f"npz:{path.name}",
+        has_explicit_ids=has_explicit_ids,
+    )
+
+
 def load_embeddings(path: str | Path) -> Dataset:
-    """Load embeddings from a JSON, JSONL/NDJSON, CSV, TSV, or NumPy .npy file."""
+    """Load embeddings from a JSON, JSONL/NDJSON, CSV, TSV, NumPy .npy, or .npz file."""
     file_path = Path(path)
     if not file_path.exists():
         raise FileNotFoundError(f"Embeddings file not found: {file_path}")
 
     suffix = file_path.suffix.lower()
+    if suffix == ".npz":
+        return _load_npz(file_path)
     if suffix == ".npy":
         return _load_npy(file_path)
 
@@ -694,7 +1136,7 @@ def load_embeddings(path: str | Path) -> Dataset:
         return _load_tsv(file_path)
     raise ValueError(
         f"Unsupported file format '{suffix}'. "
-        "Please provide a .json, .jsonl, .ndjson, .csv, .tsv, or .npy file."
+        "Please provide a .json, .jsonl, .ndjson, .csv, .tsv, .npy, or .npz file."
     )
 
 

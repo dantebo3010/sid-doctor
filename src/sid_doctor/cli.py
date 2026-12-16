@@ -555,9 +555,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="PATH",
         help=(
-            "Path to .json, .jsonl/.ndjson, .csv, .tsv, or 2-D C-contiguous numeric .npy "
-            "embeddings file (omit to use synthetic data; positional rows get IDs "
-            "item_00000, ... unless --ids is set)."
+            "Path to .json, .jsonl/.ndjson, .csv, .tsv, 2-D C-contiguous numeric .npy, "
+            "or .npz (embeddings.npy or single .npy member, plus optional 1-D fixed-width "
+            "string ids.npy) embeddings file (omit to use synthetic data; positional rows "
+            "get IDs item_00000, ... unless --ids is set)."
         ),
     )
     check.add_argument(
@@ -567,9 +568,9 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help=(
             "Path to UTF-8 item IDs file (plain text: one ID per line; or .json: "
-            "JSON list of strings) for positional inputs (.npy, matrix JSON, "
-            "positional JSONL/NDJSON, numeric-only CSV/TSV). Rejects inputs that "
-            "already carry explicit IDs."
+            "JSON list of strings) for positional inputs (.npy, .npz without ids.npy, "
+            "matrix JSON, positional JSONL/NDJSON, numeric-only CSV/TSV). Rejects inputs "
+            "that already carry explicit IDs."
         ),
     )
     check.add_argument(
@@ -908,12 +909,12 @@ def build_parser() -> argparse.ArgumentParser:
     # `sid-doctor audit`
     audit = subparsers.add_parser(
         "audit",
-        help="Audit pre-computed semantic IDs (.json, .jsonl/.ndjson, .csv, .npy) without embeddings.",
+        help="Audit pre-computed semantic IDs (.json, .jsonl/.ndjson, .csv, .npy, .npz) without embeddings.",
     )
     audit.add_argument(
         "file",
         type=str,
-        help="Path to semantic ID file (.json, .jsonl, .ndjson, .csv, or 2-D integer .npy).",
+        help="Path to semantic ID file (.json, .jsonl, .ndjson, .csv, 2-D integer .npy, or .npz with codes.npy).",
     )
     audit.add_argument(
         "--ids",
@@ -923,7 +924,8 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Path to UTF-8 item IDs sidecar (plain text: one ID per line; or .json: "
             "JSON list of strings; capped at MAX_SID_ITEMS) for positional SID inputs "
-            "(.npy or JSON list of codes). Rejects inputs that already carry explicit IDs."
+            "(.npy, .npz without ids.npy, or JSON list of codes). Rejects inputs that "
+            "already carry explicit IDs."
         ),
     )
     cb_group = audit.add_mutually_exclusive_group()
@@ -972,7 +974,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         help=(
             "Path to baseline ('before') semantic ID file "
-            "(.json, .jsonl, .ndjson, .csv, or .npy; positional inputs align by row "
+            "(.json, .jsonl, .ndjson, .csv, .npy, or .npz; positional inputs align by row "
             "order unless --before-ids is set)."
         ),
     )
@@ -981,7 +983,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         help=(
             "Path to candidate ('after') semantic ID file "
-            "(.json, .jsonl, .ndjson, .csv, or .npy; positional inputs align by row "
+            "(.json, .jsonl, .ndjson, .csv, .npy, or .npz; positional inputs align by row "
             "order unless --after-ids is set)."
         ),
     )
@@ -992,8 +994,8 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help=(
             "Path to UTF-8 item IDs sidecar (one ID per line, or .json list of strings) "
-            "for a positional 'before' SID file (.npy or JSON list of codes). "
-            "Row order must match the 'before' code rows."
+            "for a positional 'before' SID file (.npy, .npz without ids.npy, or JSON list "
+            "of codes). Row order must match the 'before' code rows."
         ),
     )
     compare.add_argument(
@@ -1003,8 +1005,8 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help=(
             "Path to UTF-8 item IDs sidecar (one ID per line, or .json list of strings) "
-            "for a positional 'after' SID file (.npy or JSON list of codes). "
-            "Row order must match the 'after' code rows."
+            "for a positional 'after' SID file (.npy, .npz without ids.npy, or JSON list "
+            "of codes). Row order must match the 'after' code rows."
         ),
     )
     compare.add_argument(
@@ -1039,7 +1041,7 @@ def build_parser() -> argparse.ArgumentParser:
     repair.add_argument(
         "file",
         type=str,
-        help="Path to input semantic ID file (.json, .jsonl, .ndjson, .csv, or 2-D integer .npy).",
+        help="Path to input semantic ID file (.json, .jsonl, .ndjson, .csv, 2-D integer .npy, or .npz with codes.npy).",
     )
     repair.add_argument(
         "--ids",
@@ -1048,8 +1050,9 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help=(
             "Path to UTF-8 item IDs sidecar (plain text: one ID per line; or .json: "
-            "JSON list of strings) for positional SID inputs (.npy or JSON list of codes). "
-            "Row order must match the code rows; rejects inputs that already carry explicit IDs."
+            "JSON list of strings) for positional SID inputs (.npy, .npz without ids.npy, "
+            "or JSON list of codes). Row order must match the code rows; rejects inputs "
+            "that already carry explicit IDs."
         ),
     )
     repair.add_argument(
@@ -1129,7 +1132,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         required=True,
         metavar="PATH",
-        help="Path to catalog semantic ID file (.json, .jsonl, .ndjson, .csv, or 2-D integer .npy).",
+        help="Path to catalog semantic ID file (.json, .jsonl, .ndjson, .csv, 2-D integer .npy, or .npz with codes.npy).",
     )
     evaluate.add_argument(
         "--ids",
@@ -1138,8 +1141,9 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help=(
             "Path to UTF-8 item IDs sidecar (plain text: one ID per line; or .json: "
-            "JSON list of strings) for a positional --sids catalog (.npy or JSON list of codes). "
-            "Row order must match the --sids code rows; rejects catalogs with explicit IDs."
+            "JSON list of strings) for a positional --sids catalog (.npy, .npz without "
+            "ids.npy, or JSON list of codes). Row order must match the --sids code rows; "
+            "rejects catalogs with explicit IDs."
         ),
     )
     evaluate.add_argument(
@@ -1190,7 +1194,7 @@ def build_parser() -> argparse.ArgumentParser:
     trie_cmd.add_argument(
         "file",
         type=str,
-        help="Path to input semantic ID file (.json, .jsonl, .ndjson, .csv, or 2-D integer .npy).",
+        help="Path to input semantic ID file (.json, .jsonl, .ndjson, .csv, 2-D integer .npy, or .npz with codes.npy).",
     )
     trie_cmd.add_argument(
         "--out",
