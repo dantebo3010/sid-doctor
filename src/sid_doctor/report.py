@@ -653,6 +653,17 @@ def _fmt_histogram(hist: dict[int, int]) -> str:
     return ", ".join(f"size {size}: {count}" for size, count in hist.items())
 
 
+def _md_table_code(text: str) -> str:
+    """Format a string as inline Markdown code safe inside a Markdown table cell."""
+    safe = text.replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+    ticks = "`"
+    while ticks in safe:
+        ticks += "`"
+    if safe.startswith("`") or safe.endswith("`"):
+        return f"{ticks} {safe} {ticks}"
+    return f"{ticks}{safe}{ticks}"
+
+
 def format_audit_terminal(report: AuditReport) -> str:
     """Render an exact terminal summary for `sid-doctor audit`."""
     lines: list[str] = []
@@ -741,6 +752,33 @@ def format_audit_terminal(report: AuditReport) -> str:
         )
     lines.append("")
 
+    if report.collision_inspection is not None:
+        ci = report.collision_inspection
+        lines.append(
+            f"Colliding Buckets (exact, top {ci.requested_buckets:,} requested; "
+            "size desc, code asc)"
+        )
+        lines.append("-" * 68)
+        if ci.total_colliding_buckets == 0:
+            lines.append(
+                "  No colliding buckets (0 total; 0 shown, 0 omitted)."
+            )
+        else:
+            lines.append(
+                f"  Showing {ci.shown_buckets:,} of {ci.total_colliding_buckets:,} "
+                f"colliding buckets ({ci.omitted_buckets:,} omitted; "
+                f"max {ci.max_item_ids_per_bucket:,} item IDs/bucket, "
+                f"item ID sort: {ci.item_id_sort_order})"
+            )
+            for bucket in ci.buckets:
+                code_str = "[" + ", ".join(str(t) for t in bucket.code) + "]"
+                ids_str = ", ".join(bucket.item_ids)
+                if bucket.omitted_item_ids > 0:
+                    ids_str += f", ... (+{bucket.omitted_item_ids:,} omitted)"
+                lines.append(f"  {code_str} (size={bucket.size:,}): {ids_str}")
+        lines.append(f"  Note: {ci.note}")
+        lines.append("")
+
     lines.append("Findings")
     lines.append("-" * 68)
     for finding in report.findings:
@@ -823,6 +861,40 @@ def format_audit_markdown(report: AuditReport) -> str:
             f"{pref.median_bucket:g} | {pref.imbalance:.2f}x |"
         )
     lines.append("")
+
+    if report.collision_inspection is not None:
+        ci = report.collision_inspection
+        lines.append("## Colliding Buckets")
+        lines.append("")
+        if ci.total_colliding_buckets == 0:
+            lines.append(
+                f"_No colliding buckets (`0` total; `0` shown, `0` omitted; "
+                f"requested top `{ci.requested_buckets:,}`)._"
+            )
+            lines.append("")
+        else:
+            lines.append(
+                f"_Showing {ci.shown_buckets:,} of {ci.total_colliding_buckets:,} "
+                f"colliding buckets ({ci.omitted_buckets:,} omitted; requested top "
+                f"{ci.requested_buckets:,}). Ordered by bucket size descending, then "
+                f"code lexicographically ascending. Item IDs are sorted "
+                f"{ci.item_id_sort_order}ly and capped at "
+                f"{ci.max_item_ids_per_bucket:,} per bucket._"
+            )
+            lines.append("")
+            lines.append("| Code | Size | Item IDs | Omitted IDs |")
+            lines.append("| --- | --- | --- | --- |")
+            for bucket in ci.buckets:
+                code_str = "[" + ", ".join(str(t) for t in bucket.code) + "]"
+                ids_cell = ", ".join(_md_table_code(item_id) for item_id in bucket.item_ids)
+                if bucket.omitted_item_ids > 0:
+                    ids_cell += f", ... (+{bucket.omitted_item_ids:,} omitted)"
+                lines.append(
+                    f"| `{code_str}` | {bucket.size:,} | {ids_cell} | {bucket.omitted_item_ids:,} |"
+                )
+            lines.append("")
+        lines.append(f"_{ci.note}_")
+        lines.append("")
 
     lines.append("## Findings")
     lines.append("")

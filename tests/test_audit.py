@@ -13,7 +13,18 @@ from pathlib import Path
 from unittest import mock
 
 from sid_doctor import cli
-from sid_doctor.audit import audit_sids, compare_sids, compute_pair_retention
+from sid_doctor.audit import (
+    DEFAULT_MAX_COLLISION_ITEM_IDS,
+    MAX_COLLISION_BUCKETS,
+    MAX_COLLISION_ITEM_IDS,
+    CollisionBucket,
+    CollisionInspection,
+    audit_sids,
+    compare_sids,
+    compute_pair_retention,
+    inspect_collisions,
+    validate_show_collisions,
+)
 from sid_doctor.cli import main
 from sid_doctor.report import (
     format_audit_json,
@@ -543,6 +554,296 @@ class TestCLIAuditAndCompare(unittest.TestCase):
             code, _, err = _run_cli(["compare", str(f1), str(Path(tmp) / "missing.jsonl")])
             self.assertEqual(code, 1)
             self.assertIn("error:", err)
+
+
+class TestCollisionInspection(unittest.TestCase):
+    def test_ordering_ties_and_item_id_sorting(self) -> None:
+        # Unordered input with tied bucket sizes:
+        # (1, 0) x 3, (0, 2) x 3 -> tie broken by code ascending: [0, 2] before [1, 0]
+        # (0, 1) x 2, (0, 0) x 2 -> tie broken by code ascending: [0, 0] before [0, 1]
+        # (2, 2) x 1 -> singleton, excluded
+        cat = SidCatalog(
+            item_ids=[
+                "z", "a", "m",          # (1, 0) x 3
+                "id-10", "id-2", "id-1", # (0, 2) x 3 (plain string sort: id-1, id-10, id-2)
+                "b2", "b1",              # (0, 1) x 2
+                "c2", "c1",              # (0, 0) x 2
+                "solo",                  # (2, 2) x 1
+            ],
+            codes=[
+                (1, 0), (1, 0), (1, 0),
+                (0, 2), (0, 2), (0, 2),
+                (0, 1), (0, 1),
+                (0, 0), (0, 0),
+                (2, 2),
+            ],
+            source="test:ties",
+        )
+
+        ci = inspect_collisions(cat, limit=3)
+        self.assertIsInstance(ci, CollisionInspection)
+        self.assertEqual(ci.requested_buckets, 3)
+        self.assertEqual(ci.total_colliding_buckets, 4)
+        self.assertEqual(ci.shown_buckets, 3)
+        self.assertEqual(ci.omitted_buckets, 1)
+        self.assertEqual(ci.max_item_ids_per_bucket, DEFAULT_MAX_COLLISION_ITEM_IDS)
+        self.assertEqual(ci.item_id_sort_order, "lexicographical")
+        self.assertEqual(
+            ci.buckets,
+            [
+                CollisionBucket(
+                    code=[0, 2],
+                    size=3,
+                    item_ids=["id-1", "id-10", "id-2"],
+                    omitted_item_ids=0,
+                ),
+                CollisionBucket(
+                    code=[1, 0],
+                    size=3,
+                    item_ids=["a", "m", "z"],
+                    omitted_item_ids=0,
+                ),
+                CollisionBucket(
+                    code=[0, 0],
+                    size=2,
+                    item_ids=["c1", "c2"],
+                    omitted_item_ids=0,
+                ),
+            ],
+        )
+
+    def test_per_bucket_item_id_cap_and_omitted_count(self) -> None:
+        # Bucket of 105 items exceeds DEFAULT_MAX_COLLISION_ITEM_IDS (100)
+        n = DEFAULT_MAX_COLLISION_ITEM_IDS + 5
+        ids = [f"item-{i:03d}" for i in range(n - 1, -1, -1)]
+        cat = SidCatalog(
+            item_ids=ids,
+            codes=[(0, 0)] * n,
+            source="test:huge-bucket",
+        )
+
+        rep = audit_sids(cat, codebook_sizes=[2, 2], show_collisions=5)
+        ci = rep.collision_inspection
+        self.assertIsNotNone(ci)
+        assert ci is not None
+        self.assertEqual(ci.total_colliding_buckets, 1)
+        self.assertEqual(ci.shown_buckets, 1)
+        self.assertEqual(ci.omitted_buckets, 0)
+        self.assertEqual(ci.max_item_ids_per_bucket, DEFAULT_MAX_COLLISION_ITEM_IDS)
+        b = ci.buckets[0]
+        self.assertEqual(b.code, [0, 0])
+        self.assertEqual(b.size, n)
+        self.assertEqual(len(b.item_ids), DEFAULT_MAX_COLLISION_ITEM_IDS)
+        self.assertEqual(b.item_ids[0], "item-000")
+        self.assertEqual(b.item_ids[-1], f"item-{DEFAULT_MAX_COLLISION_ITEM_IDS - 1:03d}")
+        self.assertEqual(b.omitted_item_ids, 5)
+
+        term = format_audit_terminal(rep)
+        md = format_audit_markdown(rep)
+        self.assertIn("(+5 omitted)", term)
+        self.assertIn("(+5 omitted)", md)
+        self.assertIn("| `[0, 0]` | 105 |", md)
+        self.assertIn("| 5 |", md)
+
+        # Custom smaller cap in Python API
+        rep_small = audit_sids(
+            cat,
+            codebook_sizes=[2, 2],
+            show_collisions=1,
+            max_item_ids_per_bucket=3,
+        )
+        assert rep_small.collision_inspection is not None
+        b_small = rep_small.collision_inspection.buckets[0]
+        self.assertEqual(b_small.item_ids, ["item-000", "item-001", "item-002"])
+        self.assertEqual(b_small.omitted_item_ids, n - 3)
+
+    def test_no_collisions_case(self) -> None:
+        cat = SidCatalog(
+            item_ids=["a", "b", "c"],
+            codes=[(0, 0), (0, 1), (1, 0)],
+            source="test:clean",
+        )
+        rep = audit_sids(cat, codebook_sizes=[2, 2], show_collisions=5)
+        ci = rep.collision_inspection
+        self.assertIsNotNone(ci)
+        assert ci is not None
+        self.assertEqual(ci.requested_buckets, 5)
+        self.assertEqual(ci.total_colliding_buckets, 0)
+        self.assertEqual(ci.shown_buckets, 0)
+        self.assertEqual(ci.omitted_buckets, 0)
+        self.assertEqual(ci.buckets, [])
+
+        parsed = json.loads(format_audit_json(rep))
+        self.assertIn("collision_inspection", parsed)
+        self.assertEqual(parsed["collision_inspection"]["total_colliding_buckets"], 0)
+        self.assertEqual(parsed["collision_inspection"]["buckets"], [])
+
+        term = format_audit_terminal(rep)
+        md = format_audit_markdown(rep)
+        self.assertIn("No colliding buckets (0 total; 0 shown, 0 omitted).", term)
+        self.assertIn("No colliding buckets (`0` total; `0` shown, `0` omitted", md)
+
+    def test_default_output_unchanged_and_no_new_json_key(self) -> None:
+        cat = SidCatalog(
+            item_ids=["a", "b", "c"],
+            codes=[(0, 0), (0, 0), (1, 1)],
+            source="test:default",
+        )
+        rep_default = audit_sids(cat, codebook_sizes=[2, 2])
+        self.assertIsNone(rep_default.collision_inspection)
+        d = rep_default.to_dict()
+        self.assertNotIn("collision_inspection", d)
+        parsed = json.loads(format_audit_json(rep_default))
+        self.assertNotIn("collision_inspection", parsed)
+        self.assertNotIn("Colliding Buckets", format_audit_terminal(rep_default))
+        self.assertNotIn("## Colliding Buckets", format_audit_markdown(rep_default))
+
+        # SVG is byte-for-byte identical with or without collision_inspection
+        rep_with = audit_sids(cat, codebook_sizes=[2, 2], show_collisions=5)
+        self.assertEqual(format_audit_svg(rep_default), format_audit_svg(rep_with))
+
+    def test_invalid_show_collisions_and_item_cap_validation(self) -> None:
+        cat = SidCatalog(
+            item_ids=["a", "b"],
+            codes=[(0, 0), (0, 0)],
+            source="test:val",
+        )
+        for bad_n in (0, -1, -100, MAX_COLLISION_BUCKETS + 1, True, False, 1.5, "2"):
+            with self.assertRaises(ValueError, msg=f"Expected ValueError for {bad_n!r}"):
+                validate_show_collisions(bad_n)  # type: ignore[arg-type]
+            with self.assertRaises(ValueError, msg=f"Expected ValueError for {bad_n!r}"):
+                audit_sids(cat, show_collisions=bad_n)  # type: ignore[arg-type]
+            with self.assertRaises(ValueError, msg=f"Expected ValueError for {bad_n!r}"):
+                inspect_collisions(cat, limit=bad_n)  # type: ignore[arg-type]
+
+        for bad_cap in (0, -5, MAX_COLLISION_ITEM_IDS + 1, True, False, 2.5):
+            with self.assertRaises(ValueError, msg=f"Expected ValueError for cap {bad_cap!r}"):
+                audit_sids(cat, show_collisions=1, max_item_ids_per_bucket=bad_cap)  # type: ignore[arg-type]
+            with self.assertRaises(ValueError, msg=f"Expected ValueError for cap {bad_cap!r}"):
+                inspect_collisions(cat, limit=1, max_item_ids_per_bucket=bad_cap)  # type: ignore[arg-type]
+
+        # Boundary valid values
+        self.assertEqual(validate_show_collisions(1), 1)
+        self.assertEqual(validate_show_collisions(MAX_COLLISION_BUCKETS), MAX_COLLISION_BUCKETS)
+
+    def test_markdown_escaping_for_special_item_ids(self) -> None:
+        cat = SidCatalog(
+            item_ids=["a|b", "c`d"],
+            codes=[(0, 0), (0, 0)],
+            source="test:md-escape",
+        )
+        rep = audit_sids(cat, codebook_sizes=[2, 2], show_collisions=5)
+        md = format_audit_markdown(rep)
+        self.assertIn(r"`a\|b`", md)
+        self.assertIn("``c`d``", md)
+
+    def test_cli_show_collisions_validation_before_io(self) -> None:
+        missing = "/tmp/nonexistent_sid_doctor_collision_test_file.jsonl"
+        for bad in ("0", "-3", str(MAX_COLLISION_BUCKETS + 1)):
+            with mock.patch.object(
+                cli,
+                "load_sids",
+                side_effect=AssertionError("load_sids must not be called for invalid --show-collisions"),
+            ):
+                code, out, err = _run_cli(["audit", missing, "--show-collisions", bad])
+                self.assertEqual(code, 1)
+                self.assertEqual(out, "")
+                self.assertIn("error:", err)
+                self.assertIn("show_collisions", err)
+
+    def test_cli_show_collisions_terminal_json_markdown_and_gates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sid_file = Path(tmp) / "sids.jsonl"
+            sid_file.write_text(
+                '{"id":"item-01","sid":[0,0,1]}\n'
+                '{"id":"item-02","sid":[0,0,1]}\n'
+                '{"id":"item-04","sid":[0,1,0]}\n'
+                '{"id":"item-05","sid":[0,1,0]}\n'
+                '{"id":"item-06","sid":[0,1,0]}\n'
+                '{"id":"item-07","sid":[1,0,2]}\n',
+                encoding="utf-8",
+            )
+            md_file = Path(tmp) / "audit.md"
+            svg_default = Path(tmp) / "default.svg"
+            svg_with = Path(tmp) / "with.svg"
+
+            # Default run has no collision_inspection key
+            code_def, out_def, err_def = _run_cli(
+                ["audit", str(sid_file), "--codebook-size", "4", "--json", "--svg", str(svg_default)]
+            )
+            self.assertEqual(code_def, 0)
+            self.assertEqual(err_def, "")
+            self.assertNotIn("collision_inspection", json.loads(out_def))
+
+            # --show-collisions 1 with --json + --report + --svg
+            code, out_json, err = _run_cli(
+                [
+                    "audit",
+                    str(sid_file),
+                    "--codebook-size",
+                    "4",
+                    "--show-collisions",
+                    "1",
+                    "--json",
+                    "--report",
+                    str(md_file),
+                    "--svg",
+                    str(svg_with),
+                ]
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(err, "")
+            data = json.loads(out_json)
+            ci = data["collision_inspection"]
+            self.assertEqual(ci["requested_buckets"], 1)
+            self.assertEqual(ci["total_colliding_buckets"], 2)
+            self.assertEqual(ci["shown_buckets"], 1)
+            self.assertEqual(ci["omitted_buckets"], 1)
+            self.assertEqual(len(ci["buckets"]), 1)
+            self.assertEqual(ci["buckets"][0]["code"], [0, 1, 0])
+            self.assertEqual(ci["buckets"][0]["size"], 3)
+            self.assertEqual(ci["buckets"][0]["item_ids"], ["item-04", "item-05", "item-06"])
+            self.assertEqual(ci["buckets"][0]["omitted_item_ids"], 0)
+
+            md_text = md_file.read_text(encoding="utf-8")
+            self.assertIn("## Colliding Buckets", md_text)
+            self.assertIn("Showing 1 of 2 colliding buckets (1 omitted", md_text)
+            self.assertIn("`item-04`, `item-05`, `item-06`", md_text)
+            self.assertEqual(
+                svg_default.read_text(encoding="utf-8"),
+                svg_with.read_text(encoding="utf-8"),
+            )
+
+            # Terminal mode
+            code_t, out_t, err_t = _run_cli(
+                ["audit", str(sid_file), "--codebook-size", "4", "--show-collisions", "2"]
+            )
+            self.assertEqual(code_t, 0)
+            self.assertEqual(err_t, "")
+            self.assertIn("Colliding Buckets (exact, top 2 requested", out_t)
+            self.assertIn("[0, 1, 0] (size=3): item-04, item-05, item-06", out_t)
+            self.assertIn("[0, 0, 1] (size=2): item-01, item-02", out_t)
+
+            # Combined with quality gates: failing gate still exits 3 and emits collision_inspection
+            code_g, out_g, err_g = _run_cli(
+                [
+                    "audit",
+                    str(sid_file),
+                    "--codebook-size",
+                    "4",
+                    "--show-collisions",
+                    "2",
+                    "--max-collision-rate",
+                    "0.10",
+                    "--json",
+                ]
+            )
+            self.assertEqual(code_g, 3)
+            self.assertEqual(err_g, "")
+            data_g = json.loads(out_g)
+            self.assertIn("collision_inspection", data_g)
+            self.assertIn("gates", data_g)
+            self.assertFalse(data_g["gates"]["passed"])
 
 
 if __name__ == "__main__":

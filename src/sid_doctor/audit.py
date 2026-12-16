@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import heapq
 import math
 import statistics
 from collections import Counter
@@ -10,6 +11,15 @@ from typing import Any, Hashable, Sequence
 
 from .sidfiles import SidCatalog
 from .stability import adjusted_rand_index
+
+MAX_COLLISION_BUCKETS = 1_000
+DEFAULT_MAX_COLLISION_ITEM_IDS = 100
+MAX_COLLISION_ITEM_IDS = 1_000
+COLLISION_INSPECTION_NOTE = (
+    "Exact collision listing from the input SID file only (no semantic similarity "
+    "or downstream quality claim). Item IDs come directly from your local input and "
+    "are emitted only when collision inspection is explicitly requested."
+)
 
 
 def _comb2(n: int) -> int:
@@ -54,6 +64,141 @@ class PrefixAudit:
 
 
 @dataclass(frozen=True)
+class CollisionBucket:
+    """One colliding base-code bucket (size >= 2) with bounded, sorted item IDs."""
+
+    code: list[int]
+    size: int
+    item_ids: list[str]
+    omitted_item_ids: int
+
+
+@dataclass(frozen=True)
+class CollisionInspection:
+    """Opt-in exact listing of the largest colliding base-code buckets."""
+
+    requested_buckets: int
+    total_colliding_buckets: int
+    shown_buckets: int
+    omitted_buckets: int
+    max_item_ids_per_bucket: int
+    item_id_sort_order: str
+    buckets: list[CollisionBucket]
+    note: str
+
+
+def validate_show_collisions(
+    show_collisions: int,
+    *,
+    max_buckets: int = MAX_COLLISION_BUCKETS,
+) -> int:
+    """Validate the opt-in --show-collisions N bucket count."""
+    if isinstance(show_collisions, bool) or not isinstance(show_collisions, int):
+        raise ValueError(
+            f"show_collisions must be a positive integer in [1, {max_buckets}], "
+            f"got {show_collisions!r}."
+        )
+    if show_collisions < 1 or show_collisions > max_buckets:
+        raise ValueError(
+            f"show_collisions must be an integer in [1, {max_buckets}], "
+            f"got {show_collisions}."
+        )
+    return show_collisions
+
+
+def _validate_max_item_ids_per_bucket(max_item_ids: int) -> int:
+    if isinstance(max_item_ids, bool) or not isinstance(max_item_ids, int):
+        raise ValueError(
+            f"max_item_ids_per_bucket must be a positive integer in "
+            f"[1, {MAX_COLLISION_ITEM_IDS}], got {max_item_ids!r}."
+        )
+    if max_item_ids < 1 or max_item_ids > MAX_COLLISION_ITEM_IDS:
+        raise ValueError(
+            f"max_item_ids_per_bucket must be an integer in "
+            f"[1, {MAX_COLLISION_ITEM_IDS}], got {max_item_ids}."
+        )
+    return max_item_ids
+
+
+def _inspect_collisions_with_counts(
+    catalog: SidCatalog,
+    base_counts: Counter[tuple[int, ...]],
+    *,
+    limit: int,
+    max_item_ids_per_bucket: int,
+) -> CollisionInspection:
+    colliding_codes = [code for code, count in base_counts.items() if count >= 2]
+    total_colliding_buckets = len(colliding_codes)
+    if total_colliding_buckets == 0:
+        return CollisionInspection(
+            requested_buckets=limit,
+            total_colliding_buckets=0,
+            shown_buckets=0,
+            omitted_buckets=0,
+            max_item_ids_per_bucket=max_item_ids_per_bucket,
+            item_id_sort_order="lexicographical",
+            buckets=[],
+            note=COLLISION_INSPECTION_NOTE,
+        )
+
+    top_codes = heapq.nsmallest(
+        limit,
+        colliding_codes,
+        key=lambda c: (-base_counts[c], c),
+    )
+    selected: dict[tuple[int, ...], list[str]] = {code: [] for code in top_codes}
+    for item_id, code in zip(catalog.item_ids, catalog.codes):
+        bucket_ids = selected.get(code)
+        if bucket_ids is not None:
+            bucket_ids.append(item_id)
+
+    buckets: list[CollisionBucket] = []
+    for code in top_codes:
+        sorted_ids = sorted(selected[code])
+        size = len(sorted_ids)
+        shown_ids = sorted_ids[:max_item_ids_per_bucket]
+        buckets.append(
+            CollisionBucket(
+                code=list(code),
+                size=size,
+                item_ids=shown_ids,
+                omitted_item_ids=size - len(shown_ids),
+            )
+        )
+
+    return CollisionInspection(
+        requested_buckets=limit,
+        total_colliding_buckets=total_colliding_buckets,
+        shown_buckets=len(buckets),
+        omitted_buckets=total_colliding_buckets - len(buckets),
+        max_item_ids_per_bucket=max_item_ids_per_bucket,
+        item_id_sort_order="lexicographical",
+        buckets=buckets,
+        note=COLLISION_INSPECTION_NOTE,
+    )
+
+
+def inspect_collisions(
+    catalog: SidCatalog,
+    *,
+    limit: int,
+    max_item_ids_per_bucket: int = DEFAULT_MAX_COLLISION_ITEM_IDS,
+) -> CollisionInspection:
+    """Return the largest colliding base-code buckets (size >= 2) from a SidCatalog."""
+    validated_limit = validate_show_collisions(limit)
+    validated_cap = _validate_max_item_ids_per_bucket(max_item_ids_per_bucket)
+    if catalog.n_items == 0:
+        raise ValueError("Cannot inspect collisions on an empty SidCatalog.")
+    base_counts = Counter(catalog.codes)
+    return _inspect_collisions_with_counts(
+        catalog,
+        base_counts,
+        limit=validated_limit,
+        max_item_ids_per_bucket=validated_cap,
+    )
+
+
+@dataclass(frozen=True)
 class AuditReport:
     """Exact diagnostic report for a pre-computed semantic ID catalog (no sampling)."""
 
@@ -89,12 +234,15 @@ class AuditReport:
     metrics_mode: str
     findings: list[str]
     runtime_ms: float = 0.0
+    collision_inspection: CollisionInspection | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["bucket_size_histogram"] = {
             str(k): v for k, v in self.bucket_size_histogram.items()
         }
+        if self.collision_inspection is None:
+            data.pop("collision_inspection", None)
         return data
 
 
@@ -219,9 +367,15 @@ def audit_sids(
     catalog: SidCatalog,
     *,
     codebook_sizes: Sequence[int] | None = None,
+    show_collisions: int | None = None,
+    max_item_ids_per_bucket: int = DEFAULT_MAX_COLLISION_ITEM_IDS,
     runtime_ms: float = 0.0,
 ) -> AuditReport:
     """Compute exact (non-sampled) audit metrics for a pre-computed SidCatalog."""
+    validated_show: int | None = None
+    if show_collisions is not None:
+        validated_show = validate_show_collisions(show_collisions)
+    validated_cap = _validate_max_item_ids_per_bucket(max_item_ids_per_bucket)
     if catalog.n_items == 0:
         raise ValueError("Cannot audit an empty SidCatalog.")
 
@@ -312,6 +466,15 @@ def audit_sids(
         exact_uniform_unconstrained_invalid_rate=exact_uniform_invalid,
     )
 
+    collision_inspection: CollisionInspection | None = None
+    if validated_show is not None:
+        collision_inspection = _inspect_collisions_with_counts(
+            catalog,
+            base_counts,
+            limit=validated_show,
+            max_item_ids_per_bucket=validated_cap,
+        )
+
     return AuditReport(
         source=catalog.source,
         n_items=n_items,
@@ -339,6 +502,7 @@ def audit_sids(
         metrics_mode="exact",
         findings=findings,
         runtime_ms=round(runtime_ms, 2),
+        collision_inspection=collision_inspection,
     )
 
 

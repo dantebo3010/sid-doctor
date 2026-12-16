@@ -10,7 +10,13 @@ from pathlib import Path
 from typing import Sequence
 
 from . import __version__
-from .audit import audit_sids, compare_sids
+from .audit import (
+    DEFAULT_MAX_COLLISION_ITEM_IDS,
+    MAX_COLLISION_BUCKETS,
+    audit_sids,
+    compare_sids,
+    validate_show_collisions,
+)
 from .banking77 import (
     DEFAULT_CACHE_DIR as BANKING77_DEFAULT_CACHE_DIR,
     load_banking77_catalog,
@@ -1093,6 +1099,18 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="Write a self-contained SVG audit visual to PATH.",
     )
+    audit.add_argument(
+        "--show-collisions",
+        type=int,
+        default=None,
+        metavar="N",
+        help=(
+            "Opt-in listing of the N largest colliding base-code buckets "
+            f"(size >= 2; integer in [1, {MAX_COLLISION_BUCKETS}]). Emits sorted "
+            f"item IDs from your local input (capped at {DEFAULT_MAX_COLLISION_ITEM_IDS} "
+            "IDs/bucket) in terminal, --json, and --report Markdown output (SVG unchanged)."
+        ),
+    )
     _add_audit_gate_args(audit)
 
     # `sid-doctor compare`
@@ -1633,6 +1651,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 min_codebook_utilization=args.min_codebook_utilization,
                 max_uniform_invalid_rate=args.max_uniform_invalid_rate,
             )
+            if args.show_collisions is not None:
+                validate_show_collisions(args.show_collisions)
             t0 = time.perf_counter()
             catalog = load_sids(args.file, ids_path=args.ids)
             cb_sizes: list[int] | None = None
@@ -1647,6 +1667,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             audit_rep = audit_sids(
                 catalog,
                 codebook_sizes=cb_sizes,
+                show_collisions=args.show_collisions,
             )
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             audit_rep = replace(audit_rep, runtime_ms=elapsed_ms)
