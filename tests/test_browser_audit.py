@@ -39,6 +39,32 @@ def _run_js_audit(text: str, optional_k: object = None) -> dict:
     return json.loads(proc.stdout)
 
 
+def _run_js_markdown(
+    text: str, optional_k: object = None, options: object = None
+) -> dict:
+    script = (
+        "const fs = require('fs');"
+        "const mod = require(process.argv[1]);"
+        "const payload = JSON.parse(fs.readFileSync(0, 'utf8'));"
+        "try {"
+        "  const report = mod.auditPastedText(payload.text, payload.k);"
+        "  const md1 = mod.formatAuditMarkdown(report, payload.options);"
+        "  const md2 = mod.formatAuditMarkdown(report, payload.options);"
+        "  process.stdout.write(JSON.stringify({ ok: true, md1, md2 }));"
+        "} catch (err) {"
+        "  process.stdout.write(JSON.stringify({ ok: false, error: err && err.message ? err.message : String(err) }));"
+        "}"
+    )
+    proc = subprocess.run(
+        ["node", "-e", script, str(JS_PATH)],
+        input=json.dumps({"text": text, "k": optional_k, "options": options}),
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    return json.loads(proc.stdout)
+
+
 class TestBrowserAuditStatic(unittest.TestCase):
     def test_no_innerhtml_in_sid_audit_js(self) -> None:
         js_src = JS_PATH.read_text(encoding="utf-8")
@@ -49,6 +75,14 @@ class TestBrowserAuditStatic(unittest.TestCase):
         self.assertIn('<script src="sid-audit.js"></script>', html_src)
         self.assertNotIn("https://cdn", html_src)
         self.assertNotIn("fonts.googleapis.com", html_src)
+
+    def test_html_has_hidden_disabled_markdown_report_card_controls(self) -> None:
+        html_src = HTML_PATH.read_text(encoding="utf-8")
+        self.assertIn('id="audit-md-section"', html_src)
+        self.assertIn('id="audit-md-output"', html_src)
+        self.assertIn("readonly", html_src)
+        self.assertIn('id="audit-copy-md-btn" disabled', html_src)
+        self.assertIn('id="audit-download-md-btn" disabled', html_src)
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
@@ -211,6 +245,83 @@ class TestBrowserAuditNode(unittest.TestCase):
         self.assertEqual(
             res_big["report"]["exact_uniform_unconstrained_invalid_rate"], 1.0
         )
+
+    def test_markdown_report_card_explicit_k_exact_numbers(self) -> None:
+        jsonl_text = SIDS_BEFORE_PATH.read_text(encoding="utf-8")
+        res = _run_js_markdown(jsonl_text, "4")
+        self.assertTrue(res["ok"], res)
+        md = res["md1"]
+        self.assertEqual(md, res["md2"])
+
+        # Exact metrics for examples/sids_before.jsonl at K=4
+        self.assertIn("- **Source:** user-pasted IDs (JSONL, computed locally in the browser)", md)
+        self.assertIn("- **Items:** 12 | **Levels:** 3", md)
+        self.assertIn("- **Codebook sizes:** `[4, 4, 4]` (user-specified)", md)
+        self.assertIn("| Unique base codes | 9 / 12 |", md)
+        self.assertIn("25.00% (3/12 duplicates)", md)
+        self.assertIn("| Colliding buckets (`size >= 2`) | 2 |", md)
+        self.assertIn("41.67% (5/12)", md)
+        self.assertIn("| Max bucket size | 3 |", md)
+        self.assertIn("| ID-space size | `64` |", md)
+        self.assertIn("| Exact catalog coverage (`unique / space`) | 14.0625% |", md)
+        self.assertIn(
+            "| Exact uniform unconstrained invalid rate (`1 - coverage`) | 85.9375% |",
+            md,
+        )
+        self.assertIn(
+            "| Trie-constrained invalid rate | 0.00% (by construction, not sampled) |",
+            md,
+        )
+        self.assertIn("| L0 | 4 | 3 | 1 | 75.00% |", md)
+        self.assertIn("| L1 | 4 | 3 | 1 | 75.00% |", md)
+        self.assertIn("| L2 | 4 | 4 | 0 | 100.00% |", md)
+        self.assertIn("https://github.com/deep1blue/sid-doctor", md)
+        self.assertIn("https://deep1blue.github.io/sid-doctor/#sec-audit", md)
+
+        # Inferred caveat absent when K is user-specified
+        lower = md.lower()
+        self.assertNotIn("inferred", lower)
+
+        # No health score, grade, better/worse verdict, downstream claims, dataset mislabeling, or default timestamp
+        for forbidden in (
+            "health score",
+            "health_score",
+            "grade a",
+            "grade b",
+            "grade c",
+            "recall@",
+            "ndcg",
+            "mrr",
+            "better",
+            "worse",
+            "synthetic",
+            "real dataset",
+            "timestamp",
+        ):
+            self.assertNotIn(forbidden, lower)
+
+    def test_markdown_report_card_inferred_k_caveat_and_optional_timestamp(self) -> None:
+        jsonl_text = SIDS_BEFORE_PATH.read_text(encoding="utf-8")
+        res = _run_js_markdown(jsonl_text, "")
+        self.assertTrue(res["ok"], res)
+        md = res["md1"]
+        self.assertEqual(md, res["md2"])
+
+        self.assertIn("inferred via `max(token)+1`", md)
+        self.assertIn("**Inferred codebook caveat:**", md)
+        self.assertIn("`[3, 3, 4]`", md)
+        self.assertIn("| ID-space size | `36` (inferred) |", md)
+        self.assertIn("| Exact catalog coverage (`unique / space`) | 25.0000% |", md)
+        self.assertIn(
+            "| Exact uniform unconstrained invalid rate (`1 - coverage`) | 75.0000% |",
+            md,
+        )
+        self.assertIn("| L0 | 3 (inferred) | 3 | 0 | 100.00% |", md)
+
+        res_ts = _run_js_markdown(jsonl_text, "4", {"timestamp": "2026-12-16T00:00:00Z"})
+        self.assertTrue(res_ts["ok"], res_ts)
+        self.assertIn("- **Timestamp:** 2026-12-16T00:00:00Z", res_ts["md1"])
+        self.assertEqual(res_ts["md1"], res_ts["md2"])
 
 
 if __name__ == "__main__":

@@ -439,7 +439,11 @@
     return auditParsedSids(parsed, optionalK);
   }
 
-  // --- Formatting & DOM binding (textContent only) ---
+  // --- Pure Markdown report card formatter (deterministic, no DOM) ---
+
+  function formatInt(n) {
+    return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
 
   function formatBigIntString(str) {
     if (str.length > 15) {
@@ -452,6 +456,151 @@
   function pct(val, digits) {
     return (val * 100).toFixed(digits) + "%";
   }
+
+  function formatAuditMarkdown(report, options) {
+    if (
+      !report ||
+      typeof report !== "object" ||
+      !Array.isArray(report.codebook_sizes) ||
+      !Array.isArray(report.per_level)
+    ) {
+      throw new Error("formatAuditMarkdown requires an audit report object.");
+    }
+
+    var opts = options && typeof options === "object" ? options : {};
+    var formatLabel =
+      report.format === "jsonl"
+        ? "JSONL"
+        : report.format === "plain"
+          ? "plain text"
+          : "pasted text";
+    var cbStr = report.codebook_sizes.join(", ");
+    var inferred = Boolean(report.codebook_inferred);
+    var cbNote = inferred
+      ? "inferred via `max(token)+1`; dead codes above observed max are invisible"
+      : "user-specified";
+    var inferredTag = inferred ? " (inferred)" : "";
+
+    var lines = [];
+    lines.push("# sid-doctor Semantic ID Audit (Browser-Local)");
+    lines.push("");
+    lines.push("- **Source:** user-pasted IDs (" + formatLabel + ", computed locally in the browser)");
+    lines.push("- **Items:** " + formatInt(report.n_items) + " | **Levels:** " + formatInt(report.levels));
+    lines.push("- **Codebook sizes:** `[" + cbStr + "]` (" + cbNote + ")");
+    lines.push("- **Metrics mode:** exact (no sampling)");
+    if (typeof opts.timestamp === "string" && opts.timestamp.trim() !== "") {
+      lines.push("- **Timestamp:** " + opts.timestamp.trim());
+    }
+    lines.push(
+      "- **Scope:** exact structural counts only (no embeddings, no composite score or letter grade, no pass/fail verdict, and no downstream retrieval quality claim)."
+    );
+    lines.push("");
+
+    if (inferred) {
+      lines.push(
+        "> **Inferred codebook caveat:** Codebook size K was not specified, so per-level sizes were inferred as `max(token)+1` (`[" +
+          cbStr +
+          "]`). Dead codes above the observed maximum token are invisible, and ID-space size / coverage reflect only the inferred range."
+      );
+      lines.push("");
+    }
+
+    lines.push("## Exact Collision & ID-Space Metrics");
+    lines.push("");
+    lines.push("| Metric | Value |");
+    lines.push("| --- | --- |");
+    lines.push(
+      "| Unique base codes | " +
+        formatInt(report.unique_base_codes) +
+        " / " +
+        formatInt(report.n_items) +
+        " |"
+    );
+    lines.push(
+      "| Pre-suffix collision rate `(n - unique) / n` | " +
+        pct(report.collision_rate, 2) +
+        " (" +
+        formatInt(report.collision_count) +
+        "/" +
+        formatInt(report.n_items) +
+        " duplicates) |"
+    );
+    lines.push(
+      "| Colliding buckets (`size >= 2`) | " + formatInt(report.colliding_buckets) + " |"
+    );
+    lines.push(
+      "| Items in colliding buckets (`size >= 2`) | " +
+        pct(report.colliding_item_rate, 2) +
+        " (" +
+        formatInt(report.colliding_items) +
+        "/" +
+        formatInt(report.n_items) +
+        ") |"
+    );
+    lines.push("| Max bucket size | " + formatInt(report.max_bucket_size) + " |");
+    lines.push(
+      "| Items needing disambiguation suffix | " +
+        formatInt(report.items_needing_suffix) +
+        " (min suffix alphabet size: " +
+        formatInt(report.min_suffix_alphabet_size) +
+        ") |"
+    );
+    lines.push(
+      "| Mean codebook utilization | " +
+        pct(report.mean_codebook_utilization, 2) +
+        inferredTag +
+        " |"
+    );
+    lines.push(
+      "| ID-space size | `" + formatBigIntString(report.id_space_size_str) + "`" + inferredTag + " |"
+    );
+    lines.push(
+      "| Exact catalog coverage (`unique / space`) | " + pct(report.catalog_coverage, 4) + " |"
+    );
+    lines.push(
+      "| Exact uniform unconstrained invalid rate (`1 - coverage`) | " +
+        pct(report.exact_uniform_unconstrained_invalid_rate, 4) +
+        " |"
+    );
+    lines.push("| Trie-constrained invalid rate | 0.00% (by construction, not sampled) |");
+    lines.push("");
+
+    lines.push("## Per-Level Breakdown");
+    lines.push("");
+    lines.push("| Level | Codebook Size | Used | Dead | Utilization | Entropy (bits) | Normalized Entropy |");
+    lines.push("| --- | --- | --- | --- | --- | --- | --- |");
+    for (var i = 0; i < report.per_level.length; i++) {
+      var lv = report.per_level[i];
+      var kLabel = formatInt(lv.codebook_size) + inferredTag;
+      lines.push(
+        "| L" +
+          lv.level +
+          " | " +
+          kLabel +
+          " | " +
+          formatInt(lv.used_codes) +
+          " | " +
+          formatInt(lv.dead_codes) +
+          " | " +
+          pct(lv.utilization, 2) +
+          " | " +
+          lv.entropy_bits.toFixed(4) +
+          " / " +
+          lv.max_entropy_bits.toFixed(4) +
+          " | " +
+          pct(lv.normalized_entropy, 2) +
+          " |"
+      );
+    }
+    lines.push("");
+    lines.push(
+      "Generated locally with [sid-doctor](https://github.com/deep1blue/sid-doctor) ([browser auditor](https://deep1blue.github.io/sid-doctor/#sec-audit))."
+    );
+    lines.push("");
+    return lines.join("\n");
+  }
+
+  // --- Formatting & DOM binding (textContent / value only) ---
 
   function clearNode(node) {
     while (node.firstChild) {
@@ -489,15 +638,41 @@
     var statsGrid = doc.getElementById("audit-stats");
     var summaryNote = doc.getElementById("audit-summary-note");
     var levelTbody = doc.getElementById("audit-level-tbody");
+    var mdSection = doc.getElementById("audit-md-section");
+    var mdOutput = doc.getElementById("audit-md-output");
+    var copyBtn = doc.getElementById("audit-copy-md-btn");
+    var downloadBtn = doc.getElementById("audit-download-md-btn");
+    var mdStatus = doc.getElementById("audit-md-status");
+    var currentMarkdown = "";
 
     if (!textarea || !runBtn || !resultsBox) {
       return;
+    }
+
+    function clearMarkdownCard() {
+      currentMarkdown = "";
+      if (mdOutput) {
+        mdOutput.value = "";
+      }
+      if (mdSection) {
+        mdSection.style.display = "none";
+      }
+      if (copyBtn) {
+        copyBtn.disabled = true;
+      }
+      if (downloadBtn) {
+        downloadBtn.disabled = true;
+      }
+      if (mdStatus) {
+        mdStatus.textContent = "";
+      }
     }
 
     function showError(msg) {
       errBox.textContent = msg;
       errBox.style.display = "block";
       resultsBox.style.display = "none";
+      clearMarkdownCard();
     }
 
     function renderReport(rep) {
@@ -587,6 +762,96 @@
         }
         levelTbody.appendChild(tr);
       }
+
+      currentMarkdown = formatAuditMarkdown(rep);
+      if (mdOutput) {
+        mdOutput.value = currentMarkdown;
+      }
+      if (mdSection) {
+        mdSection.style.display = "block";
+      }
+      if (copyBtn) {
+        copyBtn.disabled = false;
+      }
+      if (downloadBtn) {
+        downloadBtn.disabled = false;
+      }
+      if (mdStatus) {
+        mdStatus.textContent = "";
+      }
+    }
+
+    function setMdStatus(msg) {
+      if (mdStatus) {
+        mdStatus.textContent = msg;
+      }
+    }
+
+    function fallbackCopyMarkdown() {
+      if (!mdOutput) {
+        setMdStatus("Clipboard unavailable.");
+        return;
+      }
+      mdOutput.focus();
+      mdOutput.select();
+      if (typeof mdOutput.setSelectionRange === "function") {
+        mdOutput.setSelectionRange(0, mdOutput.value.length);
+      }
+      var copied = false;
+      try {
+        if (typeof doc.execCommand === "function") {
+          copied = Boolean(doc.execCommand("copy"));
+        }
+      } catch (_err) {
+        copied = false;
+      }
+      setMdStatus(
+        copied
+          ? "Copied Markdown to clipboard."
+          : "Clipboard unavailable — Markdown selected; press Ctrl/Cmd+C to copy."
+      );
+    }
+
+    function copyMarkdown() {
+      if (!currentMarkdown) {
+        return;
+      }
+      var nav = typeof navigator !== "undefined" ? navigator : null;
+      if (nav && nav.clipboard && typeof nav.clipboard.writeText === "function") {
+        nav.clipboard.writeText(currentMarkdown).then(
+          function () {
+            setMdStatus("Copied Markdown to clipboard.");
+          },
+          function () {
+            fallbackCopyMarkdown();
+          }
+        );
+      } else {
+        fallbackCopyMarkdown();
+      }
+    }
+
+    function downloadMarkdown() {
+      if (!currentMarkdown) {
+        return;
+      }
+      try {
+        var blob = new Blob([currentMarkdown], { type: "text/markdown;charset=utf-8" });
+        var url = URL.createObjectURL(blob);
+        var link = doc.createElement("a");
+        link.href = url;
+        link.download = "sid-doctor-audit.md";
+        link.style.display = "none";
+        doc.body.appendChild(link);
+        link.click();
+        doc.body.removeChild(link);
+        setTimeout(function () {
+          URL.revokeObjectURL(url);
+        }, 1000);
+        setMdStatus("Downloaded sid-doctor-audit.md.");
+      } catch (_err) {
+        setMdStatus("Download unavailable in this browser; use Copy Markdown instead.");
+      }
     }
 
     function runAudit() {
@@ -598,7 +863,16 @@
       }
     }
 
+    clearMarkdownCard();
     runBtn.addEventListener("click", runAudit);
+
+    if (copyBtn) {
+      copyBtn.addEventListener("click", copyMarkdown);
+    }
+
+    if (downloadBtn) {
+      downloadBtn.addEventListener("click", downloadMarkdown);
+    }
 
     if (exampleBtn) {
       exampleBtn.addEventListener("click", function () {
@@ -624,6 +898,7 @@
         if (kInput) kInput.value = "";
         errBox.style.display = "none";
         resultsBox.style.display = "none";
+        clearMarkdownCard();
         textarea.focus();
       });
     }
@@ -651,6 +926,7 @@
     parseOptionalCodebookSize: parseOptionalCodebookSize,
     auditParsedSids: auditParsedSids,
     auditPastedText: auditPastedText,
+    formatAuditMarkdown: formatAuditMarkdown,
     mountBrowserAudit: mountBrowserAudit
   };
 });
