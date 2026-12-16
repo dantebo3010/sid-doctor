@@ -29,8 +29,8 @@ from .report import (
     format_svg,
     format_terminal,
 )
-from .sidfiles import load_sids
-from .tokenizer import RKMeansTokenizer
+from .sidfiles import export_sids_jsonl, load_sids, validate_export_sids_path
+from .tokenizer import RKMeansTokenizer, TokenizationResult
 
 
 def _run_pipeline(
@@ -47,7 +47,7 @@ def _run_pipeline(
     samples: int,
     temperature: float,
     seed: int,
-) -> DiagnosticReport:
+) -> tuple[DiagnosticReport, TokenizationResult]:
     t0 = time.perf_counter()
     if input_path is not None:
         dataset = load_embeddings(input_path)
@@ -70,13 +70,14 @@ def _run_pipeline(
     tok_result = tokenizer.fit_transform(dataset)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
-    return diagnose(
+    report = diagnose(
         tok_result,
         n_samples=samples,
         temperature=temperature,
         seed=seed,
         runtime_ms=elapsed_ms,
     )
+    return report, tok_result
 
 
 def _run_clinc150_pipeline(
@@ -93,7 +94,7 @@ def _run_clinc150_pipeline(
     cache_dir: str,
     input_path: str | None,
     offline: bool,
-) -> DiagnosticReport:
+) -> tuple[DiagnosticReport, TokenizationResult]:
     t0 = time.perf_counter()
     catalog = load_clinc150_catalog(
         split=split,
@@ -125,7 +126,7 @@ def _run_clinc150_pipeline(
         "seed": seed,
     }
 
-    return diagnose(
+    report = diagnose(
         tok_result,
         n_samples=samples,
         temperature=temperature,
@@ -133,6 +134,7 @@ def _run_clinc150_pipeline(
         runtime_ms=elapsed_ms,
         metadata=metadata,
     )
+    return report, tok_result
 
 
 def _emit_text_report(
@@ -189,7 +191,12 @@ def _emit_output(
     as_json: bool,
     report_path: str | None,
     svg_path: str | None = None,
+    export_sids_path: str | None = None,
+    tok_result: TokenizationResult | None = None,
 ) -> None:
+    if export_sids_path is not None and tok_result is not None:
+        export_sids_jsonl(tok_result.item_ids, tok_result.base_codes, export_sids_path)
+
     if svg_path is not None:
         svg = format_svg(report)
         svg_out = Path(svg_path)
@@ -215,6 +222,8 @@ def _emit_output(
             print(f"\nMarkdown report card written to: {report_path}")
         if svg_path is not None:
             print(f"SVG visual written to: {svg_path}")
+        if export_sids_path is not None:
+            print(f"Semantic IDs (base codes, pre-suffix) written to: {export_sids_path}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -244,11 +253,21 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="Write a shareable Markdown report card to PATH (use '-' for stdout).",
     )
+    demo.add_argument(
+        "--export-sids",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help=(
+            "Write base semantic IDs (pre-suffix, length L, no disambiguation suffix) "
+            "as JSONL to PATH (.jsonl or .ndjson) for sid-doctor audit/compare."
+        ),
+    )
 
     # `sid-doctor check`
     check = subparsers.add_parser(
         "check",
-        help="Diagnose semantic IDs from a JSON/CSV embeddings file or synthetic data.",
+        help="Diagnose semantic IDs from a JSON/CSV/NPY embeddings file or synthetic data.",
     )
     check.add_argument(
         "--input",
@@ -256,7 +275,10 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         default=None,
         metavar="PATH",
-        help="Path to .json or .csv embeddings file (omit to use synthetic data).",
+        help=(
+            "Path to .json, .csv, or 2-D C-contiguous numeric .npy embeddings file "
+            "(omit to use synthetic data; .npy rows get IDs item_00000, ...)."
+        ),
     )
     check.add_argument(
         "--items", type=int, default=300, help="Synthetic item count (default: 300)."
@@ -314,6 +336,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="PATH",
         help="Write a shareable Markdown report card to PATH (use '-' for stdout).",
+    )
+    check.add_argument(
+        "--export-sids",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help=(
+            "Write base semantic IDs (pre-suffix, length L, no disambiguation suffix) "
+            "as JSONL to PATH (.jsonl or .ndjson) for sid-doctor audit/compare."
+        ),
     )
 
     # `sid-doctor clinc150`
@@ -400,6 +432,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="PATH",
         help="Write a data-driven SVG diagnostic visual to PATH.",
+    )
+    clinc.add_argument(
+        "--export-sids",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help=(
+            "Write base semantic IDs (pre-suffix, length L, no disambiguation suffix) "
+            "as JSONL to PATH (.jsonl or .ndjson) for sid-doctor audit/compare."
+        ),
     )
 
     # `sid-doctor plan`
@@ -516,7 +558,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         if args.command == "demo":
-            report = _run_pipeline(
+            if args.export_sids is not None:
+                validate_export_sids_path(args.export_sids)
+            report, tok_result = _run_pipeline(
                 input_path=None,
                 items=300,
                 dim=16,
@@ -530,11 +574,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 temperature=0.7,
                 seed=args.seed,
             )
-            _emit_output(report, as_json=args.json, report_path=args.report)
+            _emit_output(
+                report,
+                as_json=args.json,
+                report_path=args.report,
+                export_sids_path=args.export_sids,
+                tok_result=tok_result,
+            )
             return 0
 
         if args.command == "check":
-            report = _run_pipeline(
+            if args.export_sids is not None:
+                validate_export_sids_path(args.export_sids)
+            report, tok_result = _run_pipeline(
                 input_path=args.input,
                 items=args.items,
                 dim=args.dim,
@@ -548,11 +600,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 temperature=args.temperature,
                 seed=args.seed,
             )
-            _emit_output(report, as_json=args.json, report_path=args.report)
+            _emit_output(
+                report,
+                as_json=args.json,
+                report_path=args.report,
+                export_sids_path=args.export_sids,
+                tok_result=tok_result,
+            )
             return 0
 
         if args.command == "clinc150":
-            report = _run_clinc150_pipeline(
+            if args.export_sids is not None:
+                validate_export_sids_path(args.export_sids)
+            report, tok_result = _run_clinc150_pipeline(
                 split=args.split,
                 dim=args.dim,
                 include_bigrams=not args.unigrams_only,
@@ -571,6 +631,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 as_json=args.json,
                 report_path=args.report,
                 svg_path=args.svg,
+                export_sids_path=args.export_sids,
+                tok_result=tok_result,
             )
             return 0
 

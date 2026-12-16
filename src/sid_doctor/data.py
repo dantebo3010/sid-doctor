@@ -1,11 +1,14 @@
-"""Synthetic embedding generation and JSON/CSV embedding import."""
+"""Synthetic embedding generation and JSON/CSV/NPY embedding import."""
 
 from __future__ import annotations
 
+import ast
 import csv
 import json
 import math
 import random
+import struct
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -13,6 +16,22 @@ from typing import Any
 MAX_ITEMS = 50_000
 MAX_DIM = 512
 MAX_CLUSTERS = 1_000
+
+_NPY_MAGIC = b"\x93NUMPY"
+_MAX_NPY_HEADER_BYTES = 1_048_576  # 1 MiB safety cap on .npy header
+_NPY_DTYPES: dict[str, tuple[str, int]] = {
+    "f2": ("e", 2),
+    "f4": ("f", 4),
+    "f8": ("d", 8),
+    "i1": ("b", 1),
+    "i2": ("h", 2),
+    "i4": ("i", 4),
+    "i8": ("q", 8),
+    "u1": ("B", 1),
+    "u2": ("H", 2),
+    "u4": ("I", 4),
+    "u8": ("Q", 8),
+}
 
 
 @dataclass(frozen=True)
@@ -228,17 +247,249 @@ def _load_csv(path: Path) -> Dataset:
     return Dataset(item_ids=item_ids, vectors=vectors, source=f"csv:{path.name}")
 
 
+def _parse_npy_dtype(descr: Any) -> tuple[str, str, int, bool]:
+    """Validate a NumPy dtype descriptor and return (endian, struct_fmt, itemsize, is_float)."""
+    if isinstance(descr, list):
+        raise ValueError(
+            "Structured .npy dtypes are not supported; expected a 2-D numeric array."
+        )
+    if not isinstance(descr, str) or len(descr) < 2:
+        raise ValueError(f"Invalid .npy dtype descriptor: {descr!r}.")
+
+    if descr[0] in ("<", ">", "|", "="):
+        byteorder = descr[0]
+        type_code = descr[1:]
+    else:
+        byteorder = "="
+        type_code = descr
+
+    if not type_code:
+        raise ValueError(f"Invalid .npy dtype descriptor: {descr!r}.")
+
+    kind = type_code[0]
+    if kind == "O":
+        raise ValueError(
+            f"Object/pickle .npy arrays (dtype {descr!r}) are rejected for safety."
+        )
+    if kind == "c":
+        raise ValueError(
+            f"Complex .npy dtype {descr!r} is not supported; expected real numeric values."
+        )
+    if kind == "b":
+        raise ValueError(
+            f"Boolean .npy dtype {descr!r} is not supported; expected numeric values."
+        )
+    if kind in ("S", "U", "V", "M", "m", "a"):
+        raise ValueError(
+            f"Non-numeric .npy dtype {descr!r} is not supported."
+        )
+
+    spec = _NPY_DTYPES.get(type_code)
+    if spec is None:
+        raise ValueError(
+            f"Unsupported .npy dtype {descr!r}. Supported dtypes: "
+            "float16/32/64 and signed/unsigned 8/16/32/64-bit integers."
+        )
+
+    fmt_char, itemsize = spec
+    if itemsize == 1:
+        endian = "<"
+    elif byteorder == "|":
+        raise ValueError(
+            f"Invalid byte order '|' for multi-byte .npy dtype {descr!r}."
+        )
+    elif byteorder == "=":
+        endian = "<" if sys.byteorder == "little" else ">"
+    else:
+        endian = byteorder
+
+    return endian, fmt_char, itemsize, (kind == "f")
+
+
+def _load_npy(path: Path) -> Dataset:
+    """Load a 2-D C-contiguous numeric NumPy .npy array using only the stdlib."""
+    file_size = path.stat().st_size
+    if file_size < len(_NPY_MAGIC) + 2:
+        raise ValueError(f"Truncated .npy file '{path.name}': file is too small.")
+
+    with path.open("rb") as f:
+        magic = f.read(len(_NPY_MAGIC))
+        if magic != _NPY_MAGIC:
+            raise ValueError(
+                f"Invalid .npy file '{path.name}': missing NumPy magic header."
+            )
+
+        version_bytes = f.read(2)
+        if len(version_bytes) != 2:
+            raise ValueError(f"Truncated .npy file '{path.name}': missing version bytes.")
+        major, minor = version_bytes[0], version_bytes[1]
+
+        if (major, minor) == (1, 0):
+            len_bytes = f.read(2)
+            if len(len_bytes) != 2:
+                raise ValueError(f"Truncated .npy file '{path.name}': missing header length.")
+            (header_len,) = struct.unpack("<H", len_bytes)
+            prefix_len = 10
+            header_encoding = "latin-1"
+        elif (major, minor) in ((2, 0), (3, 0)):
+            len_bytes = f.read(4)
+            if len(len_bytes) != 4:
+                raise ValueError(f"Truncated .npy file '{path.name}': missing header length.")
+            (header_len,) = struct.unpack("<I", len_bytes)
+            prefix_len = 12
+            header_encoding = "utf-8" if major == 3 else "latin-1"
+        else:
+            raise ValueError(
+                f"Unsupported .npy format version {major}.{minor} in '{path.name}'; "
+                "supported versions are 1.0, 2.0, and 3.0."
+            )
+
+        if header_len == 0 or header_len > _MAX_NPY_HEADER_BYTES:
+            raise ValueError(
+                f"Invalid .npy header length {header_len} in '{path.name}' "
+                f"(must be 1..{_MAX_NPY_HEADER_BYTES})."
+            )
+        if prefix_len + header_len > file_size:
+            raise ValueError(
+                f"Truncated .npy file '{path.name}': header length {header_len} exceeds file size."
+            )
+
+        header_raw = f.read(header_len)
+        if len(header_raw) != header_len:
+            raise ValueError(f"Truncated .npy file '{path.name}': incomplete header.")
+
+        try:
+            header_text = header_raw.decode(header_encoding).strip()
+        except UnicodeDecodeError as exc:
+            raise ValueError(
+                f"Invalid {header_encoding} encoding in .npy header of '{path.name}'."
+            ) from exc
+
+        if not (header_text.startswith("{") and header_text.endswith("}")):
+            raise ValueError(
+                f"Malformed .npy header in '{path.name}': expected a Python dict literal."
+            )
+
+        try:
+            header = ast.literal_eval(header_text)
+        except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError) as exc:
+            raise ValueError(
+                f"Malformed .npy header dict in '{path.name}': {exc}"
+            ) from exc
+
+        if not isinstance(header, dict):
+            raise ValueError(
+                f"Malformed .npy header in '{path.name}': expected dict, got {type(header).__name__}."
+            )
+
+        expected_keys = {"descr", "fortran_order", "shape"}
+        if set(header.keys()) != expected_keys:
+            raise ValueError(
+                f"Malformed .npy header in '{path.name}': expected keys "
+                f"{sorted(expected_keys)}, got {sorted(map(str, header.keys()))}."
+            )
+
+        fortran_order = header["fortran_order"]
+        if not isinstance(fortran_order, bool):
+            raise ValueError(
+                f"Malformed .npy header in '{path.name}': fortran_order must be a bool."
+            )
+        if fortran_order:
+            raise ValueError(
+                f"Fortran-order (column-major) .npy array in '{path.name}' is not supported; "
+                "save a C-contiguous array (e.g., np.ascontiguousarray(arr))."
+            )
+
+        endian, fmt_char, itemsize, is_float = _parse_npy_dtype(header["descr"])
+
+        shape = header["shape"]
+        if not isinstance(shape, tuple) or any(
+            isinstance(dim_v, bool) or not isinstance(dim_v, int) for dim_v in shape
+        ):
+            raise ValueError(
+                f"Malformed .npy header in '{path.name}': shape must be a tuple of integers."
+            )
+        if len(shape) != 2:
+            raise ValueError(
+                f"Expected a 2-D .npy array of shape (n_items, dim) in '{path.name}', "
+                f"got {len(shape)}-D shape {shape}."
+            )
+
+        n_items, dim = shape
+        if n_items < 1:
+            raise ValueError(
+                f".npy array in '{path.name}' must contain at least one item, got shape {shape}."
+            )
+        if dim < 1:
+            raise ValueError(
+                f".npy array in '{path.name}' must have dimension >= 1, got shape {shape}."
+            )
+        if n_items > MAX_ITEMS:
+            raise ValueError(
+                f"Dataset has {n_items} items, exceeding safety cap MAX_ITEMS={MAX_ITEMS}."
+            )
+        if dim > MAX_DIM:
+            raise ValueError(
+                f"Embedding dimension {dim} exceeds safety cap MAX_DIM={MAX_DIM}."
+            )
+
+        expected_payload = n_items * dim * itemsize
+        actual_payload = file_size - (prefix_len + header_len)
+        if actual_payload < expected_payload:
+            raise ValueError(
+                f"Truncated .npy file '{path.name}': expected {expected_payload} payload bytes "
+                f"for shape {shape} and dtype {header['descr']!r}, got {actual_payload}."
+            )
+        if actual_payload > expected_payload:
+            raise ValueError(
+                f"Trailing data in .npy file '{path.name}': expected {expected_payload} payload bytes "
+                f"for shape {shape} and dtype {header['descr']!r}, got {actual_payload}."
+            )
+
+        payload = f.read(expected_payload)
+        if len(payload) != expected_payload:
+            raise ValueError(
+                f"Truncated .npy file '{path.name}': expected {expected_payload} payload bytes, "
+                f"read {len(payload)}."
+            )
+
+    row_struct = struct.Struct(f"{endian}{dim}{fmt_char}")
+    row_bytes = dim * itemsize
+    if is_float:
+        vectors = [
+            list(row_struct.unpack_from(payload, i * row_bytes))
+            for i in range(n_items)
+        ]
+    else:
+        vectors = [
+            [float(v) for v in row_struct.unpack_from(payload, i * row_bytes)]
+            for i in range(n_items)
+        ]
+
+    item_ids = [f"item_{i:05d}" for i in range(n_items)]
+    _validate_vectors(vectors, item_ids)
+    return Dataset(item_ids=item_ids, vectors=vectors, source=f"npy:{path.name}")
+
+
 def load_embeddings(path: str | Path) -> Dataset:
-    """Load embeddings from a JSON or CSV file."""
+    """Load embeddings from a JSON, CSV, or NumPy .npy file."""
     file_path = Path(path)
     if not file_path.exists():
         raise FileNotFoundError(f"Embeddings file not found: {file_path}")
 
     suffix = file_path.suffix.lower()
+    if suffix == ".npy":
+        return _load_npy(file_path)
+
+    with file_path.open("rb") as f:
+        magic = f.read(len(_NPY_MAGIC))
+    if magic == _NPY_MAGIC:
+        return _load_npy(file_path)
+
     if suffix == ".json":
         return _load_json(file_path)
     if suffix == ".csv":
         return _load_csv(file_path)
     raise ValueError(
-        f"Unsupported file format '{suffix}'. Please provide a .json or .csv file."
+        f"Unsupported file format '{suffix}'. Please provide a .json, .csv, or .npy file."
     )

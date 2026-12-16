@@ -44,11 +44,24 @@ For `N = 3,000, L = 3`, the uniform-random reference gives `10.10%` expected col
 
 ---
 
-## 3. Check Your Own Embeddings (`check --input`)
+## 3. Check Your Own Embeddings (`check --input`) & Export SIDs (`--export-sids`)
 
-`sid-doctor check --input PATH` loads `.json` or `.csv` files directly (verified against [`src/sid_doctor/data.py`](../src/sid_doctor/data.py)).
+`sid-doctor check --input PATH` loads `.npy`, `.json`, or `.csv` files directly using only the Python standard library (verified against [`src/sid_doctor/data.py`](../src/sid_doctor/data.py)).
 
 ### Accepted Input Formats
+
+**NumPy (`.npy`)** — parsed with the Python standard library only (no `numpy` dependency, never `pickle`/`eval`/`exec`; detected by `.npy` extension or `\x93NUMPY` magic bytes):
+
+- Supports `.npy` v1.0, v2.0, and v3.0 headers for **2-D C-contiguous** (`fortran_order=False`) real numeric arrays: `float16`/`float32`/`float64` and signed/unsigned 8/16/32/64-bit integers (little- or big-endian).
+- Item IDs are assigned sequentially by row index: `item_00000`, `item_00001`, ...
+- Clearly rejects object/pickle arrays, `fortran_order=True`, complex, boolean, structured dtypes, non-2-D shapes (0-D/1-D/3-D+), truncated or trailing-data files, non-finite values (`NaN`/`Inf`), and arrays exceeding `MAX_ITEMS=50,000` or `MAX_DIM=512`.
+
+User-side export snippet (not required by `sid-doctor`; run in your own NumPy/PyTorch environment):
+
+```python
+import numpy as np
+np.save("embeddings.npy", np.ascontiguousarray(embeddings, dtype=np.float32))
+```
 
 **JSON (`.json`)** — three shapes are accepted:
 
@@ -132,6 +145,43 @@ PYTHONPATH=src python3 -m sid_doctor check \
 ```
 
 Both commands produce `Health Score: 95.0/100 (Grade A)`, `0.00%` pre-suffix collisions, `100.00%` codebook utilization, and `0.00%` trie-constrained invalid IDs (vs. `49.20%` uniform unconstrained). Clean up with `rm -f /tmp/sid_doctor_sample.json /tmp/sid_doctor_sample.csv`.
+
+### Copy-Paste `.npy` -> `--export-sids` -> `audit` / `compare` Round-Trip
+
+`--export-sids PATH` (available on `check`, `demo`, and `clinc150`; requires a `.jsonl` or `.ndjson` extension; overwrites `PATH` like `--report`/`--svg`) writes JSONL (`{"id": "...", "sid": [c0, ...]}`) containing **base semantic IDs (pre-suffix, length `L`, excluding the disambiguation suffix)** so `audit` sees pre-suffix collisions directly and `compare` compares base partitions across seeds.
+
+```bash
+# Generate a tiny 24x4 float32 .npy file using only the Python stdlib (no numpy needed):
+python3 - <<'EOF'
+import random, struct
+rng = random.Random(0)
+centers = [(1.0, 0.0, 0.0, 0.0), (0.0, 1.0, 0.0, 0.0), (0.0, 0.0, 1.0, 0.0), (0.0, 0.0, 0.0, 1.0)]
+rows = [[c[d] + rng.gauss(0.0, 0.2) for d in range(4)] for c in (centers * 6)]
+payload = struct.pack(f"<{len(rows) * 4}f", *[v for r in rows for v in r])
+hdr = f"{{'descr': '<f4', 'fortran_order': False, 'shape': ({len(rows)}, 4), }}".encode("latin-1")
+hdr += b" " * ((64 - ((10 + len(hdr) + 1) % 64)) % 64) + b"\n"
+open("/tmp/sid_doctor_sample.npy", "wb").write(b"\x93NUMPY\x01\x00" + struct.pack("<H", len(hdr)) + hdr + payload)
+EOF
+
+# Run check on the .npy file with two seeds and export base SIDs as JSONL:
+PYTHONPATH=src python3 -m sid_doctor check \
+  --input /tmp/sid_doctor_sample.npy --levels 2 --codebook-size 4 --seed 42 \
+  --export-sids /tmp/sid_doctor_s42.jsonl
+PYTHONPATH=src python3 -m sid_doctor check \
+  --input /tmp/sid_doctor_sample.npy --levels 2 --codebook-size 4 --seed 43 \
+  --export-sids /tmp/sid_doctor_s43.jsonl
+
+# Audit seed 42's exported base SIDs (exact metrics) and compare seed 42 vs. seed 43:
+PYTHONPATH=src python3 -m sid_doctor audit /tmp/sid_doctor_s42.jsonl --codebook-size 4
+PYTHONPATH=src python3 -m sid_doctor compare /tmp/sid_doctor_s42.jsonl /tmp/sid_doctor_s43.jsonl
+
+rm -f /tmp/sid_doctor_sample.npy /tmp/sid_doctor_s42.jsonl /tmp/sid_doctor_s43.jsonl
+```
+
+Measured output highlights from the commands above:
+- `check` (`seed=42`): `Health Score: 66.6/100 (Grade C)`, `50.00%` pre-suffix collisions (`12/24` dupes, max bucket `3`); `check` (`seed=43`): `Health Score: 75.9/100 (Grade B)`, `37.50%` pre-suffix collisions (`9/24` dupes, max bucket `3`).
+- `audit /tmp/sid_doctor_s42.jsonl --codebook-size 4`: `12/24` unique base codes, `50.00%` pre-suffix collision rate (`19/24` [`79.17%`] items in colliding buckets, max bucket `3`, min suffix alphabet `3`), `75.0000%` exact catalog coverage (`12/16`), `25.0000%` exact uniform unconstrained invalid rate vs. `0.00%` trie-constrained.
+- `compare /tmp/sid_doctor_s42.jsonl /tmp/sid_doctor_s43.jsonl`: `24` common items, `Prefix length 1 ARI = +1.0000` (`50.00%` exact prefix-1 match), `Full-code ARI (L=2) = +0.5731` (`20.83%` exact full-code match), `Full-code pair retention: before=17, after=10, both=8 | P=0.8000, R=0.4706, F1=0.5926`.
 
 ---
 

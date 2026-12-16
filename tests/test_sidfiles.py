@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from sid_doctor import sidfiles
-from sid_doctor.sidfiles import load_sids, parse_code
+from sid_doctor.sidfiles import export_sids_jsonl, load_sids, parse_code, validate_export_sids_path
 
 
 class TestParseCode(unittest.TestCase):
@@ -257,6 +257,43 @@ class TestLoadSidsErrors(unittest.TestCase):
             with mock.patch.object(data, "MAX_ITEMS", 2):
                 cat = load_sids(p)
             self.assertEqual(cat.n_items, 5)
+
+
+class TestExportSidsJsonl(unittest.TestCase):
+    def test_allows_jsonl_and_ndjson_case_insensitive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("out.jsonl", "out.ndjson", "out.JSONL", "out.NDJSON"):
+                with self.subTest(name=name):
+                    target = Path(tmp) / name
+                    written = export_sids_jsonl(["a", "b"], [(0, 1), (2, 3)], target)
+                    self.assertEqual(written, target)
+                    cat = load_sids(target)
+                    self.assertEqual(cat.item_ids, ["a", "b"])
+                    self.assertEqual(cat.codes, [(0, 1), (2, 3)])
+
+    def test_rejects_misleading_and_missing_extensions(self) -> None:
+        bad_names = (
+            "sids.json",
+            "sids.csv",
+            "sids.tsv",
+            "sids.txt",
+            "sids",
+            ".jsonl",
+            "sids.jsonl.json",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in bad_names:
+                with self.subTest(name=name):
+                    target = Path(tmp) / "nested" / name
+                    with self.assertRaises(ValueError) as ctx:
+                        validate_export_sids_path(target)
+                    self.assertIn(".jsonl", str(ctx.exception))
+                    self.assertIn(".ndjson", str(ctx.exception))
+
+                    with self.assertRaises(ValueError):
+                        export_sids_jsonl(["a"], [(0, 1)], target)
+                    self.assertFalse(target.exists())
+                    self.assertFalse(target.parent.exists())
 
 
 if __name__ == "__main__":

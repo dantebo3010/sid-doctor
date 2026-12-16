@@ -8,8 +8,8 @@
 src/sid_doctor/
 ├── __init__.py      # Public package exports and version
 ├── __main__.py      # `python -m sid_doctor` entry point
-├── data.py          # Deterministic synthetic generator + JSON/CSV loader + safety caps
-├── sidfiles.py      # Pre-computed SID file parser (.json, .jsonl/.ndjson, .csv)
+├── data.py          # Deterministic synthetic generator + JSON/CSV/NPY loader + safety caps
+├── sidfiles.py      # Pre-computed SID file parser (.json, .jsonl/.ndjson, .csv) & JSONL export
 ├── audit.py         # Exact pre-computed SID audit & before/after comparison metrics
 ├── clinc150.py      # Reproducible CLINC150 fetcher/cache/parser + deterministic hashed TF-IDF
 ├── calculator.py    # Uniform-random occupancy codebook size planner (reference baseline)
@@ -30,7 +30,7 @@ src/sid_doctor/
   - `MAX_ITEMS = 50_000`
   - `MAX_DIM = 512`
   - `MAX_CLUSTERS = 1_000`
-- File import (`load_embeddings`) supports `.json` (list of objects, id-to-vector map, or 2D list) and `.csv` (with or without headers and optional ID column), validating uniform dimensionality and finite float values.
+- File import (`load_embeddings`) supports `.json` (list of objects, id-to-vector map, or 2D list), `.csv` (with or without headers and optional ID column), and `.npy` (stdlib-only parser, detected by `.npy` extension or `\x93NUMPY` magic bytes, supporting `.npy` v1.0/v2.0/v3.0 headers parsed via `ast.literal_eval`, 2-D C-contiguous real numeric arrays `float16/32/64` and `int/uint 8/16/32/64` little-/big-endian, assigning row-index IDs `item_00000`, ..., and rejecting object/pickle, `fortran_order=True`, complex, structured, non-2-D, truncated/trailing, non-finite, and over-cap arrays), validating uniform dimensionality and finite float values.
 
 ## 2. Residual K-Means Tokenizer (`tokenizer.py`)
 
@@ -87,9 +87,10 @@ Every run exposes the exact `score_breakdown` dictionary in `--json` and `--repo
 
 Allows users who already have semantic IDs (e.g., from RQ-VAE, TIGER, or custom tokenizers) to audit one catalog or compare two assignments without embeddings.
 
-### File Parsing (`sidfiles.py`)
+### File Parsing & Export (`sidfiles.py`)
 - Dispatched strictly by file extension: `.json` (list of objects, `{item_id: code}` map, or list of codes), `.jsonl`/`.ndjson` (one JSON object per non-blank line), `.csv` (required header row with `id`/`item_id` plus either one code column `sid`/`semantic_id`/`code`/`codes` or one integer column per level in file order).
 - Codes must have uniform length `L >= 1` across the file; tokens must be non-negative integers (digit strings accepted; booleans, negatives, floats, and mixed delimiters rejected). Item IDs are coerced to `str` and must be unique and non-empty. Enforces a separate SID cap `MAX_SID_ITEMS = 2_000_000` (independent of the `MAX_ITEMS = 50_000` embedding cap, since `audit` and `compare` are `O(n)`). Note that SID files are loaded in memory.
+- **SID export (`export_sids_jsonl` / `--export-sids PATH`)**: available on `check`, `demo`, and `clinc150`; writes JSONL (`{"id": "<item_id>", "sid": [c0, ..., c_{L-1}]}`) containing **base semantic IDs (pre-suffix, length `L`, excluding the disambiguation suffix)** so `audit` can measure pre-suffix collisions and `compare` can compare base partitions across runs. Requires a `.jsonl` or `.ndjson` extension (validated up front in the CLI) so `audit`/`compare` dispatch the file as JSONL. Follows `--report`/`--svg` file-writing conventions (creates parent directories and overwrites existing target file).
 
 ### Exact Audit Metrics (`audit_sids`)
 All `audit` metrics are **exact** (no sampling). Let `N` be `n_items`, `L` be `levels`, `K_l` be the codebook size at level `l`, and `U` be `unique_base_codes`:

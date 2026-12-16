@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +16,31 @@ from sid_doctor.data import (
     generate_synthetic_embeddings,
     load_embeddings,
 )
+
+
+def _make_npy_bytes(
+    *,
+    descr: object,
+    shape: tuple[int, ...],
+    payload: bytes,
+    version: tuple[int, int] = (1, 0),
+    fortran_order: bool = False,
+) -> bytes:
+    """Build a valid .npy byte stream using only the Python standard library."""
+    header_dict = f"{{'descr': {descr!r}, 'fortran_order': {fortran_order!r}, 'shape': {shape!r}, }}"
+    encoding = "utf-8" if version[0] >= 3 else "latin-1"
+    header_bytes = header_dict.encode(encoding)
+    prefix_len = 10 if version == (1, 0) else 12
+    # Pad with spaces and trailing newline to 64-byte alignment per NEP 1.
+    pad_len = (64 - ((prefix_len + len(header_bytes) + 1) % 64)) % 64
+    header_padded = header_bytes + (b" " * pad_len) + b"\n"
+
+    magic = b"\x93NUMPY" + bytes(version)
+    if version == (1, 0):
+        len_bytes = struct.pack("<H", len(header_padded))
+    else:
+        len_bytes = struct.pack("<I", len(header_padded))
+    return magic + len_bytes + header_padded + payload
 
 
 class TestSyntheticData(unittest.TestCase):
@@ -111,6 +138,247 @@ class TestFileImport(unittest.TestCase):
 
             with self.assertRaises(FileNotFoundError):
                 load_embeddings(Path(tmp) / "missing.json")
+
+
+class TestNpyImport(unittest.TestCase):
+    def test_load_float32_le_v1(self) -> None:
+        rows = [[1.0, -2.5, 0.25], [3.5, 0.0, 4.75]]
+        flat = [v for row in rows for v in row]
+        raw = _make_npy_bytes(
+            descr="<f4",
+            shape=(2, 3),
+            payload=struct.pack("<6f", *flat),
+            version=(1, 0),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "emb.npy"
+            p.write_bytes(raw)
+            ds = load_embeddings(p)
+            self.assertEqual(ds.source, "npy:emb.npy")
+            self.assertEqual(ds.item_ids, ["item_00000", "item_00001"])
+            self.assertEqual(ds.n_items, 2)
+            self.assertEqual(ds.dim, 3)
+            for r_got, r_exp in zip(ds.vectors, rows):
+                for got, exp in zip(r_got, r_exp):
+                    self.assertAlmostEqual(got, exp, places=6)
+
+    def test_load_float64_and_big_endian_v2_v3(self) -> None:
+        rows = [[1.25, -3.5], [0.125, 9.75]]
+        flat = [v for row in rows for v in row]
+        with tempfile.TemporaryDirectory() as tmp:
+            # float64 LE with header v2.0
+            p64 = Path(tmp) / "f64.npy"
+            p64.write_bytes(
+                _make_npy_bytes(
+                    descr="<f8",
+                    shape=(2, 2),
+                    payload=struct.pack("<4d", *flat),
+                    version=(2, 0),
+                )
+            )
+            ds64 = load_embeddings(p64)
+            self.assertEqual(ds64.vectors, rows)
+
+            # float32 big-endian with header v2.0
+            pbe = Path(tmp) / "be.npy"
+            pbe.write_bytes(
+                _make_npy_bytes(
+                    descr=">f4",
+                    shape=(2, 2),
+                    payload=struct.pack(">4f", *flat),
+                    version=(2, 0),
+                )
+            )
+            dsbe = load_embeddings(pbe)
+            self.assertEqual(dsbe.vectors, rows)
+
+            # float64 big-endian with header v3.0
+            pv3 = Path(tmp) / "v3.npy"
+            pv3.write_bytes(
+                _make_npy_bytes(
+                    descr=">f8",
+                    shape=(2, 2),
+                    payload=struct.pack(">4d", *flat),
+                    version=(3, 0),
+                )
+            )
+            dsv3 = load_embeddings(pv3)
+            self.assertEqual(dsv3.vectors, rows)
+
+    def test_load_integer_and_float16_dtypes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # signed int32 LE
+            pi4 = Path(tmp) / "i4.npy"
+            pi4.write_bytes(
+                _make_npy_bytes(
+                    descr="<i4",
+                    shape=(2, 2),
+                    payload=struct.pack("<4i", -10, 0, 5, 42),
+                )
+            )
+            dsi4 = load_embeddings(pi4)
+            self.assertEqual(dsi4.vectors, [[-10.0, 0.0], [5.0, 42.0]])
+
+            # unsigned int8 (|u1)
+            pu1 = Path(tmp) / "u1.npy"
+            pu1.write_bytes(
+                _make_npy_bytes(
+                    descr="|u1",
+                    shape=(2, 2),
+                    payload=struct.pack("<4B", 0, 1, 128, 255),
+                )
+            )
+            dsu1 = load_embeddings(pu1)
+            self.assertEqual(dsu1.vectors, [[0.0, 1.0], [128.0, 255.0]])
+
+            # float16 LE (<f2)
+            pf2 = Path(tmp) / "f2.npy"
+            pf2.write_bytes(
+                _make_npy_bytes(
+                    descr="<f2",
+                    shape=(1, 2),
+                    payload=struct.pack("<2e", 1.5, -2.0),
+                )
+            )
+            dsf2 = load_embeddings(pf2)
+            self.assertEqual(dsf2.vectors, [[1.5, -2.0]])
+
+    def test_magic_byte_detection_without_npy_extension(self) -> None:
+        raw = _make_npy_bytes(
+            descr="<f4",
+            shape=(2, 2),
+            payload=struct.pack("<4f", 1.0, 2.0, 3.0, 4.0),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "embeddings.bin"
+            p.write_bytes(raw)
+            ds = load_embeddings(p)
+            self.assertEqual(ds.source, "npy:embeddings.bin")
+            self.assertEqual(ds.vectors, [[1.0, 2.0], [3.0, 4.0]])
+
+    def test_reject_unsafe_and_malformed_npy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cases: list[tuple[str, bytes, str]] = [
+                (
+                    "object.npy",
+                    _make_npy_bytes(descr="|O", shape=(2, 2), payload=b"\x00" * 16),
+                    "Object/pickle",
+                ),
+                (
+                    "fortran.npy",
+                    _make_npy_bytes(
+                        descr="<f4",
+                        shape=(2, 2),
+                        payload=struct.pack("<4f", 1.0, 2.0, 3.0, 4.0),
+                        fortran_order=True,
+                    ),
+                    "Fortran-order",
+                ),
+                (
+                    "complex.npy",
+                    _make_npy_bytes(descr="<c8", shape=(1, 2), payload=b"\x00" * 16),
+                    "Complex",
+                ),
+                (
+                    "structured.npy",
+                    _make_npy_bytes(
+                        descr=[("a", "<f4"), ("b", "<f4")],
+                        shape=(1, 2),
+                        payload=b"\x00" * 16,
+                    ),
+                    "Structured",
+                ),
+                (
+                    "one_d.npy",
+                    _make_npy_bytes(
+                        descr="<f4",
+                        shape=(4,),
+                        payload=struct.pack("<4f", 1.0, 2.0, 3.0, 4.0),
+                    ),
+                    "2-D",
+                ),
+                (
+                    "three_d.npy",
+                    _make_npy_bytes(
+                        descr="<f4",
+                        shape=(1, 2, 2),
+                        payload=struct.pack("<4f", 1.0, 2.0, 3.0, 4.0),
+                    ),
+                    "2-D",
+                ),
+                (
+                    "truncated.npy",
+                    _make_npy_bytes(
+                        descr="<f4",
+                        shape=(2, 2),
+                        payload=struct.pack("<3f", 1.0, 2.0, 3.0),
+                    ),
+                    "Truncated",
+                ),
+                (
+                    "trailing.npy",
+                    _make_npy_bytes(
+                        descr="<f4",
+                        shape=(2, 2),
+                        payload=struct.pack("<4f", 1.0, 2.0, 3.0, 4.0) + b"\x00",
+                    ),
+                    "Trailing",
+                ),
+                (
+                    "nan.npy",
+                    _make_npy_bytes(
+                        descr="<f4",
+                        shape=(1, 2),
+                        payload=struct.pack("<2f", 1.0, math.nan),
+                    ),
+                    "non-finite",
+                ),
+                (
+                    "inf.npy",
+                    _make_npy_bytes(
+                        descr="<f8",
+                        shape=(1, 2),
+                        payload=struct.pack("<2d", 1.0, math.inf),
+                    ),
+                    "non-finite",
+                ),
+                (
+                    "cap_items.npy",
+                    _make_npy_bytes(
+                        descr="<f4",
+                        shape=(MAX_ITEMS + 1, 2),
+                        payload=b"",
+                    ),
+                    "MAX_ITEMS",
+                ),
+                (
+                    "cap_dim.npy",
+                    _make_npy_bytes(
+                        descr="<f4",
+                        shape=(2, MAX_DIM + 1),
+                        payload=b"",
+                    ),
+                    "MAX_DIM",
+                ),
+                (
+                    "bad_magic.npy",
+                    b"NOT_A_NUMPY_FILE_AT_ALL",
+                    "magic",
+                ),
+                (
+                    "bad_version.npy",
+                    b"\x93NUMPY\x04\x00\x00\x00\x00\x00",
+                    "version",
+                ),
+            ]
+
+            for filename, raw, expected_substr in cases:
+                with self.subTest(case=filename):
+                    p = Path(tmp) / filename
+                    p.write_bytes(raw)
+                    with self.assertRaises(ValueError) as ctx:
+                        load_embeddings(p)
+                    self.assertIn(expected_substr, str(ctx.exception))
 
 
 if __name__ == "__main__":

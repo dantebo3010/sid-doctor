@@ -29,7 +29,7 @@ from .clinc150 import (
 )
 from .data import Dataset, generate_synthetic_embeddings, load_embeddings
 from .diagnostics import DiagnosticReport, diagnose
-from .sidfiles import MAX_SID_ITEMS, SidCatalog, load_sids, parse_code
+from .sidfiles import MAX_SID_ITEMS, SidCatalog, export_sids_jsonl, load_sids, parse_code
 from .stability import adjusted_rand_index, run_e1_experiment
 from .tokenizer import (
     ProductQuantizationTokenizer,
@@ -72,6 +72,7 @@ __all__ = [
     "compute_pair_retention",
     "diagnose",
     "estimate_codebook",
+    "export_sids_jsonl",
     "generate_synthetic_embeddings",
     "hashed_tfidf_embeddings",
     "load_clinc150_catalog",

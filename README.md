@@ -255,21 +255,36 @@ Findings
 
 ## Usage
 
-### Diagnose your own embeddings (JSON or CSV)
+### Diagnose your own embeddings (JSON, CSV, or NumPy `.npy`)
 
 ```bash
+sid-doctor check --input embeddings.npy --levels 3 --codebook-size 16 --export-sids sids.jsonl
 sid-doctor check --input embeddings.json --levels 3 --codebook-size 16
 sid-doctor check --input embeddings.csv --levels 4 --codebook-size 32 --report report.md
 sid-doctor check --input embeddings.json --json
 ```
 
 Supported input formats:
+- **NumPy `.npy`** (stdlib-only parser, no `numpy` required, never uses `pickle`/`eval`/`exec`; detected by `.npy` extension or `\x93NUMPY` magic bytes):
+  - 2-D C-contiguous (`fortran_order=False`) numeric arrays (`float16`/`32`/`64` and signed/unsigned 8/16/32/64-bit integers, little- or big-endian, `.npy` v1.0/v2.0/v3.0).
+  - Rows are assigned sequential IDs `item_00000`, `item_00001`, ...; object/pickle, Fortran-order, complex, structured, non-2-D, non-finite, truncated/trailing-data, and over-cap arrays (`MAX_ITEMS=50,000`, `MAX_DIM=512`) are rejected.
 - **JSON**:
   - List of objects: `[{"id": "doc-1", "embedding": [0.1, 0.2, ...]}, ...]` (`vector` or `values` keys also accepted)
   - Object map: `{"doc-1": [0.1, 0.2, ...], ...}`
   - Matrix: `[[0.1, 0.2, ...], [0.3, 0.4, ...]]`
 - **CSV**:
   - With or without header row; optional string ID column in column 0, followed by numeric embedding columns.
+
+### Export semantic IDs for `audit` and `compare` (`--export-sids`)
+
+Pass `--export-sids PATH` (`.jsonl` or `.ndjson`) to `check`, `demo`, or `clinc150` to write JSONL (`{"id": "...", "sid": [c0, c1, ...]}`) containing **base semantic IDs (pre-suffix, length `L`, excluding the disambiguation suffix)** so `sid-doctor audit` can inspect pre-suffix collisions directly and `sid-doctor compare` can compare assignments across seeds or runs:
+
+```bash
+sid-doctor check --input embeddings.npy --levels 3 --codebook-size 16 --seed 42 --export-sids sids_42.jsonl
+sid-doctor check --input embeddings.npy --levels 3 --codebook-size 16 --seed 43 --export-sids sids_43.jsonl
+sid-doctor audit sids_42.jsonl --codebook-size 16
+sid-doctor compare sids_42.jsonl sids_43.jsonl
+```
 
 ### Custom synthetic benchmarks
 
@@ -304,7 +319,7 @@ Grades: **A** (`>=85`), **B** (`>=70`), **C** (`>=55`), **D** (`>=40`), **F** (`
 
 ## Honest Limitations
 
-- **Hashed TF-IDF, not neural embeddings (for `clinc150`)**: The built-in CLINC150 demo uses deterministic `blake2b` signed hashed TF-IDF over real utterances to stay stdlib-only and CPU-only. For neural representations, export your own embeddings to JSON/CSV and run `sid-doctor check --input ...`.
+- **Hashed TF-IDF, not neural embeddings (for `clinc150`)**: The built-in CLINC150 demo uses deterministic `blake2b` signed hashed TF-IDF over real utterances to stay stdlib-only and CPU-only. For neural representations, export your own embeddings to `.npy`, `.json`, or `.csv` and run `sid-doctor check --input ...`.
 - **Synthetic default (`demo`)**: `demo` (and `check` without `--input`) uses deterministic clustered Gaussian-like synthetic vectors, which compress much more cleanly than real sparse text or long-tail catalogs.
 - **RK-Means, not RQ-VAE**: `sid-doctor` implements pure-Python Residual K-Means (RK-Means), not neural Residual Quantized VAEs (RQ-VAE) with learned encoders/commit losses.
 - **Heuristic health score**: The 0–100 score and penalty weights are hand-tuned heuristics designed to surface common failure modes quickly, not a universal quality metric.

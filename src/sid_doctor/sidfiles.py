@@ -21,12 +21,13 @@ import csv
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 MAX_SID_ITEMS = 2_000_000
 
 ID_KEYS = ("id", "item_id")
 CODE_KEYS = ("sid", "semantic_id", "code", "codes")
+JSONL_EXTENSIONS = (".jsonl", ".ndjson")
 SUPPORTED_EXTENSIONS = (".json", ".jsonl", ".ndjson", ".csv")
 _NON_WS_DELIMITERS = (":", "/", "_")
 
@@ -376,7 +377,7 @@ def load_sids(path: str | Path) -> SidCatalog:
     suffix = file_path.suffix.lower()
     if suffix == ".json":
         return _load_json(file_path)
-    if suffix in (".jsonl", ".ndjson"):
+    if suffix in JSONL_EXTENSIONS:
         return _load_jsonl(file_path)
     if suffix == ".csv":
         return _load_csv(file_path)
@@ -385,3 +386,46 @@ def load_sids(path: str | Path) -> SidCatalog:
         f"Unsupported SID file extension '{suffix}' for '{file_path.name}'. "
         f"Supported extensions: {', '.join(SUPPORTED_EXTENSIONS)}."
     )
+
+
+def validate_export_sids_path(path: str | Path) -> Path:
+    """Validate that a JSONL SID export path uses a .jsonl or .ndjson extension."""
+    out_path = Path(path)
+    suffix = out_path.suffix.lower()
+    if suffix not in JSONL_EXTENSIONS:
+        ext_desc = f"'{suffix}'" if suffix else "no extension"
+        raise ValueError(
+            f"--export-sids writes JSONL and requires a .jsonl or .ndjson extension "
+            f"(got {ext_desc} for '{out_path.name}') so sid-doctor audit/compare "
+            f"dispatch it as JSONL."
+        )
+    return out_path
+
+
+def export_sids_jsonl(
+    item_ids: Sequence[str],
+    base_codes: Sequence[tuple[int, ...]],
+    path: str | Path,
+) -> Path:
+    """Write base semantic IDs (pre-suffix, length L) as JSONL for audit/compare.
+
+    Each line is ``{"id": "<item_id>", "sid": [c0, c1, ...]}`` matching the
+    schema accepted by :func:`load_sids`. Disambiguation suffixes are
+    intentionally omitted so ``sid-doctor audit`` can measure pre-suffix
+    collisions directly. Requires a ``.jsonl`` or ``.ndjson`` extension.
+    """
+    out_path = validate_export_sids_path(path)
+    if len(item_ids) != len(base_codes):
+        raise ValueError(
+            f"Number of item IDs ({len(item_ids)}) must match number of codes ({len(base_codes)})."
+        )
+    if not base_codes:
+        raise ValueError("Cannot export empty semantic IDs.")
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        json.dumps({"id": str(item_id), "sid": list(code)})
+        for item_id, code in zip(item_ids, base_codes)
+    ]
+    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return out_path

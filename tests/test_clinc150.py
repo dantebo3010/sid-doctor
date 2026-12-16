@@ -244,6 +244,50 @@ class TestClinc150CLIAndReports(unittest.TestCase):
             self.assertEqual(cat.provenance.ngrams, "word unigrams")
             self.assertIn("unsupervised", cat.provenance.tokenizer_supervision)
 
+    def test_clinc150_export_sids_round_trip(self) -> None:
+        raw = _tiny_fixture_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "fixture.json"
+            sids_path = Path(tmp) / "clinc_sids.jsonl"
+            fixture.write_bytes(raw)
+
+            code, out, err = _run_cli(
+                [
+                    "clinc150",
+                    "--input",
+                    str(fixture),
+                    "--offline",
+                    "--dim",
+                    "16",
+                    "--levels",
+                    "2",
+                    "--codebook-size",
+                    "3",
+                    "--samples",
+                    "50",
+                    "--seed",
+                    "42",
+                    "--export-sids",
+                    str(sids_path),
+                    "--json",
+                ]
+            )
+            self.assertEqual(code, 0, msg=f"stderr was: {err}")
+            self.assertEqual(err, "")
+            check_data = json.loads(out)
+            self.assertTrue(sids_path.exists())
+
+            acode, aout, aerr = _run_cli(
+                ["audit", str(sids_path), "--codebook-size", "3", "--json"]
+            )
+            self.assertEqual(acode, 0, msg=f"stderr was: {aerr}")
+            self.assertEqual(aerr, "")
+            audit_data = json.loads(aout)
+            self.assertEqual(audit_data["n_items"], 12)
+            self.assertEqual(audit_data["levels"], 2)
+            self.assertEqual(audit_data["collision_count"], check_data["collision_count"])
+            self.assertEqual(audit_data["unique_base_codes"], check_data["unique_base_codes"])
+
 
 if __name__ == "__main__":
     unittest.main()
