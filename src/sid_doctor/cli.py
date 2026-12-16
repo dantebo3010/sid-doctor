@@ -52,6 +52,7 @@ def _run_pipeline(
     temperature: float,
     seed: int,
     external_ids: Sequence[str] | None = None,
+    balanced: bool = False,
 ) -> tuple[DiagnosticReport, TokenizationResult]:
     t0 = time.perf_counter()
     if input_path is not None:
@@ -73,6 +74,7 @@ def _run_pipeline(
         codebook_size=codebook_size,
         max_iter=max_iter,
         seed=seed,
+        balanced=balanced,
     )
     tok_result = tokenizer.fit_transform(dataset)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -101,6 +103,7 @@ def _run_clinc150_pipeline(
     cache_dir: str,
     input_path: str | None,
     offline: bool,
+    balanced: bool = False,
 ) -> tuple[DiagnosticReport, TokenizationResult]:
     t0 = time.perf_counter()
     catalog = load_clinc150_catalog(
@@ -116,6 +119,7 @@ def _run_clinc150_pipeline(
         codebook_size=codebook_size,
         max_iter=max_iter,
         seed=seed,
+        balanced=balanced,
     )
     tok_result = tokenizer.fit_transform(catalog.dataset)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -128,6 +132,7 @@ def _run_clinc150_pipeline(
         "levels": levels,
         "codebook_size": codebook_size,
         "max_iter": max_iter,
+        "balanced": balanced,
         "samples": samples,
         "temperature": temperature,
         "seed": seed,
@@ -252,6 +257,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run a fast CPU-only synthetic semantic ID health check.",
     )
     demo.add_argument("--seed", type=int, default=42, help="Random seed (default: 42).")
+    demo.add_argument(
+        "--balanced",
+        action="store_true",
+        help=(
+            "Use greedy capacity-constrained assignment (caps cluster size at "
+            "ceil(n/k) per RK-Means level; default: off)."
+        ),
+    )
     demo.add_argument("--json", action="store_true", help="Output diagnostics as JSON.")
     demo.add_argument(
         "--report",
@@ -335,6 +348,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Max Lloyd iterations per level (default: 20).",
     )
     check.add_argument(
+        "--balanced",
+        action="store_true",
+        help=(
+            "Use greedy capacity-constrained assignment (caps cluster size at "
+            "ceil(n/k) per RK-Means level; default: off)."
+        ),
+    )
+    check.add_argument(
         "--samples",
         type=int,
         default=500,
@@ -402,6 +423,14 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=20,
         help="Max Lloyd iterations per level (default: 20).",
+    )
+    clinc.add_argument(
+        "--balanced",
+        action="store_true",
+        help=(
+            "Use greedy capacity-constrained assignment (caps cluster size at "
+            "ceil(n/k) per RK-Means level; default: off)."
+        ),
     )
     clinc.add_argument(
         "--samples",
@@ -639,6 +668,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 samples=500,
                 temperature=0.7,
                 seed=args.seed,
+                balanced=args.balanced,
             )
             _emit_output(
                 report,
@@ -676,6 +706,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 temperature=args.temperature,
                 seed=args.seed,
                 external_ids=external_ids,
+                balanced=args.balanced,
             )
             _emit_output(
                 report,
@@ -702,6 +733,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 cache_dir=args.cache_dir,
                 input_path=args.input,
                 offline=args.offline,
+                balanced=args.balanced,
             )
             _emit_output(
                 report,

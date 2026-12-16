@@ -490,6 +490,70 @@ class TestCLI(unittest.TestCase):
                         self.assertIn(expected_substr, err)
                         self.assertNotIn("Traceback", err)
 
+    def test_demo_and_check_balanced_cli_flag(self) -> None:
+        code_def, out_def, err_def = _run_cli(["demo", "--seed", "42", "--json"])
+        self.assertEqual(code_def, 0)
+        self.assertEqual(err_def, "")
+        data_def = json.loads(out_def)
+        self.assertFalse(data_def["balanced"])
+
+        code_bal, out_bal, err_bal = _run_cli(["demo", "--seed", "42", "--balanced", "--json"])
+        self.assertEqual(code_bal, 0)
+        self.assertEqual(err_bal, "")
+        data_bal = json.loads(out_bal)
+        self.assertTrue(data_bal["balanced"])
+        self.assertAlmostEqual(data_bal["prefix_imbalance"], 1.0)
+
+        code_term, out_term, err_term = _run_cli(["demo", "--seed", "42", "--balanced"])
+        self.assertEqual(code_term, 0)
+        self.assertEqual(err_term, "")
+        self.assertIn("Assignment: balanced", out_term)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            md_path = Path(tmp) / "balanced_report.md"
+            sids_path = Path(tmp) / "balanced_sids.jsonl"
+            code_chk, out_chk, err_chk = _run_cli(
+                [
+                    "check",
+                    "--items",
+                    "25",
+                    "--dim",
+                    "6",
+                    "--clusters",
+                    "3",
+                    "--skew",
+                    "1.5",
+                    "--levels",
+                    "2",
+                    "--codebook-size",
+                    "4",
+                    "--seed",
+                    "42",
+                    "--balanced",
+                    "--report",
+                    str(md_path),
+                    "--export-sids",
+                    str(sids_path),
+                    "--json",
+                ]
+            )
+            self.assertEqual(code_chk, 0)
+            self.assertEqual(err_chk, "")
+            chk_data = json.loads(out_chk)
+            self.assertTrue(chk_data["balanced"])
+            self.assertIn("balanced (greedy, cap ceil(n/k))", md_path.read_text(encoding="utf-8"))
+
+            rows = [
+                json.loads(line)["sid"]
+                for line in sids_path.read_text(encoding="utf-8").splitlines()
+            ]
+            self.assertEqual(len(rows), 25)
+            for lvl in range(2):
+                counts: dict[int, int] = {}
+                for sid in rows:
+                    counts[sid[lvl]] = counts.get(sid[lvl], 0) + 1
+                self.assertLessEqual(max(counts.values()), 7)  # ceil(25 / 4) == 7
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -345,6 +345,19 @@ sid-doctor audit sids_42.jsonl --codebook-size 16
 sid-doctor compare sids_42.jsonl sids_43.jsonl
 ```
 
+### Opt-in balanced RK-Means assignment (`--balanced`)
+
+By default, `RKMeansTokenizer` uses standard unconstrained Lloyd assignment (`balanced=False`). Pass `--balanced` to `demo`, `check`, or `clinc150` (or `RKMeansTokenizer(..., balanced=True)` in Python) to cap each cluster at `ceil(n / k)` items at every RK-Means level:
+
+```bash
+PYTHONPATH=src python3 -m sid_doctor demo --seed 42 --balanced
+PYTHONPATH=src python3 -m sid_doctor check --input embeddings.npy --levels 3 --codebook-size 16 --balanced
+```
+
+- **Algorithm & complexity:** Pure-Python **greedy** heuristic (not optimal transport / not Sinkhorn). Each Lloyd iteration scores all `n * k` `(item, centroid)` pairs by squared Euclidean distance, sorts by `(sq_dist, item_index, centroid_index)` ascending for deterministic tie-breaking, and greedily assigns each unassigned item to the closest centroid with count `< ceil(n / k)`. Total capacity `k * ceil(n / k) >= n` guarantees every item is assigned. Per-iteration complexity is `O(n * k * (d + log(n * k)))` time and `O(n * k)` extra memory (vs. `O(n * k * d)` time for the default path, which is unchanged).
+- **Honest caveats:** Per-level capacity caps bound **per-level** cluster size only. Balanced assignment does **not** guarantee unique full semantic IDs (tokens across levels can still combine into collisions), does **not** guarantee better reconstruction (expect an MSE trade-off), and makes **no** downstream Recall/MRR/NDCG/quality claim.
+- **Measured synthetic CPU comparison** (`PYTHONPATH=src python3 -m sid_doctor demo --seed 42` vs. `demo --seed 42 --balanced`; synthetic Gaussians, `300` items, `16` dims, `8` clusters, `skew=0.9`, `L=3`, `K=12`, `max_iter=20`, `seed=42`, `500` samples, `temp=0.7`): `--balanced` lowered L0 prefix imbalance from `2.04x` (`3.36/3.58` bits) to `1.00x` (`3.58/3.58` bits, cap `25` per cluster), while pre-suffix collisions rose from `10.67%` (`32/300`, max bucket `3`) to `21.67%` (`65/300`, max bucket `9`), final MSE rose from `1.6016` to `3.1508`, and Health Score moved from `81.7` to `75.7`.
+
 ### Custom synthetic benchmarks
 
 ```bash

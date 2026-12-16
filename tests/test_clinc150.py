@@ -206,7 +206,9 @@ class TestClinc150CLIAndReports(unittest.TestCase):
             self.assertEqual(data["n_items"], 12)
             self.assertEqual(data["unique_full_codes"], 12)
             self.assertEqual(data["trie_constrained_invalid_rate"], 0.0)
+            self.assertFalse(data["balanced"])
             self.assertIn("metadata", data)
+            self.assertFalse(data["metadata"]["config"]["balanced"])
             self.assertEqual(data["metadata"]["sha256"], expected_sha)
             self.assertEqual(data["metadata"]["n_intents"], 6)
             self.assertIn("NOT neural embeddings", data["metadata"]["embedding_method"])
@@ -287,6 +289,51 @@ class TestClinc150CLIAndReports(unittest.TestCase):
             self.assertEqual(audit_data["levels"], 2)
             self.assertEqual(audit_data["collision_count"], check_data["collision_count"])
             self.assertEqual(audit_data["unique_base_codes"], check_data["unique_base_codes"])
+
+    def test_clinc150_balanced_cli_flag(self) -> None:
+        raw = _tiny_fixture_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fixture = tmp_path / "fixture.json"
+            fixture.write_bytes(raw)
+            md_path = tmp_path / "clinc_bal.md"
+            svg_path = tmp_path / "clinc_bal.svg"
+
+            code, out, err = _run_cli(
+                [
+                    "clinc150",
+                    "--input",
+                    str(fixture),
+                    "--offline",
+                    "--dim",
+                    "16",
+                    "--levels",
+                    "2",
+                    "--codebook-size",
+                    "4",
+                    "--samples",
+                    "50",
+                    "--seed",
+                    "42",
+                    "--balanced",
+                    "--report",
+                    str(md_path),
+                    "--svg",
+                    str(svg_path),
+                    "--json",
+                ]
+            )
+            self.assertEqual(code, 0, msg=f"stderr was: {err}")
+            self.assertEqual(err, "")
+            data = json.loads(out)
+            self.assertTrue(data["balanced"])
+            self.assertTrue(data["metadata"]["config"]["balanced"])
+            self.assertAlmostEqual(data["prefix_imbalance"], 1.0)  # 12 / 4 == 3 exact
+            md = md_path.read_text(encoding="utf-8")
+            self.assertIn("balanced (greedy, cap ceil(n/k))", md)
+            self.assertIn("`balanced=True`", md)
+            svg = svg_path.read_text(encoding="utf-8")
+            self.assertIn("balanced (greedy)", svg)
 
 
 if __name__ == "__main__":

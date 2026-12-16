@@ -67,6 +67,7 @@ class DiagnosticReport:
     findings: list[str]
     runtime_ms: float = 0.0
     metadata: dict[str, Any] | None = None
+    balanced: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -384,4 +385,5 @@ def diagnose(
         findings=findings,
         runtime_ms=round(runtime_ms, 2),
         metadata=metadata,
+        balanced=result.balanced,
     )

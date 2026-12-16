@@ -21,6 +21,7 @@ class TokenizationResult:
     levels: int
     codebook_size: int
     source: str
+    balanced: bool = False
 
     @property
     def n_items(self) -> int:
@@ -78,11 +79,49 @@ def _kmeans_pp_init(
     return centroids
 
 
+def _assign_balanced(
+    residuals: list[list[float]],
+    centroids: list[list[float]],
+    k: int,
+) -> list[int]:
+    """Greedy capacity-constrained assignment capping each cluster at ceil(n / k).
+
+    Scores all n * k (item, centroid) pairs by squared Euclidean distance, sorts
+    by (sq_dist, item_index, centroid_index) for deterministic tie-breaking, and
+    greedily assigns each unassigned item to the closest centroid with remaining
+    capacity. Total capacity k * ceil(n / k) >= n guarantees every item is
+    assigned. This is a greedy heuristic, not optimal transport / Sinkhorn.
+
+    Per-call complexity: O(n * k * (d + log(n * k))) time, O(n * k) extra space.
+    """
+    n = len(residuals)
+    cap = (n + k - 1) // k
+    pairs: list[tuple[float, int, int]] = []
+    for i, vec in enumerate(residuals):
+        for c_idx in range(k):
+            pairs.append((_sq_dist(vec, centroids[c_idx]), i, c_idx))
+    pairs.sort()
+
+    assignments = [-1] * n
+    counts = [0] * k
+    assigned = 0
+    for _, i, c_idx in pairs:
+        if assignments[i] == -1 and counts[c_idx] < cap:
+            assignments[i] = c_idx
+            counts[c_idx] += 1
+            assigned += 1
+            if assigned == n:
+                break
+
+    return assignments
+
+
 def _fit_kmeans_level(
     residuals: list[list[float]],
     k: int,
     max_iter: int,
     rng: random.Random,
+    balanced: bool = False,
 ) -> tuple[list[int], list[list[float]]]:
     """Run Lloyd's k-means on residual vectors for a single quantization level."""
     dim = len(residuals[0])
@@ -90,18 +129,23 @@ def _fit_kmeans_level(
     assignments = [-1] * len(residuals)
 
     for _ in range(max_iter):
-        changed = False
-        for i, vec in enumerate(residuals):
-            best_c = 0
-            best_d = _sq_dist(vec, centroids[0])
-            for c_idx in range(1, k):
-                d = _sq_dist(vec, centroids[c_idx])
-                if d < best_d:
-                    best_d = d
-                    best_c = c_idx
-            if assignments[i] != best_c:
-                assignments[i] = best_c
-                changed = True
+        if balanced:
+            new_assignments = _assign_balanced(residuals, centroids, k)
+            changed = new_assignments != assignments
+            assignments = new_assignments
+        else:
+            changed = False
+            for i, vec in enumerate(residuals):
+                best_c = 0
+                best_d = _sq_dist(vec, centroids[0])
+                for c_idx in range(1, k):
+                    d = _sq_dist(vec, centroids[c_idx])
+                    if d < best_d:
+                        best_d = d
+                        best_c = c_idx
+                if assignments[i] != best_c:
+                    assignments[i] = best_c
+                    changed = True
 
         if not changed:
             break
@@ -174,6 +218,7 @@ class RKMeansTokenizer:
         codebook_size: int = 12,
         max_iter: int = 20,
         seed: int = 42,
+        balanced: bool = False,
     ) -> None:
         if levels < 1:
             raise ValueError(f"levels must be >= 1, got {levels}.")
@@ -186,6 +231,7 @@ class RKMeansTokenizer:
         self.codebook_size = codebook_size
         self.max_iter = max_iter
         self.seed = seed
+        self.balanced = bool(balanced)
 
     def fit_transform(self, dataset: Dataset) -> TokenizationResult:
         """Fit residual codebooks on dataset and return base + disambiguated SIDs."""
@@ -204,6 +250,7 @@ class RKMeansTokenizer:
                 k=self.codebook_size,
                 max_iter=self.max_iter,
                 rng=rng,
+                balanced=self.balanced,
             )
             codebooks.append(centroids)
 
@@ -229,6 +276,7 @@ class RKMeansTokenizer:
             levels=self.levels,
             codebook_size=self.codebook_size,
             source=dataset.source,
+            balanced=self.balanced,
         )
 
 

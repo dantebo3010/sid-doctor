@@ -24,10 +24,11 @@ def format_terminal(report: DiagnosticReport) -> str:
     lines.append("=" * 68)
     lines.append("  sid-doctor  |  Semantic ID Health Check")
     lines.append("=" * 68)
+    assignment = "balanced" if report.balanced else "standard"
     lines.append(
         f"Source: {report.source} | Items: {report.n_items} | "
         f"Levels: {report.levels} | Codebook: {report.codebook_size} | "
-        f"Runtime: {report.runtime_ms:.1f} ms"
+        f"Assignment: {assignment} | Runtime: {report.runtime_ms:.1f} ms"
     )
     lines.append("")
     lines.append(
@@ -142,9 +143,13 @@ def format_markdown(report: DiagnosticReport) -> str:
     lines.append(
         f"- **Source:** `{report.source}`"
     )
+    assignment_label = (
+        "balanced (greedy, cap ceil(n/k))" if report.balanced else "standard (unbalanced)"
+    )
     lines.append(
         f"- **Catalog:** {report.n_items} items | {report.levels} levels | "
-        f"codebook size {report.codebook_size} (ID space: {report.id_space_size:,})"
+        f"codebook size {report.codebook_size} (ID space: {report.id_space_size:,}) | "
+        f"assignment: {assignment_label}"
     )
     lines.append(f"- **Runtime:** {report.runtime_ms:.2f} ms (CPU-only, Python stdlib)")
     lines.append("")
@@ -285,6 +290,8 @@ def format_svg(report: DiagnosticReport, title: str | None = None) -> str:
         f"L={report.levels}",
         f"K={report.codebook_size} (space {report.id_space_size:,})",
     ]
+    if report.balanced:
+        subtitle_parts.append("balanced (greedy)")
     if "embedding_dim" in meta:
         subtitle_parts.append(f"hashed TF-IDF dim={meta['embedding_dim']} (not neural)")
     if "config" in meta and isinstance(meta["config"], dict) and "seed" in meta["config"]:

@@ -17,6 +17,19 @@ Measured output highlights (seed `42`, 500 decoding samples, `temp=0.7`):
 - **Pre-suffix collision rate:** `10.67%` (`32/300` dupes, max bucket `3`)
 - **Unconstrained invalid-ID rate:** `84.60%` (uniform), `69.20%` (`temp=0.7`) vs. **`0.00%` trie-constrained**
 
+Compare against opt-in greedy per-level balanced assignment (`--balanced`, available on `demo`, `check`, and `clinc150`; caps each cluster at `ceil(n/k)` per level, greedy pair-sorted heuristic, not optimal transport / not Sinkhorn):
+
+```bash
+PYTHONPATH=src python3 -m sid_doctor demo --seed 42 --balanced
+```
+
+Measured synthetic CPU highlights (`300` items, `16` dims, `8` clusters, `skew=0.9`, `L=3`, `K=12`, `max_iter=20`, `seed=42`, `500` samples, `temp=0.7`):
+- **L0 prefix imbalance:** `1.00x` (`3.58 / 3.58` bits; vs. `2.04x` unbalanced)
+- **Pre-suffix collision rate:** `21.67%` (`65/300` dupes, max bucket `9`; vs. `10.67%` unbalanced)
+- **Final MSE:** `3.1508` (`87.6%` drop; vs. `1.6016` / `93.7%` drop unbalanced)
+- **Health Score:** `75.7/100 (Grade B)` (vs. `81.7/100` unbalanced)
+- **Caveat:** Per-level balancing bounds cluster size per level only; it does **not** guarantee unique full semantic IDs or better reconstruction (expect an MSE trade-off), and carries no downstream Recall/MRR/quality claim.
+
 ---
 
 ## 2. Plan a Codebook Size (`plan`)
