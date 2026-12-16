@@ -19,6 +19,7 @@ from .repair import repair_sid_file
 from .report import (
     format_audit_json,
     format_audit_markdown,
+    format_audit_svg,
     format_audit_terminal,
     format_compare_json,
     format_compare_markdown,
@@ -156,7 +157,14 @@ def _emit_text_report(
     *,
     as_json: bool,
     report_path: str | None,
+    svg_text: str | None = None,
+    svg_path: str | None = None,
 ) -> None:
+    if svg_path is not None and svg_text is not None:
+        svg_out = Path(svg_path)
+        svg_out.parent.mkdir(parents=True, exist_ok=True)
+        svg_out.write_text(svg_text, encoding="utf-8")
+
     if report_path is not None:
         if report_path == "-":
             print(markdown_text)
@@ -173,6 +181,8 @@ def _emit_text_report(
         print(terminal_text)
         if report_path is not None:
             print(f"\nMarkdown report written to: {report_path}")
+        if svg_path is not None:
+            print(f"SVG visual written to: {svg_path}")
 
 
 def _parse_codebook_sizes_arg(raw: str) -> list[int]:
@@ -583,6 +593,13 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="Write a Markdown audit report to PATH (use '-' for stdout).",
     )
+    audit.add_argument(
+        "--svg",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help="Write a self-contained SVG audit visual to PATH.",
+    )
 
     # `sid-doctor compare`
     compare = subparsers.add_parser(
@@ -800,6 +817,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 format_audit_json(audit_rep),
                 as_json=args.json,
                 report_path=args.report,
+                svg_text=format_audit_svg(audit_rep) if args.svg is not None else None,
+                svg_path=args.svg,
             )
             return 0
 
@@ -836,6 +855,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         parser.error(f"Unknown command: {args.command}")
         return 2
-    except (ValueError, FileNotFoundError, RuntimeError) as exc:
+    except (ValueError, OSError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

@@ -743,6 +743,196 @@ def format_audit_json(report: AuditReport) -> str:
     return json.dumps(report.to_dict(), indent=2)
 
 
+def format_audit_svg(report: AuditReport, title: str | None = None) -> str:
+    """Render a self-contained SVG visual strictly from AuditReport values."""
+    esc = html.escape
+    if title is None:
+        title = f"sid-doctor | Audit: {report.source} ({report.n_items:,} Items)"
+
+    if len(report.codebook_sizes) <= 6:
+        cb_str = ",".join(str(k) for k in report.codebook_sizes)
+    else:
+        head = ",".join(str(k) for k in report.codebook_sizes[:3])
+        cb_str = f"{head},...,{report.codebook_sizes[-1]}"
+    cb_label = "INFERRED" if report.codebook_inferred else "user-specified"
+    space_str = _fmt_capacity(report.id_space_size)
+    subtitle = f"L={report.levels} · K=[{cb_str}] ({cb_label}) · space {space_str} · exact (no sampling)"
+
+    desc = (
+        f"Exact pre-computed SID audit for {report.source} ({report.n_items:,} items, L={report.levels}). "
+        f"Pre-suffix collision rate {report.collision_rate * 100:.2f}%, "
+        f"exact catalog coverage {report.catalog_coverage * 100:.4f}%, "
+        f"exact uniform unconstrained invalid rate {report.exact_uniform_unconstrained_invalid_rate * 100:.4f}%, "
+        f"trie-constrained invalid 0.00% (by construction). "
+        f"No 0-100 score or grade (no embeddings)."
+    )
+
+    bar_max_w = 210.0
+    u_inv = report.exact_uniform_unconstrained_invalid_rate
+    c_trie = report.trie_constrained_invalid_rate
+    coll = report.collision_rate
+    w_inv = max(3.0, min(bar_max_w, u_inv * bar_max_w))
+    w_trie = max(3.0, min(bar_max_w, c_trie * bar_max_w))
+    w_coll = max(3.0, min(bar_max_w, coll * bar_max_w))
+    inv_color = "#d97706" if u_inv > 0.0 else "#059669"
+    inv_text_color = "#b45309" if u_inv > 0.0 else "#047857"
+    if coll >= 0.10:
+        coll_color, coll_text_color = "#e11d48", "#be123c"
+    elif report.collision_count > 0:
+        coll_color, coll_text_color = "#d97706", "#b45309"
+    else:
+        coll_color, coll_text_color = "#059669", "#047857"
+
+    total_dead = sum(lvl.dead_codes for lvl in report.per_level)
+    total_k = sum(lvl.codebook_size for lvl in report.per_level)
+    inferred_suffix = " (INFERRED K)" if report.codebook_inferred else ""
+
+    max_level_rows = 8
+    if len(report.per_level) <= max_level_rows:
+        visible_levels = report.per_level
+        omitted_levels = 0
+    else:
+        visible_levels = report.per_level[: max_level_rows - 1]
+        omitted_levels = len(report.per_level) - len(visible_levels)
+
+    lvl_bar_w = 116.0
+    lvl_start_y = 162
+    lvl_pitch = 26
+    level_svg_lines: list[str] = []
+    for idx, lvl in enumerate(visible_levels):
+        row_y = lvl_start_y + idx * lvl_pitch
+        w_util = max(3.0, min(lvl_bar_w, lvl.utilization * lvl_bar_w))
+        if lvl.utilization >= 0.8:
+            util_color = "#059669"
+        elif lvl.utilization >= 0.5:
+            util_color = "#2563eb"
+        else:
+            util_color = "#d97706"
+        level_svg_lines.extend(
+            [
+                f'    <text x="467" y="{row_y}" fill="#334155" font-size="12" font-weight="600">L{lvl.level} (K={lvl.codebook_size:,})</text>',
+                f'    <rect x="560" y="{row_y - 11}" width="{lvl_bar_w:.0f}" height="13" rx="4" fill="#f1f5f9"/>',
+                f'    <rect x="560" y="{row_y - 11}" width="{w_util:.1f}" height="13" rx="4" fill="{util_color}"/>',
+                f'    <text x="824" y="{row_y}" text-anchor="end" fill="#0f172a" font-size="12" font-weight="700">{lvl.utilization * 100:.1f}% (dead {lvl.dead_codes:,})</text>',
+            ]
+        )
+
+    rows_drawn = len(visible_levels)
+    if omitted_levels > 0:
+        more_y = lvl_start_y + rows_drawn * lvl_pitch
+        level_svg_lines.append(
+            f'    <text x="467" y="{more_y}" fill="#64748b" font-size="11.5" font-style="italic">... +{omitted_levels} more level(s) (see --json or --report for full breakdown)</text>'
+        )
+        rows_drawn += 1
+
+    levels_bottom = lvl_start_y + max(0, rows_drawn - 1) * lvl_pitch + 12
+    right_div_y = max(286, levels_bottom + 6)
+    panel_bottom = max(348, right_div_y + 62)
+    panel_h = panel_bottom - 94
+
+    if report.per_prefix:
+        l0 = report.per_prefix[0]
+        l0_val = f"{l0.imbalance:.2f}x (max {l0.max_bucket:,}, med {l0.median_bucket:g})"
+    else:
+        l0_val = "n/a"
+
+    if report.codebook_inferred:
+        cb_source_val = "inferred: max(token)+1"
+        cb_source_color = "#b45309"
+    else:
+        cb_source_val = "user-specified (exact K)"
+        cb_source_color = "#047857"
+
+    banner_lines: list[str] = []
+    if report.codebook_inferred:
+        banner_y = panel_bottom + 12
+        banner_lines = [
+            "",
+            "    <!-- Inferred Codebook Caveat -->",
+            f'    <rect x="20" y="{banner_y}" width="820" height="30" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.2"/>',
+            f'    <text x="34" y="{banner_y + 19}" fill="#92400e" font-size="11.5" font-weight="600">INFERRED K = max(token)+1: dead codes above observed max are invisible. Pass --codebook-size(s) for exact K.</text>',
+        ]
+        content_bottom = banner_y + 30
+    else:
+        content_bottom = panel_bottom
+
+    footer_y = content_bottom + 24
+    svg_h = content_bottom + 38
+    footer_left = f"Exact CPU-only audit ({report.runtime_ms:.1f} ms) · Python 3.10+ stdlib"
+    footer_right = "No 0-100 score or grade (no embeddings)"
+
+    svg_lines = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 {svg_h}" width="860" height="{svg_h}" role="img" aria-labelledby="sid-audit-title sid-audit-desc">',
+        f'  <title id="sid-audit-title">{esc(title)}</title>',
+        f'  <desc id="sid-audit-desc">{esc(desc)}</desc>',
+        "  <defs>",
+        '    <linearGradient id="hdr" x1="0" y1="0" x2="1" y2="0">',
+        '      <stop offset="0%" stop-color="#1e1b4b"/>',
+        '      <stop offset="55%" stop-color="#312e81"/>',
+        '      <stop offset="100%" stop-color="#0f766e"/>',
+        "    </linearGradient>",
+        "  </defs>",
+        f'  <rect x="0" y="0" width="860" height="{svg_h}" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>',
+        '  <rect x="0" y="0" width="860" height="76" rx="14" fill="url(#hdr)"/>',
+        '  <rect x="0" y="60" width="860" height="16" fill="url(#hdr)"/>',
+        '  <g font-family="-apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, sans-serif">',
+        f'    <text x="24" y="34" fill="#ffffff" font-size="16.5" font-weight="800">{esc(title)}</text>',
+        f'    <text x="24" y="57" fill="#cbd5e1" font-size="12.5" font-weight="500">{esc(subtitle)}</text>',
+        '    <rect x="652" y="16" width="184" height="44" rx="10" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>',
+        '    <text x="744" y="35" text-anchor="middle" fill="#0f766e" font-size="11" font-weight="700">EXACT AUDIT</text>',
+        '    <text x="744" y="53" text-anchor="middle" fill="#0f766e" font-size="14" font-weight="800">No Embeddings</text>',
+        "",
+        "    <!-- Left Panel: Exact Collisions & Decoding Space -->",
+        f'    <rect x="20" y="94" width="415" height="{panel_h}" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>',
+        '    <text x="36" y="119" fill="#0f172a" font-size="14" font-weight="700">Exact Collisions &amp; Decoding Space</text>',
+        f'    <text x="36" y="137" fill="#64748b" font-size="11.5">Catalog covers {report.catalog_coverage * 100:.4f}% of {esc(space_str)} possible base IDs</text>',
+        "",
+        '    <text x="36" y="164" fill="#334155" font-size="12" font-weight="600">Unconstrained uniform invalid (exact = 1 - coverage)</text>',
+        f'    <rect x="36" y="171" width="{bar_max_w:.0f}" height="16" rx="5" fill="#f1f5f9"/>',
+        f'    <rect x="36" y="171" width="{w_inv:.1f}" height="16" rx="5" fill="{inv_color}"/>',
+        f'    <text x="419" y="184" text-anchor="end" fill="{inv_text_color}" font-size="12.5" font-weight="800">{u_inv * 100:.4f}% invalid</text>',
+        "",
+        '    <text x="36" y="207" fill="#334155" font-size="12" font-weight="600">Trie-constrained invalid</text>',
+        f'    <rect x="36" y="214" width="{bar_max_w:.0f}" height="16" rx="5" fill="#f1f5f9"/>',
+        f'    <rect x="36" y="214" width="{w_trie:.1f}" height="16" rx="5" fill="#059669"/>',
+        '    <text x="419" y="227" text-anchor="end" fill="#047857" font-size="12" font-weight="800">0.00% (by construction)</text>',
+        "",
+        '    <text x="36" y="250" fill="#334155" font-size="12" font-weight="600">Pre-suffix collision rate</text>',
+        f'    <rect x="36" y="257" width="{bar_max_w:.0f}" height="16" rx="5" fill="#f1f5f9"/>',
+        f'    <rect x="36" y="257" width="{w_coll:.1f}" height="16" rx="5" fill="{coll_color}"/>',
+        f'    <text x="419" y="270" text-anchor="end" fill="{coll_text_color}" font-size="12.5" font-weight="800">{coll * 100:.2f}% ({report.collision_count:,}/{report.n_items:,})</text>',
+        "",
+        '    <line x1="36" y1="286" x2="419" y2="286" stroke="#f1f5f9"/>',
+        '    <text x="36" y="305" fill="#475569" font-size="12">Unique base / max bucket</text>',
+        f'    <text x="419" y="305" text-anchor="end" fill="#0f172a" font-size="12" font-weight="700">{report.unique_base_codes:,}/{report.n_items:,} · max {report.max_bucket_size:,}</text>',
+        '    <line x1="36" y1="314" x2="419" y2="314" stroke="#f1f5f9"/>',
+        '    <text x="36" y="333" fill="#475569" font-size="12">Items needing suffix</text>',
+        f'    <text x="419" y="333" text-anchor="end" fill="#0f172a" font-size="12" font-weight="700">{report.items_needing_suffix:,} ({report.colliding_item_rate * 100:.2f}%, min K_s={report.min_suffix_alphabet_size:,})</text>',
+        "",
+        "    <!-- Right Panel: Per-Level Codebook Utilization -->",
+        f'    <rect x="451" y="94" width="389" height="{panel_h}" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>',
+        '    <text x="467" y="119" fill="#0f172a" font-size="14" font-weight="700">Per-Level Codebook Utilization</text>',
+        f'    <text x="467" y="137" fill="#64748b" font-size="11.5">Mean {report.mean_codebook_utilization * 100:.2f}% · Dead {total_dead:,}/{total_k:,}{esc(inferred_suffix)}</text>',
+        "",
+        *level_svg_lines,
+        "",
+        f'    <line x1="467" y1="{right_div_y}" x2="824" y2="{right_div_y}" stroke="#f1f5f9"/>',
+        f'    <text x="467" y="{right_div_y + 19}" fill="#475569" font-size="12">L0 prefix imbalance</text>',
+        f'    <text x="824" y="{right_div_y + 19}" text-anchor="end" fill="#0f172a" font-size="12" font-weight="700">{esc(l0_val)}</text>',
+        f'    <line x1="467" y1="{right_div_y + 28}" x2="824" y2="{right_div_y + 28}" stroke="#f1f5f9"/>',
+        f'    <text x="467" y="{right_div_y + 47}" fill="#475569" font-size="12">Codebook source</text>',
+        f'    <text x="824" y="{right_div_y + 47}" text-anchor="end" fill="{cb_source_color}" font-size="12" font-weight="700">{esc(cb_source_val)}</text>',
+        *banner_lines,
+        "",
+        f'    <text x="24" y="{footer_y}" fill="#64748b" font-size="11">{esc(footer_left)}</text>',
+        f'    <text x="836" y="{footer_y}" text-anchor="end" fill="#64748b" font-size="11">{esc(footer_right)}</text>',
+        "  </g>",
+        "</svg>",
+        "",
+    ]
+    return "\n".join(svg_lines)
+
+
 def _fmt_pair_retention_line(label: str, pr: PairRetention) -> str:
     return (
         f"  {label:<12}: before={pr.pairs_before:,}, after={pr.pairs_after:,}, "

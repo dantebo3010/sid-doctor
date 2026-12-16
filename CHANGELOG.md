@@ -9,6 +9,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`--svg PATH` visual export for `audit`** (`src/sid_doctor/report.py`, `src/sid_doctor/cli.py`, `tests/test_audit.py`, `examples/sids-before-audit.svg`):
+  - Added stdlib-only `format_audit_svg(report)` rendering a self-contained, XML-escaped SVG strictly from `AuditReport` values: exact pre-suffix collision rate, max bucket and suffix need, exact catalog coverage and uniform unconstrained invalid rate (`1 - coverage`), `0.00%` trie-constrained invalid labeled `(by construction)`, per-level codebook utilization and dead codes, and an inferred-codebook caveat banner when codebook sizes are inferred rather than user-specified—with deliberately no 0–100 health score or letter grade (plainly stated in the footer).
+  - Exposed `--svg PATH` on `sid-doctor audit` (creating parent directories, printing `SVG visual written to: <PATH>` in terminal mode, keeping stdout clean under `--json` / `--report -`, handling unwritable paths with a clean CLI error, and leaving default output unchanged when omitted).
+  - Added unit tests in `tests/test_audit.py` and checked in `examples/sids-before-audit.svg`; updated `README.md`, `DESIGN.md`, `examples/README.md`, and `CONTRIBUTING.md`.
 - **`.jsonl`/`.ndjson` and `.tsv` embedding inputs for `check`** (`src/sid_doctor/data.py`, `src/sid_doctor/cli.py`, `tests/test_data.py`, `tests/test_cli.py`):
   - Extended `load_embeddings` (Python 3.10+ stdlib only) to support `.jsonl`/`.ndjson` (one record per non-blank line: bare numeric vector or JSON object mirroring `_load_json` keys `"embedding"`/`"vector"`/`"values"` and optional `"id"`, rejecting mixed explicit/implicit IDs, empty/blank-only files, and malformed JSON with line numbers) and `.tsv` (tab-delimited, sharing delimited parsing logic with `.csv` for header detection, optional ID column, and numeric-only positional inputs).
   - Preserved all safety caps (`MAX_ITEMS`, `MAX_DIM`), finite non-boolean float validation, uniform dimensionality, unique non-empty item ID checks, and `--ids` positional compatibility / explicit-ID conflict rules.

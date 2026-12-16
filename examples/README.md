@@ -320,9 +320,10 @@ PYTHONPATH=src python3 -m sid_doctor audit examples/sids_before.jsonl --codebook
 # Audit with inferred codebook sizes (labeled INFERRED; dead codes above max token are invisible):
 PYTHONPATH=src python3 -m sid_doctor audit examples/sids_before.jsonl
 
-# Audit with per-level codebook sizes, JSON output, or Markdown report (`-` prints to stdout):
+# Audit with per-level codebook sizes, JSON output, Markdown report (`-` prints to stdout), or SVG visual:
 PYTHONPATH=src python3 -m sid_doctor audit examples/sids_before.jsonl --codebook-sizes 4,4,4 --json
 PYTHONPATH=src python3 -m sid_doctor audit examples/sids_before.jsonl --codebook-size 4 --report -
+PYTHONPATH=src python3 -m sid_doctor audit examples/sids_before.jsonl --codebook-size 4 --svg /tmp/sid_doctor_audit.svg
 
 # Compare before vs. after assignments (ARI, exact match with relabeling caveat, O(n) pair retention):
 PYTHONPATH=src python3 -m sid_doctor compare examples/sids_before.jsonl examples/sids_after.jsonl
@@ -345,6 +346,7 @@ Measured output highlights on the tiny synthetic illustration files:
 ### Checked-In Example Artifacts
 
 - [`sids_before.jsonl`](sids_before.jsonl), [`sids_after.jsonl`](sids_after.jsonl) — tiny 12-item synthetic SID illustrations for `audit` and `compare`
+- [`sids-before-audit.svg`](sids-before-audit.svg) — data-driven exact audit SVG generated from `audit examples/sids_before.jsonl --codebook-size 4 --svg examples/sids-before-audit.svg`
 - [`report-card.md`](report-card.md) — unmodified Markdown report card from `demo`
 - [`clinc150-report-card.md`](clinc150-report-card.md) — unmodified Markdown report card from `clinc150`
 - [`clinc150-health.svg`](clinc150-health.svg) — data-driven SVG diagnostic summary from `clinc150`

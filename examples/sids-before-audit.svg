@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 386" width="860" height="386" role="img" aria-labelledby="sid-audit-title sid-audit-desc">
+  <title id="sid-audit-title">sid-doctor | Audit: jsonl:sids_before.jsonl (12 Items)</title>
+  <desc id="sid-audit-desc">Exact pre-computed SID audit for jsonl:sids_before.jsonl (12 items, L=3). Pre-suffix collision rate 25.00%, exact catalog coverage 14.0625%, exact uniform unconstrained invalid rate 85.9375%, trie-constrained invalid 0.00% (by construction). No 0-100 score or grade (no embeddings).</desc>
+  <defs>
+    <linearGradient id="hdr" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1e1b4b"/>
+      <stop offset="55%" stop-color="#312e81"/>
+      <stop offset="100%" stop-color="#0f766e"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="860" height="386" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+  <rect x="0" y="0" width="860" height="76" rx="14" fill="url(#hdr)"/>
+  <rect x="0" y="60" width="860" height="16" fill="url(#hdr)"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+    <text x="24" y="34" fill="#ffffff" font-size="16.5" font-weight="800">sid-doctor | Audit: jsonl:sids_before.jsonl (12 Items)</text>
+    <text x="24" y="57" fill="#cbd5e1" font-size="12.5" font-weight="500">L=3 · K=[4,4,4] (user-specified) · space 64 · exact (no sampling)</text>
+    <rect x="652" y="16" width="184" height="44" rx="10" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
+    <text x="744" y="35" text-anchor="middle" fill="#0f766e" font-size="11" font-weight="700">EXACT AUDIT</text>
+    <text x="744" y="53" text-anchor="middle" fill="#0f766e" font-size="14" font-weight="800">No Embeddings</text>
+
+    <!-- Left Panel: Exact Collisions & Decoding Space -->
+    <rect x="20" y="94" width="415" height="254" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+    <text x="36" y="119" fill="#0f172a" font-size="14" font-weight="700">Exact Collisions &amp; Decoding Space</text>
+    <text x="36" y="137" fill="#64748b" font-size="11.5">Catalog covers 14.0625% of 64 possible base IDs</text>
+
+    <text x="36" y="164" fill="#334155" font-size="12" font-weight="600">Unconstrained uniform invalid (exact = 1 - coverage)</text>
+    <rect x="36" y="171" width="210" height="16" rx="5" fill="#f1f5f9"/>
+    <rect x="36" y="171" width="180.5" height="16" rx="5" fill="#d97706"/>
+    <text x="419" y="184" text-anchor="end" fill="#b45309" font-size="12.5" font-weight="800">85.9375% invalid</text>
+
+    <text x="36" y="207" fill="#334155" font-size="12" font-weight="600">Trie-constrained invalid</text>
+    <rect x="36" y="214" width="210" height="16" rx="5" fill="#f1f5f9"/>
+    <rect x="36" y="214" width="3.0" height="16" rx="5" fill="#059669"/>
+    <text x="419" y="227" text-anchor="end" fill="#047857" font-size="12" font-weight="800">0.00% (by construction)</text>
+
+    <text x="36" y="250" fill="#334155" font-size="12" font-weight="600">Pre-suffix collision rate</text>
+    <rect x="36" y="257" width="210" height="16" rx="5" fill="#f1f5f9"/>
+    <rect x="36" y="257" width="52.5" height="16" rx="5" fill="#e11d48"/>
+    <text x="419" y="270" text-anchor="end" fill="#be123c" font-size="12.5" font-weight="800">25.00% (3/12)</text>
+
+    <line x1="36" y1="286" x2="419" y2="286" stroke="#f1f5f9"/>
+    <text x="36" y="305" fill="#475569" font-size="12">Unique base / max bucket</text>
+    <text x="419" y="305" text-anchor="end" fill="#0f172a" font-size="12" font-weight="700">9/12 · max 3</text>
+    <line x1="36" y1="314" x2="419" y2="314" stroke="#f1f5f9"/>
+    <text x="36" y="333" fill="#475569" font-size="12">Items needing suffix</text>
+    <text x="419" y="333" text-anchor="end" fill="#0f172a" font-size="12" font-weight="700">5 (41.67%, min K_s=3)</text>
+
+    <!-- Right Panel: Per-Level Codebook Utilization -->
+    <rect x="451" y="94" width="389" height="254" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+    <text x="467" y="119" fill="#0f172a" font-size="14" font-weight="700">Per-Level Codebook Utilization</text>
+    <text x="467" y="137" fill="#64748b" font-size="11.5">Mean 83.33% · Dead 2/12</text>
+
+    <text x="467" y="162" fill="#334155" font-size="12" font-weight="600">L0 (K=4)</text>
+    <rect x="560" y="151" width="116" height="13" rx="4" fill="#f1f5f9"/>
+    <rect x="560" y="151" width="87.0" height="13" rx="4" fill="#2563eb"/>
+    <text x="824" y="162" text-anchor="end" fill="#0f172a" font-size="12" font-weight="700">75.0% (dead 1)</text>
+    <text x="467" y="188" fill="#334155" font-size="12" font-weight="600">L1 (K=4)</text>
+    <rect x="560" y="177" width="116" height="13" rx="4" fill="#f1f5f9"/>
+    <rect x="560" y="177" width="87.0" height="13" rx="4" fill="#2563eb"/>
+    <text x="824" y="188" text-anchor="end" fill="#0f172a" font-size="12" font-weight="700">75.0% (dead 1)</text>
+    <text x="467" y="214" fill="#334155" font-size="12" font-weight="600">L2 (K=4)</text>
+    <rect x="560" y="203" width="116" height="13" rx="4" fill="#f1f5f9"/>
+    <rect x="560" y="203" width="116.0" height="13" rx="4" fill="#059669"/>
+    <text x="824" y="214" text-anchor="end" fill="#0f172a" font-size="12" font-weight="700">100.0% (dead 0)</text>
+
+    <line x1="467" y1="286" x2="824" y2="286" stroke="#f1f5f9"/>
+    <text x="467" y="305" fill="#475569" font-size="12">L0 prefix imbalance</text>
+    <text x="824" y="305" text-anchor="end" fill="#0f172a" font-size="12" font-weight="700">2.00x (max 6, med 3)</text>
+    <line x1="467" y1="314" x2="824" y2="314" stroke="#f1f5f9"/>
+    <text x="467" y="333" fill="#475569" font-size="12">Codebook source</text>
+    <text x="824" y="333" text-anchor="end" fill="#047857" font-size="12" font-weight="700">user-specified (exact K)</text>
+
+    <text x="24" y="372" fill="#64748b" font-size="11">Exact CPU-only audit (0.7 ms) · Python 3.10+ stdlib</text>
+    <text x="836" y="372" text-anchor="end" fill="#64748b" font-size="11">No 0-100 score or grade (no embeddings)</text>
+  </g>
+</svg>

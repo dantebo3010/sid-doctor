@@ -7,14 +7,18 @@ import json
 import math
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
+from sid_doctor import cli
 from sid_doctor.audit import audit_sids, compare_sids, compute_pair_retention
 from sid_doctor.cli import main
 from sid_doctor.report import (
     format_audit_json,
     format_audit_markdown,
+    format_audit_svg,
     format_audit_terminal,
     format_compare_json,
     format_compare_markdown,
@@ -343,6 +347,156 @@ class TestCLIAuditAndCompare(unittest.TestCase):
             code, _, err = _run_cli(["audit", str(sid_file), "--codebook-size", "2"])
             self.assertEqual(code, 1)
             self.assertIn("error:", err)
+
+    def test_audit_svg_exact_metrics_given_vs_inferred_and_no_health_score(self) -> None:
+        cat = SidCatalog(
+            item_ids=["a", "b", "c", "d", "e", "f"],
+            codes=[(0, 0), (0, 0), (0, 0), (0, 2), (0, 2), (2, 1)],
+            source="test:tiny",
+        )
+
+        # User-specified K = [4, 4]
+        rep_given = audit_sids(cat, codebook_sizes=[4, 4], runtime_ms=1.2)
+        svg_given = format_audit_svg(rep_given)
+        root_given = ET.fromstring(svg_given)
+        self.assertEqual(root_given.tag, "{http://www.w3.org/2000/svg}svg")
+
+        # Exact metric strings from known fixture
+        self.assertIn("sid-doctor | Audit: test:tiny (6 Items)", svg_given)
+        self.assertIn("L=2 · K=[4,4] (user-specified) · space 16", svg_given)
+        self.assertIn("50.00% (3/6)", svg_given)  # collision rate
+        self.assertIn("18.7500% of 16", svg_given)  # catalog coverage = 3/16
+        self.assertIn("81.2500% invalid", svg_given)  # exact uniform invalid = 13/16
+        self.assertIn("0.00% (by construction)", svg_given)
+        self.assertIn("3/6 · max 3", svg_given)
+        self.assertIn("5 (83.33%, min K_s=3)", svg_given)
+        self.assertIn("Mean 62.50% · Dead 3/8", svg_given)
+        self.assertIn("L0 (K=4)", svg_given)
+        self.assertIn("50.0% (dead 2)", svg_given)
+        self.assertIn("L1 (K=4)", svg_given)
+        self.assertIn("75.0% (dead 1)", svg_given)
+        self.assertIn("user-specified (exact K)", svg_given)
+
+        # Deliberately no 0-100 health score or letter grade
+        self.assertNotIn("HEALTH SCORE", svg_given)
+        self.assertNotIn("/100", svg_given)
+        for grade in ("Grade A", "Grade B", "Grade C", "Grade D", "Grade F"):
+            self.assertNotIn(grade, svg_given)
+        self.assertIn("No 0-100 score or grade (no embeddings)", svg_given)
+
+        # No inferred-codebook caveat when codebook sizes were given
+        self.assertNotIn("INFERRED", svg_given)
+
+        # Inferred codebook sizes: K = [3, 3]
+        rep_inf = audit_sids(cat, runtime_ms=1.2)
+        svg_inf = format_audit_svg(rep_inf)
+        root_inf = ET.fromstring(svg_inf)
+        self.assertEqual(root_inf.tag, "{http://www.w3.org/2000/svg}svg")
+        self.assertIn("L=2 · K=[3,3] (INFERRED) · space 9", svg_inf)
+        self.assertIn("INFERRED K = max(token)+1: dead codes above observed max are invisible", svg_inf)
+        self.assertIn("inferred: max(token)+1", svg_inf)
+        self.assertIn("33.3333% of 9", svg_inf)
+        self.assertIn("66.6667% invalid", svg_inf)
+
+    def test_audit_svg_escapes_hostile_source_name(self) -> None:
+        cat = SidCatalog(
+            item_ids=["a", "b"],
+            codes=[(0, 1), (1, 0)],
+            source='csv:bad&<script>"\'file.csv',
+        )
+        rep = audit_sids(cat, codebook_sizes=[2, 2])
+        svg = format_audit_svg(rep)
+        root = ET.fromstring(svg)
+        self.assertEqual(root.tag, "{http://www.w3.org/2000/svg}svg")
+        self.assertNotIn("<script>", svg)
+        self.assertIn("bad&amp;&lt;script&gt;&quot;&#x27;file.csv", svg)
+
+    def test_audit_svg_many_levels_and_huge_id_space(self) -> None:
+        levels = 12
+        cat = SidCatalog(
+            item_ids=["a", "b"],
+            codes=[tuple([0] * levels), tuple([1] * levels)],
+            source="test:deep",
+        )
+        rep = audit_sids(cat, codebook_sizes=[100] * levels)
+        svg = format_audit_svg(rep)
+        root = ET.fromstring(svg)
+        self.assertEqual(root.tag, "{http://www.w3.org/2000/svg}svg")
+        self.assertIn("+5 more level(s)", svg)
+
+    def test_cli_audit_svg_writes_file_creates_parent_dirs_and_combinations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sid_file = Path(tmp) / "sids.jsonl"
+            sid_file.write_text(
+                '{"id":"a","sid":[0,0]}\n'
+                '{"id":"b","sid":[0,0]}\n'
+                '{"id":"c","sid":[1,2]}\n'
+                '{"id":"d","sid":[1,3]}\n',
+                encoding="utf-8",
+            )
+            svg_file = Path(tmp) / "nested" / "dir" / "audit.svg"
+
+            # Terminal mode + --svg
+            code, out, err = _run_cli(
+                ["audit", str(sid_file), "--codebook-size", "4", "--svg", str(svg_file)]
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(err, "")
+            self.assertTrue(svg_file.exists())
+            self.assertIn(f"SVG visual written to: {svg_file}", out)
+            svg_text = svg_file.read_text(encoding="utf-8")
+            self.assertEqual(ET.fromstring(svg_text).tag, "{http://www.w3.org/2000/svg}svg")
+            self.assertIn("25.00% (1/4)", svg_text)
+            self.assertIn("0.00% (by construction)", svg_text)
+            self.assertNotIn("INFERRED", svg_text)
+
+            # --svg + --json keeps stdout pure JSON while writing SVG
+            svg_json = Path(tmp) / "json_combo" / "audit.svg"
+            code_j, out_j, err_j = _run_cli(
+                ["audit", str(sid_file), "--json", "--svg", str(svg_json)]
+            )
+            self.assertEqual(code_j, 0)
+            self.assertEqual(err_j, "")
+            self.assertTrue(svg_json.exists())
+            parsed = json.loads(out_j)
+            self.assertEqual(parsed["n_items"], 4)
+            self.assertTrue(parsed["codebook_inferred"])
+            self.assertIn("INFERRED", svg_json.read_text(encoding="utf-8"))
+
+            # --svg + --report - writes SVG and prints Markdown to stdout
+            svg_md = Path(tmp) / "md_combo" / "audit.svg"
+            code_m, out_m, err_m = _run_cli(
+                ["audit", str(sid_file), "--codebook-size", "4", "--report", "-", "--svg", str(svg_md)]
+            )
+            self.assertEqual(code_m, 0)
+            self.assertEqual(err_m, "")
+            self.assertTrue(svg_md.exists())
+            self.assertIn("# sid-doctor Semantic ID Audit", out_m)
+            self.assertNotIn("SVG visual written to:", out_m)
+
+            # Unwritable path (pointing --svg at an existing directory) returns clean CLI error
+            code_e, out_e, err_e = _run_cli(
+                ["audit", str(sid_file), "--codebook-size", "4", "--svg", str(tmp)]
+            )
+            self.assertEqual(code_e, 1)
+            self.assertEqual(out_e, "")
+            self.assertIn("error:", err_e)
+            self.assertNotIn("Traceback", err_e)
+
+    def test_cli_audit_without_svg_leaves_default_output_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sid_file = Path(tmp) / "sids.csv"
+            sid_file.write_text("id,l0,l1\na,0,0\nb,1,1\n", encoding="utf-8")
+            with mock.patch.object(
+                cli,
+                "format_audit_svg",
+                side_effect=AssertionError("format_audit_svg should not be called when --svg is absent"),
+            ):
+                code, out, err = _run_cli(["audit", str(sid_file), "--codebook-size", "2"])
+                self.assertEqual(code, 0)
+                self.assertEqual(err, "")
+                self.assertIn("Semantic ID Audit (Exact, No Sampling)", out)
+                self.assertNotIn("SVG visual written to:", out)
 
     def test_cli_compare_text_json_and_report(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

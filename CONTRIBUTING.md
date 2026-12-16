@@ -46,10 +46,3 @@ The items below are concrete, self-contained ideas for contributors (listed here
      - Verifies file size and computes runtime SHA-256; prints dataset citation, exact source URL, license, and explicit embedding disclosure (e.g., hashed TF-IDF vs. precomputed vectors).
      - Unit tests run 100% offline using fixtures (zero network calls in `unittest`).
 
-3. **Add `--svg` visual export for `audit` (pre-computed SIDs)**
-   - *Scope:* Add a stdlib-only SVG formatter in `src/sid_doctor/report.py` for `AuditReport` and expose `--svg PATH` on `sid-doctor audit` in `src/sid_doctor/cli.py`.
-   - *Acceptance criteria:*
-     - Generates valid, self-contained SVG strictly from `AuditReport` values (exact collision rate, catalog coverage, per-level utilization, and inferred-codebook caveat if applicable; no 0–100 health score).
-     - Creates parent directories and matches existing `--svg` CLI conventions without changing default outputs when `--svg` is omitted.
-     - Covered by unit tests verifying XML/SVG parseability and exact metric rendering.
-
