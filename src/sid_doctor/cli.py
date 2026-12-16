@@ -13,7 +13,7 @@ from . import __version__
 from .audit import audit_sids, compare_sids
 from .calculator import plan_codebook
 from .clinc150 import DEFAULT_CACHE_DIR, load_clinc150_catalog
-from .data import generate_synthetic_embeddings, load_embeddings
+from .data import apply_item_ids, generate_synthetic_embeddings, load_embeddings, load_item_ids
 from .diagnostics import DiagnosticReport, diagnose
 from .report import (
     format_audit_json,
@@ -47,6 +47,7 @@ def _run_pipeline(
     samples: int,
     temperature: float,
     seed: int,
+    external_ids: Sequence[str] | None = None,
 ) -> tuple[DiagnosticReport, TokenizationResult]:
     t0 = time.perf_counter()
     if input_path is not None:
@@ -60,6 +61,8 @@ def _run_pipeline(
             skew=skew,
             seed=seed,
         )
+    if external_ids is not None:
+        dataset = apply_item_ids(dataset, external_ids)
 
     tokenizer = RKMeansTokenizer(
         levels=levels,
@@ -277,7 +280,18 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help=(
             "Path to .json, .csv, or 2-D C-contiguous numeric .npy embeddings file "
-            "(omit to use synthetic data; .npy rows get IDs item_00000, ...)."
+            "(omit to use synthetic data; .npy rows get IDs item_00000, ... unless --ids is set)."
+        ),
+    )
+    check.add_argument(
+        "--ids",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help=(
+            "Path to UTF-8 item IDs file (plain text: one ID per line; or .json: "
+            "JSON list of strings) for positional inputs (.npy, matrix JSON, "
+            "numeric-only CSV). Rejects inputs that already carry explicit IDs."
         ),
     )
     check.add_argument(
@@ -586,6 +600,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "check":
             if args.export_sids is not None:
                 validate_export_sids_path(args.export_sids)
+            external_ids = load_item_ids(args.ids) if args.ids is not None else None
+            if (
+                external_ids is not None
+                and args.input is None
+                and len(external_ids) != args.items
+            ):
+                raise ValueError(
+                    f"Item ID count mismatch: --ids provides {len(external_ids)} IDs, "
+                    f"but synthetic dataset has --items={args.items}."
+                )
             report, tok_result = _run_pipeline(
                 input_path=args.input,
                 items=args.items,
@@ -599,6 +623,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 samples=args.samples,
                 temperature=args.temperature,
                 seed=args.seed,
+                external_ids=external_ids,
             )
             _emit_output(
                 report,

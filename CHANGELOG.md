@@ -9,6 +9,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **External item-IDs file option (`--ids PATH`) for `check`** (`src/sid_doctor/data.py`, `src/sid_doctor/cli.py`, `src/sid_doctor/__init__.py`):
+  - Added `load_item_ids` and `apply_item_ids` (stdlib-only, UTF-8, `MAX_ITEMS=50,000` cap) supporting plain text (one ID per line; strips only `\r`/`\n` line endings, preserving spaces/tabs on non-empty IDs) and `.json` (JSON list of strings) so positional embedding inputs (`.npy`, matrix JSON, numeric-only CSV) can carry real item IDs into `--export-sids`, `audit`, and `compare`.
+  - Fails fast before `RKMeansTokenizer.fit_transform` on empty/whitespace-only IDs, duplicates, non-string JSON entries, count mismatches, and conflicts with inputs that already carry explicit IDs.
+  - Added unit and CLI round-trip tests in `tests/test_data.py` and `tests/test_cli.py`, and updated `README.md` and `examples/README.md`.
+
 - **Stdlib-only NumPy `.npy` embedding input & base SID JSONL export (`--export-sids`)** (`src/sid_doctor/data.py`, `src/sid_doctor/sidfiles.py`, `src/sid_doctor/cli.py`):
   - Zero-dependency `.npy` parser (no `numpy`, never `pickle`/`eval`/`exec`; detected by `.npy` extension or `\x93NUMPY` magic bytes) supporting `.npy` v1.0/v2.0/v3.0 headers parsed via `ast.literal_eval`, 2-D C-contiguous (`fortran_order=False`) numeric arrays (`float16`/`32`/`64` and signed/unsigned 8/16/32/64-bit integers, little- and big-endian), assigning sequential row-index IDs (`item_00000`, ...), and rejecting object/pickle, Fortran-order, complex, boolean, structured, non-2-D, truncated/trailing-data, non-finite, and over-cap (`MAX_ITEMS=50,000`, `MAX_DIM=512`) files with clean CLI errors.
   - `--export-sids PATH` on `check`, `demo`, and `clinc150` (and `export_sids_jsonl` helper) writing JSONL (`{"id": ..., "sid": [...]}`) of **base semantic IDs (pre-suffix, length `L`, excluding disambiguation suffixes)** directly consumable by `sid-doctor audit` and `sid-doctor compare`.

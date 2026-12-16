@@ -350,6 +350,146 @@ class TestCLI(unittest.TestCase):
                             self.assertFalse(target.exists())
                             self.assertFalse(target.parent.exists())
 
+    def test_check_npy_with_ids_txt_and_json_round_trip_audit_and_compare(self) -> None:
+        rows = [
+            [float(i % 4), float((i // 4) % 3), float(i) * 0.05, float(i % 2)]
+            for i in range(24)
+        ]
+        real_ids = [f"sku-{1000 + i}" for i in range(24)]
+        with tempfile.TemporaryDirectory() as tmp:
+            npy_path = Path(tmp) / "emb.npy"
+            ids_txt = Path(tmp) / "ids.txt"
+            ids_json = Path(tmp) / "ids.json"
+            sids_a = Path(tmp) / "sids_a.jsonl"
+            sids_b = Path(tmp) / "sids_b.jsonl"
+
+            npy_path.write_bytes(_make_npy_float32(rows))
+            ids_txt.write_text("\n".join(real_ids) + "\n", encoding="utf-8")
+
+            # Run A: .npy + plain-text --ids + --export-sids
+            code, out, err = _run_cli(
+                [
+                    "check",
+                    "--input",
+                    str(npy_path),
+                    "--ids",
+                    str(ids_txt),
+                    "--levels",
+                    "2",
+                    "--codebook-size",
+                    "4",
+                    "--seed",
+                    "42",
+                    "--export-sids",
+                    str(sids_a),
+                    "--json",
+                ]
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(err, "")
+            check_data = json.loads(out)
+
+            exported_a = [
+                json.loads(line)
+                for line in sids_a.read_text(encoding="utf-8").splitlines()
+            ]
+            self.assertEqual([r["id"] for r in exported_a], real_ids)
+
+            # Audit exported SIDs with real IDs
+            acode, aout, aerr = _run_cli(
+                ["audit", str(sids_a), "--codebook-size", "4", "--json"]
+            )
+            self.assertEqual(acode, 0)
+            self.assertEqual(aerr, "")
+            audit_data = json.loads(aout)
+            self.assertEqual(audit_data["n_items"], 24)
+            self.assertEqual(audit_data["collision_count"], check_data["collision_count"])
+
+            # Run B: subset with reversed row order + JSON --ids to prove compare aligns on real IDs
+            npy_sub = Path(tmp) / "emb_sub.npy"
+            sub_rows = list(reversed(rows[:20]))
+            sub_ids = list(reversed(real_ids[:20]))
+            npy_sub.write_bytes(_make_npy_float32(sub_rows))
+            ids_json.write_text(json.dumps(sub_ids), encoding="utf-8")
+
+            code_b, _, err_b = _run_cli(
+                [
+                    "check",
+                    "--input",
+                    str(npy_sub),
+                    "--ids",
+                    str(ids_json),
+                    "--levels",
+                    "2",
+                    "--codebook-size",
+                    "4",
+                    "--seed",
+                    "43",
+                    "--export-sids",
+                    str(sids_b),
+                ]
+            )
+            self.assertEqual(code_b, 0)
+            self.assertEqual(err_b, "")
+
+            # Compare aligns by real SKU IDs: 20 common, 4 only in before, 0 only in after
+            ccode, cout, cerr = _run_cli(
+                ["compare", str(sids_a), str(sids_b), "--json"]
+            )
+            self.assertEqual(ccode, 0)
+            self.assertEqual(cerr, "")
+            cmp_data = json.loads(cout)
+            self.assertEqual(cmp_data["common_items"], 20)
+            self.assertEqual(cmp_data["only_in_before"], 4)
+            self.assertEqual(cmp_data["only_in_after"], 0)
+
+    def test_check_ids_errors_fail_fast_before_tokenizer(self) -> None:
+        rows = [[float(i), float(i + 1)] for i in range(4)]
+        with tempfile.TemporaryDirectory() as tmp:
+            npy_path = Path(tmp) / "emb.npy"
+            npy_path.write_bytes(_make_npy_float32(rows))
+
+            bad_dup = Path(tmp) / "dup.txt"
+            bad_dup.write_text("a\nb\na\nd\n", encoding="utf-8")
+
+            bad_empty = Path(tmp) / "empty.txt"
+            bad_empty.write_text("a\n\nc\nd\n", encoding="utf-8")
+
+            bad_json = Path(tmp) / "bad.json"
+            bad_json.write_text(json.dumps(["a", 2, "c", "d"]), encoding="utf-8")
+
+            bad_mismatch = Path(tmp) / "short.txt"
+            bad_mismatch.write_text("a\nb\nc\n", encoding="utf-8")
+
+            good_ids = Path(tmp) / "good.txt"
+            good_ids.write_text("u1\nu2\nu3\nu4\n", encoding="utf-8")
+
+            csv_with_ids = Path(tmp) / "with_ids.csv"
+            csv_with_ids.write_text(
+                "id,x,y\nd1,0,1\nd2,1,2\nd3,2,3\nd4,3,4\n", encoding="utf-8"
+            )
+
+            with mock.patch.object(
+                cli.RKMeansTokenizer,
+                "fit_transform",
+                side_effect=AssertionError("RKMeansTokenizer.fit_transform should not run"),
+            ):
+                cases = [
+                    ("duplicate", ["--input", str(npy_path), "--ids", str(bad_dup)], "Duplicate"),
+                    ("empty", ["--input", str(npy_path), "--ids", str(bad_empty)], "Empty"),
+                    ("non_string_json", ["--input", str(npy_path), "--ids", str(bad_json)], "Non-string"),
+                    ("mismatch", ["--input", str(npy_path), "--ids", str(bad_mismatch)], "mismatch"),
+                    ("conflict", ["--input", str(csv_with_ids), "--ids", str(good_ids)], "already contains explicit item IDs"),
+                ]
+                for label, extra_args, expected_substr in cases:
+                    with self.subTest(case=label):
+                        code, out, err = _run_cli(["check", *extra_args])
+                        self.assertEqual(code, 1)
+                        self.assertEqual(out, "")
+                        self.assertIn("error:", err)
+                        self.assertIn(expected_substr, err)
+                        self.assertNotIn("Traceback", err)
+
 
 if __name__ == "__main__":
     unittest.main()

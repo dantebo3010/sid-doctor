@@ -13,8 +13,10 @@ from sid_doctor.data import (
     MAX_CLUSTERS,
     MAX_DIM,
     MAX_ITEMS,
+    apply_item_ids,
     generate_synthetic_embeddings,
     load_embeddings,
+    load_item_ids,
 )
 
 
@@ -379,6 +381,143 @@ class TestNpyImport(unittest.TestCase):
                     with self.assertRaises(ValueError) as ctx:
                         load_embeddings(p)
                     self.assertIn(expected_substr, str(ctx.exception))
+
+
+class TestItemIds(unittest.TestCase):
+    def test_load_txt_one_per_line_and_whitespace_preservation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "ids.txt"
+            # Mix LF and CRLF; preserve leading/trailing spaces & tabs; UTF-8 characters.
+            p.write_bytes("sku-001\r\n sku-002 \n\tsku-003\ncafé-4\n".encode("utf-8"))
+            ids = load_item_ids(p)
+            self.assertEqual(ids, ["sku-001", " sku-002 ", "\tsku-003", "café-4"])
+
+            # File without trailing newline also loads cleanly.
+            p_no_nl = Path(tmp) / "ids_no_nl.txt"
+            p_no_nl.write_text("a\nb\nc", encoding="utf-8")
+            self.assertEqual(load_item_ids(p_no_nl), ["a", "b", "c"])
+
+    def test_load_json_list_of_strings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "ids.json"
+            p.write_text(json.dumps(["doc-1", " doc-2 ", "商品-3"]), encoding="utf-8")
+            self.assertEqual(load_item_ids(p), ["doc-1", " doc-2 ", "商品-3"])
+
+    def test_load_txt_rejects_empty_duplicate_non_utf8_and_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cases = [
+                ("empty.txt", b"", "no IDs"),
+                ("blank_mid.txt", b"a\n\nb\n", "Empty or whitespace-only"),
+                ("blank_end.txt", b"a\nb\n\n", "Empty or whitespace-only"),
+                ("ws_only.txt", b"a\n   \nb\n", "Empty or whitespace-only"),
+                ("dup.txt", b"a\nb\na\n", "Duplicate"),
+                ("bad_utf8.txt", b"a\n\xff\xfe\n", "UTF-8"),
+            ]
+            for name, raw, expected_substr in cases:
+                with self.subTest(case=name):
+                    p = Path(tmp) / name
+                    p.write_bytes(raw)
+                    with self.assertRaises(ValueError) as ctx:
+                        load_item_ids(p)
+                    self.assertIn(expected_substr, str(ctx.exception))
+
+            # Exceeding MAX_ITEMS cap
+            p_cap = Path(tmp) / "over_cap.txt"
+            p_cap.write_text(
+                "\n".join(f"id_{i}" for i in range(MAX_ITEMS + 1)) + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError) as ctx:
+                load_item_ids(p_cap)
+            self.assertIn("MAX_ITEMS", str(ctx.exception))
+
+            with self.assertRaises(FileNotFoundError):
+                load_item_ids(Path(tmp) / "missing.txt")
+
+    def test_load_json_rejects_non_string_empty_duplicate_and_bad_shapes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cases = [
+                ("empty_list.json", "[]", "no IDs"),
+                ("dict.json", '{"a": "b"}', "JSON list"),
+                ("int_entry.json", '["a", 123]', "Non-string"),
+                ("bool_entry.json", '["a", true]', "Non-string"),
+                ("null_entry.json", '["a", null]', "Non-string"),
+                ("obj_entry.json", '["a", {"id": "b"}]', "Non-string"),
+                ("empty_str.json", '["a", ""]', "Empty or whitespace-only"),
+                ("ws_str.json", '["a", "   "]', "Empty or whitespace-only"),
+                ("dup.json", '["a", "b", "a"]', "Duplicate"),
+                ("malformed.json", '["a", ', "Invalid JSON"),
+            ]
+            for name, raw, expected_substr in cases:
+                with self.subTest(case=name):
+                    p = Path(tmp) / name
+                    p.write_text(raw, encoding="utf-8")
+                    with self.assertRaises(ValueError) as ctx:
+                        load_item_ids(p)
+                    self.assertIn(expected_substr, str(ctx.exception))
+
+    def test_apply_item_ids_positional_vs_conflict_and_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # Positional matrix JSON accepts external IDs.
+            p_mat = Path(tmp) / "matrix.json"
+            p_mat.write_text(json.dumps([[1.0, 2.0], [3.0, 4.0]]), encoding="utf-8")
+            ds_mat = load_embeddings(p_mat)
+            self.assertFalse(ds_mat.has_explicit_ids)
+            ds_labeled = apply_item_ids(ds_mat, ["sku-1", "sku-2"])
+            self.assertEqual(ds_labeled.item_ids, ["sku-1", "sku-2"])
+            self.assertTrue(ds_labeled.has_explicit_ids)
+
+            # Count mismatch rejected.
+            with self.assertRaises(ValueError) as ctx:
+                apply_item_ids(ds_mat, ["sku-1"])
+            self.assertIn("mismatch", str(ctx.exception))
+
+            # Positional numeric-only CSV accepts external IDs.
+            p_num_csv = Path(tmp) / "num.csv"
+            p_num_csv.write_text("1.0,2.0\n3.0,4.0\n", encoding="utf-8")
+            ds_num_csv = load_embeddings(p_num_csv)
+            self.assertFalse(ds_num_csv.has_explicit_ids)
+            self.assertEqual(
+                apply_item_ids(ds_num_csv, ["sku-1", "sku-2"]).item_ids,
+                ["sku-1", "sku-2"],
+            )
+
+            # List-of-objects JSON without 'id' key is positional and accepts external IDs.
+            p_no_id_obj = Path(tmp) / "no_id.json"
+            p_no_id_obj.write_text(
+                json.dumps([{"embedding": [1.0, 2.0]}, {"embedding": [3.0, 4.0]}]),
+                encoding="utf-8",
+            )
+            ds_no_id = load_embeddings(p_no_id_obj)
+            self.assertFalse(ds_no_id.has_explicit_ids)
+            self.assertEqual(
+                apply_item_ids(ds_no_id, ["sku-1", "sku-2"]).item_ids,
+                ["sku-1", "sku-2"],
+            )
+
+            # Inputs with explicit IDs reject --ids conflict.
+            p_obj = Path(tmp) / "obj.json"
+            p_obj.write_text(
+                json.dumps(
+                    [
+                        {"id": "doc-a", "embedding": [1.0, 2.0]},
+                        {"id": "doc-b", "embedding": [3.0, 4.0]},
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            p_map = Path(tmp) / "map.json"
+            p_map.write_text(json.dumps({"doc-a": [1.0, 2.0], "doc-b": [3.0, 4.0]}), encoding="utf-8")
+            p_csv = Path(tmp) / "id.csv"
+            p_csv.write_text("id,d0,d1\ndoc-a,1.0,2.0\ndoc-b,3.0,4.0\n", encoding="utf-8")
+
+            for p_conflict in (p_obj, p_map, p_csv):
+                with self.subTest(conflict=p_conflict.name):
+                    ds_c = load_embeddings(p_conflict)
+                    self.assertTrue(ds_c.has_explicit_ids)
+                    with self.assertRaises(ValueError) as ctx:
+                        apply_item_ids(ds_c, ["sku-1", "sku-2"])
+                    self.assertIn("already contains explicit item IDs", str(ctx.exception))
 
 
 if __name__ == "__main__":

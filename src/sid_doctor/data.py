@@ -11,7 +11,7 @@ import struct
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 MAX_ITEMS = 50_000
 MAX_DIM = 512
@@ -41,6 +41,7 @@ class Dataset:
     item_ids: list[str]
     vectors: list[list[float]]
     source: str
+    has_explicit_ids: bool = False
 
     @property
     def n_items(self) -> int:
@@ -150,9 +151,11 @@ def _load_json(path: Path) -> Dataset:
 
     item_ids: list[str] = []
     vectors: list[list[float]] = []
+    has_explicit_ids = False
 
     if isinstance(payload, dict):
         # Support {"doc-1": [0.1, ...], ...}
+        has_explicit_ids = True
         for idx, (key, val) in enumerate(payload.items()):
             item_ids.append(str(key))
             vectors.append(_coerce_float_list(val, idx))
@@ -174,6 +177,8 @@ def _load_json(path: Path) -> Dataset:
                     raise ValueError(
                         f"Row {idx} missing 'embedding', 'vector', or 'values' key."
                     )
+                if "id" in row:
+                    has_explicit_ids = True
                 item_id = str(row.get("id", f"item_{idx:05d}"))
                 item_ids.append(item_id)
                 vectors.append(_coerce_float_list(vec_raw, idx))
@@ -188,7 +193,12 @@ def _load_json(path: Path) -> Dataset:
         raise ValueError("JSON root must be a list or object mapping IDs to vectors.")
 
     _validate_vectors(vectors, item_ids)
-    return Dataset(item_ids=item_ids, vectors=vectors, source=f"json:{path.name}")
+    return Dataset(
+        item_ids=item_ids,
+        vectors=vectors,
+        source=f"json:{path.name}",
+        has_explicit_ids=has_explicit_ids,
+    )
 
 
 def _is_float(token: str) -> bool:
@@ -244,7 +254,12 @@ def _load_csv(path: Path) -> Dataset:
         vectors.append(vec)
 
     _validate_vectors(vectors, item_ids)
-    return Dataset(item_ids=item_ids, vectors=vectors, source=f"csv:{path.name}")
+    return Dataset(
+        item_ids=item_ids,
+        vectors=vectors,
+        source=f"csv:{path.name}",
+        has_explicit_ids=first_col_is_id,
+    )
 
 
 def _parse_npy_dtype(descr: Any) -> tuple[str, str, int, bool]:
@@ -492,4 +507,149 @@ def load_embeddings(path: str | Path) -> Dataset:
         return _load_csv(file_path)
     raise ValueError(
         f"Unsupported file format '{suffix}'. Please provide a .json, .csv, or .npy file."
+    )
+
+
+def load_item_ids(path: str | Path) -> list[str]:
+    """Load and validate item IDs from a UTF-8 plain-text or JSON list file.
+
+    Supported formats:
+    - ``.json``: JSON list of non-empty strings (e.g. ``["sku-1", "sku-2"]``).
+      Non-string entries (ints, floats, booleans, null, objects, lists) are rejected.
+    - Any other extension (e.g. ``.txt``, ``.ids``): plain text with one ID per
+      line. Only line endings (``\\r\\n``, ``\\n``, ``\\r``) are stripped;
+      leading/trailing spaces or tabs on non-empty IDs are preserved.
+
+    Empty or whitespace-only IDs, duplicate IDs, non-UTF-8 files, and files
+    exceeding ``MAX_ITEMS`` are rejected with ``ValueError``.
+    """
+    file_path = Path(path)
+    if not file_path.exists():
+        raise FileNotFoundError(f"Item IDs file not found: {file_path}")
+    if file_path.is_dir():
+        raise ValueError(f"Item IDs path is a directory, not a file: {file_path}")
+
+    item_ids: list[str] = []
+    seen: dict[str, str] = {}
+
+    if file_path.suffix.lower() == ".json":
+        try:
+            raw_text = file_path.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(
+                f"Item IDs file '{file_path.name}' is not valid UTF-8: {exc}"
+            ) from exc
+
+        if not raw_text.strip():
+            raise ValueError(f"Item IDs file '{file_path.name}' is empty.")
+        try:
+            payload = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"Invalid JSON in item IDs file '{file_path.name}' "
+                f"(line {exc.lineno}, col {exc.colno}): {exc.msg}."
+            ) from exc
+
+        if not isinstance(payload, list):
+            raise ValueError(
+                f"JSON item IDs file '{file_path.name}' must contain a JSON list of strings, "
+                f"got {type(payload).__name__}."
+            )
+        if not payload:
+            raise ValueError(f"Item IDs file '{file_path.name}' contains no IDs.")
+        if len(payload) > MAX_ITEMS:
+            raise ValueError(
+                f"Item IDs file '{file_path.name}' has {len(payload)} IDs, "
+                f"exceeding safety cap MAX_ITEMS={MAX_ITEMS}."
+            )
+
+        for idx, raw in enumerate(payload):
+            if not isinstance(raw, str):
+                raise ValueError(
+                    f"Non-string item ID at index {idx} in '{file_path.name}': "
+                    f"expected str, got {type(raw).__name__} ({raw!r})."
+                )
+            if not raw or not raw.strip():
+                raise ValueError(
+                    f"Empty or whitespace-only item ID at index {idx} in '{file_path.name}'."
+                )
+            if raw in seen:
+                raise ValueError(
+                    f"Duplicate item ID {raw!r} at index {idx} in '{file_path.name}' "
+                    f"(first seen at {seen[raw]})."
+                )
+            seen[raw] = f"index {idx}"
+            item_ids.append(raw)
+        return item_ids
+
+    try:
+        with file_path.open("r", encoding="utf-8", newline=None) as f:
+            for line_no, raw_line in enumerate(f, start=1):
+                if len(item_ids) >= MAX_ITEMS:
+                    raise ValueError(
+                        f"Item IDs file '{file_path.name}' exceeds safety cap MAX_ITEMS={MAX_ITEMS}."
+                    )
+                item_id = raw_line.rstrip("\r\n")
+                if not item_id or not item_id.strip():
+                    raise ValueError(
+                        f"Empty or whitespace-only item ID at line {line_no} in '{file_path.name}'."
+                    )
+                if item_id in seen:
+                    raise ValueError(
+                        f"Duplicate item ID {item_id!r} at line {line_no} in '{file_path.name}' "
+                        f"(first seen at {seen[item_id]})."
+                    )
+                seen[item_id] = f"line {line_no}"
+                item_ids.append(item_id)
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"Item IDs file '{file_path.name}' is not valid UTF-8: {exc}"
+        ) from exc
+
+    if not item_ids:
+        raise ValueError(f"Item IDs file '{file_path.name}' contains no IDs.")
+
+    return item_ids
+
+
+def apply_item_ids(dataset: Dataset, item_ids: Sequence[str]) -> Dataset:
+    """Attach external item IDs to a positional Dataset.
+
+    Rejects datasets that already carry explicit IDs (to avoid silent row-order
+    misalignment) as well as count mismatches, empty/whitespace-only IDs, and
+    duplicate IDs.
+    """
+    if dataset.has_explicit_ids:
+        raise ValueError(
+            f"Input '{dataset.source}' already contains explicit item IDs; "
+            "cannot combine with --ids (omit --ids to use the input's IDs, "
+            "or use a positional input such as .npy, matrix JSON, or numeric-only CSV)."
+        )
+    if len(item_ids) != dataset.n_items:
+        raise ValueError(
+            f"Item ID count mismatch: --ids provides {len(item_ids)} IDs, "
+            f"but input '{dataset.source}' has {dataset.n_items} vectors."
+        )
+
+    validated: list[str] = []
+    seen: dict[str, int] = {}
+    for idx, item_id in enumerate(item_ids):
+        if not isinstance(item_id, str):
+            raise ValueError(
+                f"Non-string item ID at index {idx}: expected str, got {type(item_id).__name__}."
+            )
+        if not item_id or not item_id.strip():
+            raise ValueError(f"Empty or whitespace-only item ID at index {idx}.")
+        if item_id in seen:
+            raise ValueError(
+                f"Duplicate item ID {item_id!r} at index {idx} (first seen at index {seen[item_id]})."
+            )
+        seen[item_id] = idx
+        validated.append(item_id)
+
+    return Dataset(
+        item_ids=validated,
+        vectors=dataset.vectors,
+        source=dataset.source,
+        has_explicit_ids=True,
     )

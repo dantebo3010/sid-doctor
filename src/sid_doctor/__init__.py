@@ -27,7 +27,13 @@ from .clinc150 import (
     hashed_tfidf_embeddings,
     load_clinc150_catalog,
 )
-from .data import Dataset, generate_synthetic_embeddings, load_embeddings
+from .data import (
+    Dataset,
+    apply_item_ids,
+    generate_synthetic_embeddings,
+    load_embeddings,
+    load_item_ids,
+)
 from .diagnostics import DiagnosticReport, diagnose
 from .sidfiles import MAX_SID_ITEMS, SidCatalog, export_sids_jsonl, load_sids, parse_code
 from .stability import adjusted_rand_index, run_e1_experiment
@@ -67,6 +73,7 @@ __all__ = [
     "TokenizationResult",
     "__version__",
     "adjusted_rand_index",
+    "apply_item_ids",
     "audit_sids",
     "compare_sids",
     "compute_pair_retention",
@@ -77,6 +84,7 @@ __all__ = [
     "hashed_tfidf_embeddings",
     "load_clinc150_catalog",
     "load_embeddings",
+    "load_item_ids",
     "load_sids",
     "parse_code",
     "plan_codebook",

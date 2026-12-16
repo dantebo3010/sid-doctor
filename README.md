@@ -258,7 +258,7 @@ Findings
 ### Diagnose your own embeddings (JSON, CSV, or NumPy `.npy`)
 
 ```bash
-sid-doctor check --input embeddings.npy --levels 3 --codebook-size 16 --export-sids sids.jsonl
+sid-doctor check --input embeddings.npy --ids item_ids.txt --levels 3 --codebook-size 16 --export-sids sids.jsonl
 sid-doctor check --input embeddings.json --levels 3 --codebook-size 16
 sid-doctor check --input embeddings.csv --levels 4 --codebook-size 32 --report report.md
 sid-doctor check --input embeddings.json --json
@@ -267,7 +267,10 @@ sid-doctor check --input embeddings.json --json
 Supported input formats:
 - **NumPy `.npy`** (stdlib-only parser, no `numpy` required, never uses `pickle`/`eval`/`exec`; detected by `.npy` extension or `\x93NUMPY` magic bytes):
   - 2-D C-contiguous (`fortran_order=False`) numeric arrays (`float16`/`32`/`64` and signed/unsigned 8/16/32/64-bit integers, little- or big-endian, `.npy` v1.0/v2.0/v3.0).
-  - Rows are assigned sequential IDs `item_00000`, `item_00001`, ...; object/pickle, Fortran-order, complex, structured, non-2-D, non-finite, truncated/trailing-data, and over-cap arrays (`MAX_ITEMS=50,000`, `MAX_DIM=512`) are rejected.
+  - Rows are assigned sequential IDs `item_00000`, `item_00001`, ... unless `--ids PATH` is provided; object/pickle, Fortran-order, complex, structured, non-2-D, non-finite, truncated/trailing-data, and over-cap arrays (`MAX_ITEMS=50,000`, `MAX_DIM=512`) are rejected.
+- **External item IDs (`--ids PATH` on `check`)** for positional inputs (`.npy`, matrix JSON, numeric-only CSV):
+  - UTF-8 plain text (one ID per line; strips only `\r`/`\n` line endings, preserving leading/trailing spaces or tabs on non-empty IDs) or `.json` (JSON list of strings).
+  - Enforces `MAX_ITEMS=50,000` and rejects empty/whitespace-only IDs, duplicates, non-string JSON entries, count mismatches, and inputs that already carry explicit IDs (rejecting conflicts avoids silent row-order misalignment, especially for JSON object maps).
 - **JSON**:
   - List of objects: `[{"id": "doc-1", "embedding": [0.1, 0.2, ...]}, ...]` (`vector` or `values` keys also accepted)
   - Object map: `{"doc-1": [0.1, 0.2, ...], ...}`
@@ -277,11 +280,11 @@ Supported input formats:
 
 ### Export semantic IDs for `audit` and `compare` (`--export-sids`)
 
-Pass `--export-sids PATH` (`.jsonl` or `.ndjson`) to `check`, `demo`, or `clinc150` to write JSONL (`{"id": "...", "sid": [c0, c1, ...]}`) containing **base semantic IDs (pre-suffix, length `L`, excluding the disambiguation suffix)** so `sid-doctor audit` can inspect pre-suffix collisions directly and `sid-doctor compare` can compare assignments across seeds or runs:
+Pass `--export-sids PATH` (`.jsonl` or `.ndjson`) to `check`, `demo`, or `clinc150` to write JSONL (`{"id": "...", "sid": [c0, c1, ...]}`) containing **base semantic IDs (pre-suffix, length `L`, excluding the disambiguation suffix)** so `sid-doctor audit` can inspect pre-suffix collisions directly and `sid-doctor compare` can compare assignments across seeds or runs (pair with `--ids PATH` on `check` so positional inputs like `.npy` carry real item IDs):
 
 ```bash
-sid-doctor check --input embeddings.npy --levels 3 --codebook-size 16 --seed 42 --export-sids sids_42.jsonl
-sid-doctor check --input embeddings.npy --levels 3 --codebook-size 16 --seed 43 --export-sids sids_43.jsonl
+sid-doctor check --input embeddings.npy --ids item_ids.txt --levels 3 --codebook-size 16 --seed 42 --export-sids sids_42.jsonl
+sid-doctor check --input embeddings.npy --ids item_ids.txt --levels 3 --codebook-size 16 --seed 43 --export-sids sids_43.jsonl
 sid-doctor audit sids_42.jsonl --codebook-size 16
 sid-doctor compare sids_42.jsonl sids_43.jsonl
 ```

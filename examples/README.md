@@ -146,12 +146,18 @@ PYTHONPATH=src python3 -m sid_doctor check \
 
 Both commands produce `Health Score: 95.0/100 (Grade A)`, `0.00%` pre-suffix collisions, `100.00%` codebook utilization, and `0.00%` trie-constrained invalid IDs (vs. `49.20%` uniform unconstrained). Clean up with `rm -f /tmp/sid_doctor_sample.json /tmp/sid_doctor_sample.csv`.
 
-### Copy-Paste `.npy` -> `--export-sids` -> `audit` / `compare` Round-Trip
+**External item IDs (`--ids PATH` on `check`)** — attach real item IDs to positional inputs (`.npy`, matrix JSON, numeric-only CSV):
+
+- **Plain text** (any extension other than `.json`, e.g., `.txt`, `.ids`): UTF-8, one ID per line. Only `\r`/`\n` line endings are stripped; leading/trailing spaces or tabs on non-empty IDs are preserved.
+- **JSON** (`.json`): UTF-8 JSON list of strings (e.g., `["sku-0000", "sku-0001"]`). Non-string entries are rejected.
+- **Validation & conflict behavior:** enforces `MAX_ITEMS=50,000`, rejects empty/whitespace-only IDs, duplicates, and count mismatches before running RK-Means, and rejects combining `--ids` with inputs that already carry explicit IDs (JSON dict map, JSON object list with `"id"`, CSV with an ID column) to prevent silent row-order misalignment.
+
+### Copy-Paste `.npy` + `--ids` -> `--export-sids` -> `audit` / `compare` Round-Trip
 
 `--export-sids PATH` (available on `check`, `demo`, and `clinc150`; requires a `.jsonl` or `.ndjson` extension; overwrites `PATH` like `--report`/`--svg`) writes JSONL (`{"id": "...", "sid": [c0, ...]}`) containing **base semantic IDs (pre-suffix, length `L`, excluding the disambiguation suffix)** so `audit` sees pre-suffix collisions directly and `compare` compares base partitions across seeds.
 
 ```bash
-# Generate a tiny 24x4 float32 .npy file using only the Python stdlib (no numpy needed):
+# Generate a tiny 24x4 float32 .npy file and a matching item-IDs file using only the Python stdlib:
 python3 - <<'EOF'
 import random, struct
 rng = random.Random(0)
@@ -161,24 +167,31 @@ payload = struct.pack(f"<{len(rows) * 4}f", *[v for r in rows for v in r])
 hdr = f"{{'descr': '<f4', 'fortran_order': False, 'shape': ({len(rows)}, 4), }}".encode("latin-1")
 hdr += b" " * ((64 - ((10 + len(hdr) + 1) % 64)) % 64) + b"\n"
 open("/tmp/sid_doctor_sample.npy", "wb").write(b"\x93NUMPY\x01\x00" + struct.pack("<H", len(hdr)) + hdr + payload)
+open("/tmp/sid_doctor_ids.txt", "w", encoding="utf-8").write("\n".join(f"sku-{i:04d}" for i in range(len(rows))) + "\n")
 EOF
 
-# Run check on the .npy file with two seeds and export base SIDs as JSONL:
+# Run check on the .npy file with real item IDs across two seeds and export base SIDs as JSONL:
 PYTHONPATH=src python3 -m sid_doctor check \
-  --input /tmp/sid_doctor_sample.npy --levels 2 --codebook-size 4 --seed 42 \
+  --input /tmp/sid_doctor_sample.npy --ids /tmp/sid_doctor_ids.txt \
+  --levels 2 --codebook-size 4 --seed 42 \
   --export-sids /tmp/sid_doctor_s42.jsonl
 PYTHONPATH=src python3 -m sid_doctor check \
-  --input /tmp/sid_doctor_sample.npy --levels 2 --codebook-size 4 --seed 43 \
+  --input /tmp/sid_doctor_sample.npy --ids /tmp/sid_doctor_ids.txt \
+  --levels 2 --codebook-size 4 --seed 43 \
   --export-sids /tmp/sid_doctor_s43.jsonl
+
+# Inspect the first 3 exported JSONL records (real SKU IDs, base length L=2):
+head -n 3 /tmp/sid_doctor_s42.jsonl
 
 # Audit seed 42's exported base SIDs (exact metrics) and compare seed 42 vs. seed 43:
 PYTHONPATH=src python3 -m sid_doctor audit /tmp/sid_doctor_s42.jsonl --codebook-size 4
 PYTHONPATH=src python3 -m sid_doctor compare /tmp/sid_doctor_s42.jsonl /tmp/sid_doctor_s43.jsonl
 
-rm -f /tmp/sid_doctor_sample.npy /tmp/sid_doctor_s42.jsonl /tmp/sid_doctor_s43.jsonl
+rm -f /tmp/sid_doctor_sample.npy /tmp/sid_doctor_ids.txt /tmp/sid_doctor_s42.jsonl /tmp/sid_doctor_s43.jsonl
 ```
 
 Measured output highlights from the commands above:
+- `head -n 3 /tmp/sid_doctor_s42.jsonl`: `{"id": "sku-0000", "sid": [0, 3]}`, `{"id": "sku-0001", "sid": [2, 1]}`, `{"id": "sku-0002", "sid": [1, 1]}`.
 - `check` (`seed=42`): `Health Score: 66.6/100 (Grade C)`, `50.00%` pre-suffix collisions (`12/24` dupes, max bucket `3`); `check` (`seed=43`): `Health Score: 75.9/100 (Grade B)`, `37.50%` pre-suffix collisions (`9/24` dupes, max bucket `3`).
 - `audit /tmp/sid_doctor_s42.jsonl --codebook-size 4`: `12/24` unique base codes, `50.00%` pre-suffix collision rate (`19/24` [`79.17%`] items in colliding buckets, max bucket `3`, min suffix alphabet `3`), `75.0000%` exact catalog coverage (`12/16`), `25.0000%` exact uniform unconstrained invalid rate vs. `0.00%` trie-constrained.
 - `compare /tmp/sid_doctor_s42.jsonl /tmp/sid_doctor_s43.jsonl`: `24` common items, `Prefix length 1 ARI = +1.0000` (`50.00%` exact prefix-1 match), `Full-code ARI (L=2) = +0.5731` (`20.83%` exact full-code match), `Full-code pair retention: before=17, after=10, both=8 | P=0.8000, R=0.4706, F1=0.5926`.
