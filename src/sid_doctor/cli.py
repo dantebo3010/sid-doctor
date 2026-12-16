@@ -59,8 +59,48 @@ from .report import (
     format_trie_terminal,
 )
 from .sidfiles import export_sids_jsonl, load_sids, validate_export_sids_path
-from .tokenizer import RKMeansTokenizer, TokenizationResult
+from .tokenizer import ProductQuantizationTokenizer, RKMeansTokenizer, TokenizationResult
 from .trie import export_trie_file
+
+CLI_TOKENIZERS: tuple[str, ...] = ("rkmeans", "pq")
+
+
+def _validate_tokenizer_args(tokenizer: str, balanced: bool) -> None:
+    if tokenizer not in CLI_TOKENIZERS:
+        raise ValueError(
+            f"Unsupported tokenizer {tokenizer!r}; expected one of: {', '.join(CLI_TOKENIZERS)}."
+        )
+    if balanced and tokenizer == "pq":
+        raise ValueError(
+            "--balanced is only supported with --tokenizer rkmeans "
+            "(ProductQuantizationTokenizer does not support balanced assignment)."
+        )
+
+
+def _build_tokenizer(
+    *,
+    tokenizer: str,
+    levels: int,
+    codebook_size: int,
+    max_iter: int,
+    seed: int,
+    balanced: bool,
+) -> RKMeansTokenizer | ProductQuantizationTokenizer:
+    _validate_tokenizer_args(tokenizer, balanced)
+    if tokenizer == "pq":
+        return ProductQuantizationTokenizer(
+            levels=levels,
+            codebook_size=codebook_size,
+            max_iter=max_iter,
+            seed=seed,
+        )
+    return RKMeansTokenizer(
+        levels=levels,
+        codebook_size=codebook_size,
+        max_iter=max_iter,
+        seed=seed,
+        balanced=balanced,
+    )
 
 
 def _run_pipeline(
@@ -79,7 +119,9 @@ def _run_pipeline(
     seed: int,
     external_ids: Sequence[str] | None = None,
     balanced: bool = False,
+    tokenizer: str = "rkmeans",
 ) -> tuple[DiagnosticReport, TokenizationResult]:
+    _validate_tokenizer_args(tokenizer, balanced)
     t0 = time.perf_counter()
     if input_path is not None:
         dataset = load_embeddings(input_path)
@@ -95,14 +137,15 @@ def _run_pipeline(
     if external_ids is not None:
         dataset = apply_item_ids(dataset, external_ids)
 
-    tokenizer = RKMeansTokenizer(
+    tok = _build_tokenizer(
+        tokenizer=tokenizer,
         levels=levels,
         codebook_size=codebook_size,
         max_iter=max_iter,
         seed=seed,
         balanced=balanced,
     )
-    tok_result = tokenizer.fit_transform(dataset)
+    tok_result = tok.fit_transform(dataset)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
     report = diagnose(
@@ -130,7 +173,9 @@ def _run_clinc150_pipeline(
     input_path: str | None,
     offline: bool,
     balanced: bool = False,
+    tokenizer: str = "rkmeans",
 ) -> tuple[DiagnosticReport, TokenizationResult]:
+    _validate_tokenizer_args(tokenizer, balanced)
     t0 = time.perf_counter()
     catalog = load_clinc150_catalog(
         split=split,
@@ -140,14 +185,15 @@ def _run_clinc150_pipeline(
         input_path=input_path,
         offline=offline,
     )
-    tokenizer = RKMeansTokenizer(
+    tok = _build_tokenizer(
+        tokenizer=tokenizer,
         levels=levels,
         codebook_size=codebook_size,
         max_iter=max_iter,
         seed=seed,
         balanced=balanced,
     )
-    tok_result = tokenizer.fit_transform(catalog.dataset)
+    tok_result = tok.fit_transform(catalog.dataset)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
     metadata = catalog.provenance.to_dict()
@@ -158,6 +204,7 @@ def _run_clinc150_pipeline(
         "levels": levels,
         "codebook_size": codebook_size,
         "max_iter": max_iter,
+        "tokenizer": tokenizer,
         "balanced": balanced,
         "samples": samples,
         "temperature": temperature,
@@ -189,7 +236,9 @@ def _run_banking77_pipeline(
     input_path: str | None,
     offline: bool,
     balanced: bool = False,
+    tokenizer: str = "rkmeans",
 ) -> tuple[DiagnosticReport, TokenizationResult]:
+    _validate_tokenizer_args(tokenizer, balanced)
     t0 = time.perf_counter()
     split = "test"
     catalog = load_banking77_catalog(
@@ -200,14 +249,15 @@ def _run_banking77_pipeline(
         input_path=input_path,
         offline=offline,
     )
-    tokenizer = RKMeansTokenizer(
+    tok = _build_tokenizer(
+        tokenizer=tokenizer,
         levels=levels,
         codebook_size=codebook_size,
         max_iter=max_iter,
         seed=seed,
         balanced=balanced,
     )
-    tok_result = tokenizer.fit_transform(catalog.dataset)
+    tok_result = tok.fit_transform(catalog.dataset)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
     metadata = catalog.provenance.to_dict()
@@ -218,6 +268,7 @@ def _run_banking77_pipeline(
         "levels": levels,
         "codebook_size": codebook_size,
         "max_iter": max_iter,
+        "tokenizer": tokenizer,
         "balanced": balanced,
         "samples": samples,
         "temperature": temperature,
@@ -345,6 +396,21 @@ def _emit_output(
         if gate_evaluation is not None:
             print("")
             print(format_gates_terminal(gate_evaluation))
+
+
+def _add_tokenizer_arg(subparser: argparse.ArgumentParser) -> None:
+    """Attach opt-in --tokenizer flag to an embedding diagnostic command."""
+    subparser.add_argument(
+        "--tokenizer",
+        choices=CLI_TOKENIZERS,
+        default="rkmeans",
+        help=(
+            "Semantic ID tokenizer: 'rkmeans' (default; coarse-to-fine Residual K-Means) "
+            "or 'pq' (Product Quantization over independent contiguous subspaces, NOT "
+            "coarse-to-fine residual prefixes; incompatible with --balanced; "
+            "diagnostics only, no downstream quality claim)."
+        ),
+    )
 
 
 def _add_diagnostic_gate_args(subparser: argparse.ArgumentParser) -> None:
@@ -508,12 +574,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run a fast CPU-only synthetic semantic ID health check.",
     )
     demo.add_argument("--seed", type=int, default=42, help="Random seed (default: 42).")
+    _add_tokenizer_arg(demo)
     demo.add_argument(
         "--balanced",
         action="store_true",
         help=(
             "Use greedy capacity-constrained assignment (caps cluster size at "
-            "ceil(n/k) per RK-Means level; default: off)."
+            "ceil(n/k) per RK-Means level; RK-Means only, incompatible with "
+            "--tokenizer pq; default: off)."
         ),
     )
     demo.add_argument("--json", action="store_true", help="Output diagnostics as JSON.")
@@ -595,7 +663,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Zipf-like cluster popularity skew >= 0 (default: 0.0).",
     )
     check.add_argument(
-        "--levels", type=int, default=3, help="Number of RK-Means levels (default: 3)."
+        "--levels",
+        type=int,
+        default=3,
+        help="Number of quantization levels / PQ subspaces (default: 3).",
     )
     check.add_argument(
         "--codebook-size",
@@ -609,12 +680,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=20,
         help="Max Lloyd iterations per level (default: 20).",
     )
+    _add_tokenizer_arg(check)
     check.add_argument(
         "--balanced",
         action="store_true",
         help=(
             "Use greedy capacity-constrained assignment (caps cluster size at "
-            "ceil(n/k) per RK-Means level; default: off)."
+            "ceil(n/k) per RK-Means level; RK-Means only, incompatible with "
+            "--tokenizer pq; default: off)."
         ),
     )
     check.add_argument(
@@ -680,7 +753,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Use word unigrams only instead of unigrams + bigrams.",
     )
     clinc.add_argument(
-        "--levels", type=int, default=3, help="Number of RK-Means levels (default: 3)."
+        "--levels",
+        type=int,
+        default=3,
+        help="Number of quantization levels / PQ subspaces (default: 3).",
     )
     clinc.add_argument(
         "--codebook-size",
@@ -694,12 +770,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=20,
         help="Max Lloyd iterations per level (default: 20).",
     )
+    _add_tokenizer_arg(clinc)
     clinc.add_argument(
         "--balanced",
         action="store_true",
         help=(
             "Use greedy capacity-constrained assignment (caps cluster size at "
-            "ceil(n/k) per RK-Means level; default: off)."
+            "ceil(n/k) per RK-Means level; RK-Means only, incompatible with "
+            "--tokenizer pq; default: off)."
         ),
     )
     clinc.add_argument(
@@ -782,7 +860,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Use word unigrams only instead of unigrams + bigrams.",
     )
     banking.add_argument(
-        "--levels", type=int, default=3, help="Number of RK-Means levels (default: 3)."
+        "--levels",
+        type=int,
+        default=3,
+        help="Number of quantization levels / PQ subspaces (default: 3).",
     )
     banking.add_argument(
         "--codebook-size",
@@ -796,12 +877,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=20,
         help="Max Lloyd iterations per level (default: 20).",
     )
+    _add_tokenizer_arg(banking)
     banking.add_argument(
         "--balanced",
         action="store_true",
         help=(
             "Use greedy capacity-constrained assignment (caps cluster size at "
-            "ceil(n/k) per RK-Means level; default: off)."
+            "ceil(n/k) per RK-Means level; RK-Means only, incompatible with "
+            "--tokenizer pq; default: off)."
         ),
     )
     banking.add_argument(
@@ -1226,6 +1309,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         if args.command == "demo":
+            _validate_tokenizer_args(args.tokenizer, args.balanced)
             gate_specs = build_diagnostic_gates(
                 max_collision_rate=args.max_collision_rate,
                 min_health_score=args.min_health_score,
@@ -1247,6 +1331,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 temperature=0.7,
                 seed=args.seed,
                 balanced=args.balanced,
+                tokenizer=args.tokenizer,
             )
             gate_eval = evaluate_gates(report, gate_specs) if gate_specs else None
             _emit_output(
@@ -1261,6 +1346,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0 if (gate_eval is None or gate_eval.passed) else GATE_FAILURE_EXIT_CODE
 
         if args.command == "check":
+            _validate_tokenizer_args(args.tokenizer, args.balanced)
             gate_specs = build_diagnostic_gates(
                 max_collision_rate=args.max_collision_rate,
                 min_health_score=args.min_health_score,
@@ -1293,6 +1379,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 seed=args.seed,
                 external_ids=external_ids,
                 balanced=args.balanced,
+                tokenizer=args.tokenizer,
             )
             gate_eval = evaluate_gates(report, gate_specs) if gate_specs else None
             _emit_output(
@@ -1307,6 +1394,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0 if (gate_eval is None or gate_eval.passed) else GATE_FAILURE_EXIT_CODE
 
         if args.command == "clinc150":
+            _validate_tokenizer_args(args.tokenizer, args.balanced)
             gate_specs = build_diagnostic_gates(
                 max_collision_rate=args.max_collision_rate,
                 min_health_score=args.min_health_score,
@@ -1328,6 +1416,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 input_path=args.input,
                 offline=args.offline,
                 balanced=args.balanced,
+                tokenizer=args.tokenizer,
             )
             gate_eval = evaluate_gates(report, gate_specs) if gate_specs else None
             _emit_output(
@@ -1342,6 +1431,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0 if (gate_eval is None or gate_eval.passed) else GATE_FAILURE_EXIT_CODE
 
         if args.command == "banking77":
+            _validate_tokenizer_args(args.tokenizer, args.balanced)
             gate_specs = build_diagnostic_gates(
                 max_collision_rate=args.max_collision_rate,
                 min_health_score=args.min_health_score,
@@ -1362,6 +1452,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 input_path=args.input,
                 offline=args.offline,
                 balanced=args.balanced,
+                tokenizer=args.tokenizer,
             )
             gate_eval = evaluate_gates(report, gate_specs) if gate_specs else None
             _emit_output(

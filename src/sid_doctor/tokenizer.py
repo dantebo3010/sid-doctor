@@ -22,6 +22,7 @@ class TokenizationResult:
     codebook_size: int
     source: str
     balanced: bool = False
+    tokenizer: str = "rkmeans"
 
     @property
     def n_items(self) -> int:
@@ -277,6 +278,7 @@ class RKMeansTokenizer:
             codebook_size=self.codebook_size,
             source=dataset.source,
             balanced=self.balanced,
+            tokenizer="rkmeans",
         )
 
 
@@ -350,6 +352,7 @@ class ProductQuantizationTokenizer:
             levels=self.levels,
             codebook_size=self.codebook_size,
             source=dataset.source,
+            tokenizer="pq",
         )
 
 
@@ -394,4 +397,5 @@ class RandomCodeTokenizer:
             levels=self.levels,
             codebook_size=self.codebook_size,
             source=dataset.source,
+            tokenizer="random",
         )

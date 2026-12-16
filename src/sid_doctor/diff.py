@@ -103,6 +103,7 @@ class LoadedDiagnosticReport:
     runtime_ms: float | None = None
     metadata: dict[str, Any] | None = None
     balanced: bool | None = None
+    tokenizer: str | None = None
 
 
 @dataclass(frozen=True)
@@ -119,6 +120,7 @@ class ReportMetadataSummary:
     decoding_temperature: float
     health_grade: str
     runtime_ms: float | None
+    tokenizer: str | None = None
 
 
 @dataclass(frozen=True)
@@ -417,6 +419,14 @@ def validate_report_dict(
             )
         balanced = raw["balanced"]
 
+    tokenizer: str | None = None
+    if "tokenizer" in raw and raw["tokenizer"] is not None:
+        tokenizer = _validate_str(raw["tokenizer"], "tokenizer", source_label)
+        if not tokenizer.strip():
+            raise ValueError(
+                f"Invalid report '{source_label}': field 'tokenizer' must be a non-empty string."
+            )
+
     metadata: dict[str, Any] | None = None
     if "metadata" in raw and raw["metadata"] is not None:
         if not isinstance(raw["metadata"], dict):
@@ -463,6 +473,7 @@ def validate_report_dict(
         runtime_ms=runtime_ms,
         metadata=metadata,
         balanced=balanced,
+        tokenizer=tokenizer,
     )
 
 
@@ -498,6 +509,12 @@ def _format_balanced_value(val: bool | None) -> str:
     return "True" if val else "False"
 
 
+def _format_tokenizer_value(val: str | None) -> str:
+    if val is None:
+        return "unspecified (older report)"
+    return repr(val)
+
+
 def _build_config_warnings(
     before: LoadedDiagnosticReport,
     after: LoadedDiagnosticReport,
@@ -506,6 +523,12 @@ def _build_config_warnings(
     if before.source != after.source:
         warnings.append(
             f"source differs (before={before.source!r}, after={after.source!r}); "
+            "deltas may not be apples-to-apples."
+        )
+    if before.tokenizer != after.tokenizer:
+        warnings.append(
+            f"tokenizer differs (before={_format_tokenizer_value(before.tokenizer)}, "
+            f"after={_format_tokenizer_value(after.tokenizer)}); "
             "deltas may not be apples-to-apples."
         )
     if before.n_items != after.n_items:
@@ -624,6 +647,7 @@ def diff_reports(
         decoding_temperature=before.decoding_temperature,
         health_grade=before.health_grade,
         runtime_ms=before.runtime_ms,
+        tokenizer=before.tokenizer,
     )
     after_summary = ReportMetadataSummary(
         path=after.path,
@@ -636,6 +660,7 @@ def diff_reports(
         decoding_temperature=after.decoding_temperature,
         health_grade=after.health_grade,
         runtime_ms=after.runtime_ms,
+        tokenizer=after.tokenizer,
     )
 
     return DiffReport(

@@ -403,6 +403,18 @@ PYTHONPATH=src python3 -m sid_doctor check --input embeddings.npy --levels 3 --c
 - **Honest caveats:** Per-level capacity caps bound **per-level** cluster size only. Balanced assignment does **not** guarantee unique full semantic IDs (tokens across levels can still combine into collisions), does **not** guarantee better reconstruction (expect an MSE trade-off), and makes **no** downstream Recall/MRR/NDCG/quality claim.
 - **Measured synthetic CPU comparison** (`PYTHONPATH=src python3 -m sid_doctor demo --seed 42` vs. `demo --seed 42 --balanced`; synthetic Gaussians, `300` items, `16` dims, `8` clusters, `skew=0.9`, `L=3`, `K=12`, `max_iter=20`, `seed=42`, `500` samples, `temp=0.7`): `--balanced` lowered L0 prefix imbalance from `2.04x` (`3.36/3.58` bits) to `1.00x` (`3.58/3.58` bits, cap `25` per cluster), while pre-suffix collisions rose from `10.67%` (`32/300`, max bucket `3`) to `21.67%` (`65/300`, max bucket `9`), final MSE rose from `1.6016` to `3.1508`, and Health Score moved from `81.7` to `75.7`.
 
+### Opt-in Product Quantization tokenizer (`--tokenizer pq`)
+
+`demo`, `check`, `clinc150`, and `banking77` default to `--tokenizer rkmeans` (Residual K-Means) and accept `--tokenizer pq` to run `ProductQuantizationTokenizer`:
+
+```bash
+PYTHONPATH=src python3 -m sid_doctor demo --seed 42 --tokenizer pq
+PYTHONPATH=src python3 -m sid_doctor check --input embeddings.npy --levels 3 --codebook-size 16 --tokenizer pq
+```
+
+- **Semantics & caveats:** PQ partitions embedding dimensions into `L` independent contiguous subspaces (`subspace_slices(dim, levels)`) and runs Lloyd's k-means independently on each subspace. PQ codes are **not** coarse-to-fine residual prefixes, so level-0 imbalance/entropy and per-level MSE reflect subspace-0 / cumulative subspace quantization rather than a coarse-to-fine hierarchy. `--balanced` is RK-Means only (`--balanced` + `--tokenizer pq` is rejected before loading data). Diagnostics only—no claim that either tokenizer is better downstream.
+- **Measured synthetic CPU comparison** (`demo --seed 42` [`rkmeans`] vs. `demo --seed 42 --tokenizer pq` [`pq`]; synthetic Gaussians, `300` items, `16` dims, `8` clusters, `skew=0.9`, `L=3`, `K=12`, `seed=42`, `500` samples, `temp=0.7`): `pq` had `81.33%` pre-suffix collisions (`244/300`, max bucket `23`) vs. `10.67%` (`32/300`, max bucket `3`) for `rkmeans`; L0 imbalance `1.67x` (`3.49/3.58` bits) vs. `2.04x` (`3.36/3.58` bits); final MSE `2.7684` (`89.1%` drop) vs. `1.6016` (`93.7%` drop); trie-constrained invalid rate `0.00%` for both; heuristic Health Score `57.6` vs. `81.7`.
+
 ### Diff two diagnostic JSON reports (`diff`)
 
 Compare two saved `--json` `DiagnosticReport` files from `demo`, `check`, `clinc150`, or `banking77` (distinct from `compare`, which compares pre-computed SID files):
@@ -415,7 +427,7 @@ PYTHONPATH=src python3 -m sid_doctor diff /tmp/before.json /tmp/after.json --rep
 ```
 
 - **What it reports:** strictly validates both JSON files and computes exact `after - before` deltas for scalar metrics, per-level lists (marked non-comparable if `levels` differ), and heuristic `score_breakdown` penalties, with ASCII, `--json`, and `--report PATH` (Markdown, `-` for stdout) outputs.
-- **Config-change warnings & caveats:** warns when `source`, `n_items`, `levels`, `codebook_size`, `balanced`, `decoding_samples`, or `decoding_temperature` differ across runs, and notes that sampled invalid-ID rates depend on `decoding_samples`, `decoding_temperature`, and RNG seed.
+- **Config-change warnings & caveats:** warns when `source`, `tokenizer`, `n_items`, `levels`, `codebook_size`, `balanced`, `decoding_samples`, or `decoding_temperature` differ across runs, and notes that sampled invalid-ID rates depend on `decoding_samples`, `decoding_temperature`, and RNG seed.
 - **Honesty:** reports numeric deltas only—no better/worse verdict, `health_score` is the existing `sid-doctor` heuristic summary only, and no downstream retrieval quality (Recall/NDCG/MRR) is claimed.
 
 ### Collision-corrected evaluation (`evaluate`)

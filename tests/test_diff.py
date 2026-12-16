@@ -193,6 +193,9 @@ class TestDiffValidation(unittest.TestCase):
             ("score_breakdown_non_str_key", {"score_breakdown": {1: 2.0}}),
             ("balanced_int", {"balanced": 1}),
             ("balanced_str", {"balanced": "true"}),
+            ("tokenizer_int", {"tokenizer": 123}),
+            ("tokenizer_bool", {"tokenizer": True}),
+            ("tokenizer_empty", {"tokenizer": "   "}),
             ("metadata_list", {"metadata": ["not", "an", "object"]}),
         ]
         for name, override in cases:
@@ -439,6 +442,38 @@ class TestDiffComputation(unittest.TestCase):
         self.assertIn("balanced differs", diff_mixed.warnings[0])
         self.assertIn("unspecified (older report)", diff_mixed.warnings[0])
 
+    def test_tokenizer_diff_warning_and_older_report_compat(self) -> None:
+        rk = validate_report_dict(_sample_report_dict(tokenizer="rkmeans"), source_label="rk.json")
+        pq = validate_report_dict(_sample_report_dict(tokenizer="pq"), source_label="pq.json")
+        diff_rk_pq = diff_reports(rk, pq)
+        self.assertEqual(len(diff_rk_pq.warnings), 1)
+        self.assertIn("tokenizer differs", diff_rk_pq.warnings[0])
+        self.assertIn("before='rkmeans'", diff_rk_pq.warnings[0])
+        self.assertIn("after='pq'", diff_rk_pq.warnings[0])
+        self.assertEqual(diff_rk_pq.before.tokenizer, "rkmeans")
+        self.assertEqual(diff_rk_pq.after.tokenizer, "pq")
+
+        term = format_diff_terminal(diff_rk_pq)
+        md = format_diff_markdown(diff_rk_pq)
+        self.assertIn("tokenizer=rkmeans", term)
+        self.assertIn("tokenizer=pq", term)
+        self.assertIn("tokenizer: rkmeans", md)
+        self.assertIn("tokenizer: pq", md)
+
+        # Older report missing tokenizer still diffs cleanly
+        older_raw = _sample_report_dict()
+        older_raw.pop("tokenizer", None)
+        older = validate_report_dict(older_raw, source_label="old.json")
+        self.assertIsNone(older.tokenizer)
+        diff_old_vs_old = diff_reports(older, validate_report_dict(copy.deepcopy(older_raw), source_label="old2.json"))
+        self.assertEqual(diff_old_vs_old.warnings, [])
+        self.assertIn("tokenizer=unspecified", format_diff_terminal(diff_old_vs_old))
+
+        diff_old_vs_pq = diff_reports(older, pq)
+        self.assertEqual(len(diff_old_vs_pq.warnings), 1)
+        self.assertIn("tokenizer differs", diff_old_vs_pq.warnings[0])
+        self.assertIn("unspecified (older report)", diff_old_vs_pq.warnings[0])
+
 
 class TestDiffCLI(unittest.TestCase):
     def _write_demo_json(self, path: Path, extra_args: list[str]) -> None:
@@ -506,6 +541,22 @@ class TestDiffCLI(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(err, "")
             self.assertIn("# sid-doctor Diagnostic Report Diff", out)
+
+    def test_cli_diff_pq_vs_rkmeans_warns(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            rk_path = tmp_dir / "rk.json"
+            pq_path = tmp_dir / "pq.json"
+            self._write_demo_json(rk_path, ["--seed", "42"])
+            self._write_demo_json(pq_path, ["--seed", "42", "--tokenizer", "pq"])
+
+            code, out, err = _run_cli(["diff", str(rk_path), str(pq_path), "--json"])
+            self.assertEqual(code, 0)
+            self.assertEqual(err, "")
+            data = json.loads(out)
+            self.assertEqual(data["before"]["tokenizer"], "rkmeans")
+            self.assertEqual(data["after"]["tokenizer"], "pq")
+            self.assertTrue(any("tokenizer differs" in w for w in data["warnings"]))
 
     def test_cli_diff_bad_input_clean_nonzero_exit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

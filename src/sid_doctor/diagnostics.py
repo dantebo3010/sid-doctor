@@ -68,6 +68,7 @@ class DiagnosticReport:
     runtime_ms: float = 0.0
     metadata: dict[str, Any] | None = None
     balanced: bool = False
+    tokenizer: str = "rkmeans"
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -148,6 +149,7 @@ def _generate_findings(
     unconstrained_temp_invalid_rate: float,
     trie_constrained_invalid_rate: float,
     temperature: float,
+    tokenizer: str = "rkmeans",
 ) -> list[str]:
     findings: list[str] = []
 
@@ -208,6 +210,14 @@ def _generate_findings(
         f"{trie_constrained_invalid_rate * 100:.1f}% invalid IDs "
         f"(catalog covers {catalog_coverage * 100:.2f}% of ID space)."
     )
+
+    if tokenizer == "pq":
+        findings.append(
+            "Tokenizer is Product Quantization (pq): codes come from independent contiguous "
+            "subspaces rather than coarse-to-fine residual prefixes, so level-0 imbalance/entropy "
+            "and per-level MSE reflect subspace 0 / cumulative subspace quantization rather than "
+            "a coarse-to-fine hierarchy (diagnostics only; no downstream quality claim)."
+        )
 
     return findings
 
@@ -348,6 +358,7 @@ def diagnose(
         unconstrained_temp_invalid_rate=unconstrained_temp_invalid_rate,
         trie_constrained_invalid_rate=trie_constrained_invalid_rate,
         temperature=temperature,
+        tokenizer=result.tokenizer,
     )
 
     return DiagnosticReport(
@@ -386,4 +397,5 @@ def diagnose(
         runtime_ms=round(runtime_ms, 2),
         metadata=metadata,
         balanced=result.balanced,
+        tokenizer=result.tokenizer,
     )

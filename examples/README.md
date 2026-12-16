@@ -30,6 +30,19 @@ Measured synthetic CPU highlights (`300` items, `16` dims, `8` clusters, `skew=0
 - **Health Score:** `75.7/100 (Grade B)` (vs. `81.7/100` unbalanced)
 - **Caveat:** Per-level balancing bounds cluster size per level only; it does **not** guarantee unique full semantic IDs or better reconstruction (expect an MSE trade-off), and carries no downstream Recall/MRR/quality claim.
 
+Compare against opt-in Product Quantization (`--tokenizer pq`, available on `demo`, `check`, `clinc150`, and `banking77`; default `rkmeans`; incompatible with `--balanced`):
+
+```bash
+PYTHONPATH=src python3 -m sid_doctor demo --seed 42 --tokenizer pq
+```
+
+Measured synthetic CPU highlights (`300` items, `16` dims, `8` clusters, `skew=0.9`, `L=3`, `K=12`, `max_iter=20`, `seed=42`, `500` samples, `temp=0.7`):
+- **Pre-suffix collision rate:** `81.33%` (`244/300` dupes, max bucket `23`; vs. `10.67%` for `rkmeans`)
+- **L0 (subspace-0) imbalance:** `1.67x` (`3.49 / 3.58` bits; vs. `2.04x` for `rkmeans`)
+- **Final MSE:** `2.7684` (`89.1%` drop; vs. `1.6016` / `93.7%` drop for `rkmeans`)
+- **Health Score:** `57.6/100 (Grade C)` (vs. `81.7/100` for `rkmeans`); trie-constrained invalid rate `0.00%` for both
+- **Caveat:** PQ codes come from independent contiguous subspaces rather than coarse-to-fine residual prefixes, so level-0 imbalance/entropy and per-level MSE mean something different; diagnostics only, no claim either tokenizer is better downstream.
+
 ---
 
 ## 2. Plan a Codebook Size (`plan`)

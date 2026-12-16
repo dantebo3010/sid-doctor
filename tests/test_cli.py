@@ -1063,6 +1063,156 @@ class TestCLI(unittest.TestCase):
             self.assertIn("Invalid or corrupt .npz", errb)
             self.assertNotIn("Traceback", errb)
 
+    def test_tokenizer_pq_demo_check_reports_and_export_audit(self) -> None:
+        # Default demo is rkmeans and matches explicit --tokenizer rkmeans
+        c_def, out_def, err_def = _run_cli(["demo", "--seed", "42", "--json"])
+        c_rk, out_rk, err_rk = _run_cli(
+            ["demo", "--seed", "42", "--tokenizer", "rkmeans", "--json"]
+        )
+        self.assertEqual(c_def, 0)
+        self.assertEqual(c_rk, 0)
+        self.assertEqual(err_def, "")
+        self.assertEqual(err_rk, "")
+        d_def = json.loads(out_def)
+        d_rk = json.loads(out_rk)
+        self.assertEqual(d_def["tokenizer"], "rkmeans")
+        self.assertEqual(d_rk["tokenizer"], "rkmeans")
+        self.assertEqual(d_def["health_score"], d_rk["health_score"])
+        self.assertEqual(d_def["collision_count"], d_rk["collision_count"])
+
+        # PQ demo produces pq-labeled JSON, terminal, Markdown, SVG
+        with tempfile.TemporaryDirectory() as tmp:
+            md_path = Path(tmp) / "pq.md"
+            svg_path = Path(tmp) / "pq.svg"
+            c_pq, out_pq, err_pq = _run_cli(
+                [
+                    "demo",
+                    "--seed",
+                    "42",
+                    "--tokenizer",
+                    "pq",
+                    "--report",
+                    str(md_path),
+                    "--svg",
+                    str(svg_path),
+                    "--json",
+                ]
+            )
+            self.assertEqual(c_pq, 0)
+            self.assertEqual(err_pq, "")
+            d_pq = json.loads(out_pq)
+            self.assertEqual(d_pq["tokenizer"], "pq")
+            self.assertFalse(d_pq["balanced"])
+            self.assertEqual(d_pq["trie_constrained_invalid_rate"], 0.0)
+            self.assertTrue(any("independent contiguous subspaces" in f for f in d_pq["findings"]))
+
+            md_text = md_path.read_text(encoding="utf-8")
+            self.assertIn("- **Tokenizer:** `pq`", md_text)
+            self.assertIn("Product Quantization", md_text)
+
+            svg_text = svg_path.read_text(encoding="utf-8")
+            self.assertEqual(ET.fromstring(svg_text).tag, "{http://www.w3.org/2000/svg}svg")
+            self.assertIn("tokenizer=pq", svg_text)
+            self.assertIn("Product Quantization (PQ; independent subspaces)", svg_text)
+            self.assertNotIn("Residual K-Means", svg_text)
+
+            # Terminal output identifies pq
+            c_term, out_term, err_term = _run_cli(["demo", "--seed", "42", "--tokenizer", "pq"])
+            self.assertEqual(c_term, 0)
+            self.assertEqual(err_term, "")
+            self.assertIn("Tokenizer: pq", out_term)
+
+            # check --tokenizer pq + --export-sids -> audits cleanly
+            sids_path = Path(tmp) / "pq_sids.jsonl"
+            c_chk, out_chk, err_chk = _run_cli(
+                [
+                    "check",
+                    "--items",
+                    "24",
+                    "--dim",
+                    "9",
+                    "--clusters",
+                    "4",
+                    "--levels",
+                    "3",
+                    "--codebook-size",
+                    "4",
+                    "--samples",
+                    "50",
+                    "--seed",
+                    "7",
+                    "--tokenizer",
+                    "pq",
+                    "--export-sids",
+                    str(sids_path),
+                    "--json",
+                ]
+            )
+            self.assertEqual(c_chk, 0)
+            self.assertEqual(err_chk, "")
+            d_chk = json.loads(out_chk)
+            self.assertEqual(d_chk["tokenizer"], "pq")
+            self.assertTrue(sids_path.exists())
+
+            c_aud, out_aud, err_aud = _run_cli(
+                ["audit", str(sids_path), "--codebook-size", "4", "--json"]
+            )
+            self.assertEqual(c_aud, 0, msg=err_aud)
+            self.assertEqual(err_aud, "")
+            d_aud = json.loads(out_aud)
+            self.assertEqual(d_aud["n_items"], 24)
+            self.assertEqual(d_aud["levels"], 3)
+            self.assertEqual(d_aud["unique_base_codes"], d_chk["unique_base_codes"])
+            self.assertAlmostEqual(d_aud["collision_rate"], d_chk["collision_rate"])
+
+    def test_balanced_with_pq_rejected_before_io(self) -> None:
+        cases = [
+            ("demo", ["demo", "--tokenizer", "pq", "--balanced"]),
+            (
+                "check_nonexistent_input",
+                [
+                    "check",
+                    "--input",
+                    "/nonexistent/path/embeddings.npy",
+                    "--tokenizer",
+                    "pq",
+                    "--balanced",
+                ],
+            ),
+            (
+                "clinc150_nonexistent_input",
+                [
+                    "clinc150",
+                    "--offline",
+                    "--input",
+                    "/nonexistent/path/data_full.json",
+                    "--tokenizer",
+                    "pq",
+                    "--balanced",
+                ],
+            ),
+            (
+                "banking77_nonexistent_input",
+                [
+                    "banking77",
+                    "--offline",
+                    "--input",
+                    "/nonexistent/path/test.csv",
+                    "--tokenizer",
+                    "pq",
+                    "--balanced",
+                ],
+            ),
+        ]
+        for label, argv in cases:
+            with self.subTest(case=label):
+                code, out, err = _run_cli(argv)
+                self.assertEqual(code, 1)
+                self.assertEqual(out, "")
+                self.assertIn("--balanced is only supported with --tokenizer rkmeans", err)
+                self.assertNotIn("not found", err.lower())
+                self.assertNotIn("Traceback", err)
+
 
 if __name__ == "__main__":
     unittest.main()

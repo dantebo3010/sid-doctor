@@ -301,6 +301,7 @@ class TestBanking77CLIAndReports(unittest.TestCase):
                     "levels": 2,
                     "codebook_size": 4,
                     "max_iter": 10,
+                    "tokenizer": "rkmeans",
                     "balanced": False,
                     "samples": 100,
                     "temperature": 0.8,
@@ -479,6 +480,41 @@ class TestBanking77CLIAndReports(unittest.TestCase):
             self.assertIn("`balanced=True`", md)
             svg = svg_path.read_text(encoding="utf-8")
             self.assertIn("balanced (greedy)", svg)
+
+    def test_cli_banking77_tokenizer_pq_offline(self) -> None:
+        raw = _tiny_csv_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "tiny_test.csv"
+            fixture.write_bytes(raw)
+            code, out, err = _run_cli(
+                [
+                    "banking77",
+                    "--offline",
+                    "--input",
+                    str(fixture),
+                    "--dim",
+                    "16",
+                    "--levels",
+                    "2",
+                    "--codebook-size",
+                    "4",
+                    "--max-iter",
+                    "10",
+                    "--samples",
+                    "50",
+                    "--seed",
+                    "42",
+                    "--tokenizer",
+                    "pq",
+                    "--json",
+                ]
+            )
+            self.assertEqual(code, 0, msg=err)
+            self.assertEqual(err, "")
+            data = json.loads(out)
+            self.assertEqual(data["tokenizer"], "pq")
+            self.assertEqual(data["metadata"]["config"]["tokenizer"], "pq")
+            self.assertEqual(data["trie_constrained_invalid_rate"], 0.0)
 
 
 if __name__ == "__main__":

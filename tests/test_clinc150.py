@@ -335,6 +335,41 @@ class TestClinc150CLIAndReports(unittest.TestCase):
             svg = svg_path.read_text(encoding="utf-8")
             self.assertIn("balanced (greedy)", svg)
 
+    def test_cli_clinc150_tokenizer_pq_offline(self) -> None:
+        raw = _tiny_fixture_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "tiny.json"
+            fixture.write_bytes(raw)
+            code, out, err = _run_cli(
+                [
+                    "clinc150",
+                    "--offline",
+                    "--input",
+                    str(fixture),
+                    "--dim",
+                    "16",
+                    "--levels",
+                    "2",
+                    "--codebook-size",
+                    "4",
+                    "--max-iter",
+                    "10",
+                    "--samples",
+                    "50",
+                    "--seed",
+                    "42",
+                    "--tokenizer",
+                    "pq",
+                    "--json",
+                ]
+            )
+            self.assertEqual(code, 0, msg=err)
+            self.assertEqual(err, "")
+            data = json.loads(out)
+            self.assertEqual(data["tokenizer"], "pq")
+            self.assertEqual(data["metadata"]["config"]["tokenizer"], "pq")
+            self.assertEqual(data["trie_constrained_invalid_rate"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

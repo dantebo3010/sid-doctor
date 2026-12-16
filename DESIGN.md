@@ -48,6 +48,8 @@ For each level `l` in `0 .. levels - 1`:
 3. Subtract each item's assigned centroid from its residual vector to form the input for level `l + 1`, and record mean squared L2 norm (`level_mse[l]`).
 4. After all `L` levels, append a deterministic collision-disambiguation suffix token (`0, 1, 2, ...`) per unique base code so every item's `full_code` of length `L + 1` is guaranteed unique.
 
+Opt-in Product Quantization (`ProductQuantizationTokenizer`, CLI `--tokenizer pq` on `demo`, `check`, `clinc150`, `banking77`; default `rkmeans`): partitions dimensions into `L` deterministic contiguous slices via `subspace_slices(dim, levels)` and runs standard Lloyd's k-means independently on each subspace. PQ codes are independent subspace codes rather than coarse-to-fine residual prefixes, so level-0 imbalance/entropy and per-level MSE reflect subspace-0 / cumulative subspace quantization rather than a coarse-to-fine hierarchy. `--balanced` is RK-Means only and rejected before IO when combined with `--tokenizer pq`. `RandomCodeTokenizer` is not exposed in the CLI because its reconstruction MSE is undefined. Reports record `tokenizer` across terminal, JSON, Markdown, and SVG outputs, and `sid-doctor diff` handles older reports missing `tokenizer` while warning when two reports used different tokenizers.
+
 ## 3. Prefix Trie & Constrained Decoding (`trie.py`)
 
 `PrefixTrie` stores all valid `L`-token base semantic IDs in a tree of `TrieNode(children, is_terminal, count)`.

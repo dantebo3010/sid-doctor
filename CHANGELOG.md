@@ -9,6 +9,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Opt-in Product Quantization tokenizer in CLI (`--tokenizer {rkmeans,pq}` on `demo`, `check`, `clinc150`, `banking77`) (`src/sid_doctor/tokenizer.py`, `src/sid_doctor/diagnostics.py`, `src/sid_doctor/report.py`, `src/sid_doctor/diff.py`, `src/sid_doctor/cli.py`, `tests/test_cli.py`, `tests/test_diff.py`, `tests/test_clinc150.py`, `tests/test_banking77.py`)**:
+  - Exposed existing `ProductQuantizationTokenizer` via `--tokenizer pq` (default `rkmeans`, leaving default behavior and numbers unchanged; `RandomCodeTokenizer` remains unexposed in CLI).
+  - Rejects `--balanced` combined with `--tokenizer pq` with a clean CLI error before any dataset loading or file IO.
+  - Records `tokenizer` on `TokenizationResult`, `DiagnosticReport`, and `clinc150`/`banking77` `metadata["config"]`, displaying it across terminal, JSON, Markdown, and SVG reports (and noting in PQ findings/docs that PQ codes come from independent contiguous subspaces rather than coarse-to-fine residual prefixes, with no downstream quality claim).
+  - Extended `sid-doctor diff` with strict optional validation of `tokenizer` (remaining backward compatible with older reports lacking `tokenizer`), emitting a config-change warning when two reports used different tokenizers.
+
 - **Safe `.npz` archive input for embeddings and pre-computed semantic IDs (`src/sid_doctor/data.py`, `src/sid_doctor/sidfiles.py`, `src/sid_doctor/cli.py`, `tests/test_data.py`, `tests/test_sidfiles.py`, `tests/test_cli.py`)**:
   - Added stdlib-only `zipfile` + streaming `.npy` parsing for `.npz` archives (read strictly in memory, never extracted to disk; no `numpy`, never `pickle`/`eval`/`exec`, reusing `ast.literal_eval` header parsing and existing `MAX_ITEMS`/`MAX_DIM`/`MAX_SID_ITEMS` caps).
   - Archive convention: `embeddings.npy` for `load_embeddings` / `check` and `codes.npy` for `load_sids` (`audit`, `compare`, `repair`, `trie`, `evaluate`), with single-member fallback when an archive contains exactly one `.npy` member (other than `ids.npy`).

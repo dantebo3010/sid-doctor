@@ -59,6 +59,14 @@ def _metadata_repo_relpath(meta: dict[str, Any]) -> str | None:
     return None
 
 
+def _tokenizer_display_name(tokenizer: str) -> str:
+    if tokenizer == "rkmeans":
+        return "Residual K-Means (RK-Means)"
+    if tokenizer == "pq":
+        return "Product Quantization (PQ; independent contiguous subspaces)"
+    return tokenizer
+
+
 def format_terminal(report: DiagnosticReport) -> str:
     """Render a concise terminal diagnostic summary with ASCII bar visuals."""
     lines: list[str] = []
@@ -67,7 +75,7 @@ def format_terminal(report: DiagnosticReport) -> str:
     lines.append("=" * 68)
     assignment = "balanced" if report.balanced else "standard"
     lines.append(
-        f"Source: {report.source} | Items: {report.n_items} | "
+        f"Source: {report.source} | Tokenizer: {report.tokenizer} | Items: {report.n_items} | "
         f"Levels: {report.levels} | Codebook: {report.codebook_size} | "
         f"Assignment: {assignment} | Runtime: {report.runtime_ms:.1f} ms"
     )
@@ -184,6 +192,9 @@ def format_markdown(report: DiagnosticReport) -> str:
     lines.append("")
     lines.append(
         f"- **Source:** `{report.source}`"
+    )
+    lines.append(
+        f"- **Tokenizer:** `{report.tokenizer}` ({_tokenizer_display_name(report.tokenizer)})"
     )
     assignment_label = (
         "balanced (greedy, cap ceil(n/k))" if report.balanced else "standard (unbalanced)"
@@ -350,13 +361,20 @@ def format_svg(report: DiagnosticReport, title: str | None = None) -> str:
             )
         else:
             title = f"sid-doctor | {report.source} ({report.n_items:,} Items)"
+    if report.tokenizer == "pq":
+        tok_panel_name = "Unsupervised Product Quantization (PQ; independent subspaces)"
+    elif report.tokenizer == "rkmeans":
+        tok_panel_name = "Unsupervised Residual K-Means (RK-Means)"
+    else:
+        tok_panel_name = f"Unsupervised {report.tokenizer}"
     panel_subtitle = (
-        "Unsupervised Residual K-Means (RK-Means) on real text vectors"
+        f"{tok_panel_name} on real text vectors"
         if (is_clinc150 or is_banking77 or has_text_meta)
-        else "Unsupervised Residual K-Means (RK-Means)"
+        else tok_panel_name
     )
 
     subtitle_parts = [
+        f"tokenizer={report.tokenizer}",
         f"L={report.levels}",
         f"K={report.codebook_size} (space {report.id_space_size:,})",
     ]
@@ -1298,6 +1316,12 @@ def _fmt_diff_assignment(balanced: bool | None) -> str:
     return "balanced" if balanced else "standard"
 
 
+def _fmt_diff_tokenizer(tokenizer: str | None) -> str:
+    if tokenizer is None:
+        return "unspecified"
+    return tokenizer
+
+
 def _fmt_diff_value(metric: str, val: int | float) -> str:
     if metric in INT_SCALAR_METRICS or (isinstance(val, int) and not isinstance(val, bool)):
         return f"{int(val)}"
@@ -1328,13 +1352,15 @@ def format_diff_terminal(report: DiffReport) -> str:
     lines.append("=" * 78)
     lines.append(
         f"Before : {report.before.path} "
-        f"(source={report.before.source}, n={report.before.n_items}, "
+        f"(source={report.before.source}, tokenizer={_fmt_diff_tokenizer(report.before.tokenizer)}, "
+        f"n={report.before.n_items}, "
         f"L={report.before.levels}, K={report.before.codebook_size}, "
         f"assignment={_fmt_diff_assignment(report.before.balanced)})"
     )
     lines.append(
         f"After  : {report.after.path} "
-        f"(source={report.after.source}, n={report.after.n_items}, "
+        f"(source={report.after.source}, tokenizer={_fmt_diff_tokenizer(report.after.tokenizer)}, "
+        f"n={report.after.n_items}, "
         f"L={report.after.levels}, K={report.after.codebook_size}, "
         f"assignment={_fmt_diff_assignment(report.after.balanced)})"
     )
@@ -1419,14 +1445,16 @@ def format_diff_markdown(report: DiffReport) -> str:
     lines.append("")
     lines.append(
         f"- **Before:** `{report.before.path}` "
-        f"(source: `{report.before.source}`, items: {report.before.n_items:,}, "
+        f"(source: `{report.before.source}`, tokenizer: {_fmt_diff_tokenizer(report.before.tokenizer)}, "
+        f"items: {report.before.n_items:,}, "
         f"L={report.before.levels}, K={report.before.codebook_size}, "
         f"assignment: {_fmt_diff_assignment(report.before.balanced)}, "
         f"samples: {report.before.decoding_samples}, temp: {report.before.decoding_temperature:g})"
     )
     lines.append(
         f"- **After:** `{report.after.path}` "
-        f"(source: `{report.after.source}`, items: {report.after.n_items:,}, "
+        f"(source: `{report.after.source}`, tokenizer: {_fmt_diff_tokenizer(report.after.tokenizer)}, "
+        f"items: {report.after.n_items:,}, "
         f"L={report.after.levels}, K={report.after.codebook_size}, "
         f"assignment: {_fmt_diff_assignment(report.after.balanced)}, "
         f"samples: {report.after.decoding_samples}, temp: {report.after.decoding_temperature:g})"
