@@ -388,9 +388,60 @@ Measured output highlights (`synthetic`, `N=300`, `L=3`, `K=12`, `seed=42`, `500
 - **Heuristic health score & penalties:** `health_score` `81.7 -> 75.7` (`-6.0`, Grade `B -> B`); `score_breakdown` deltas: `collision_penalty` `+6.60`, `imbalance_penalty` `-2.16`, `recon_mse_penalty` `+1.22`, `invalid_id_penalty` `+0.32`, `dead_codes_penalty` `+0.00`.
 - **Honesty & sampling caveats:** `diff` reports exact numeric deltas (`after - before`) only—it issues **no better/worse verdict**, `health_score` is the existing `sid-doctor` heuristic summary only, sampled invalid-ID rates depend on `decoding_samples`, `decoding_temperature`, and RNG seed, and no downstream retrieval quality (Recall/NDCG/MRR) is claimed.
 
+---
+
+## 8. Collision-Corrected Evaluation (`evaluate`)
+
+Evaluate single-target semantic-ID retrieval predictions with a clean-room implementation of Zhang et al.'s **Collision-Corrected Evaluation (CCE)** (`arXiv:2605.25330v2`, CIKM 2026) on the tiny synthetic illustration files (`examples/sids_before.jsonl` + `examples/predictions_cce.jsonl`):
+
+```bash
+PYTHONPATH=src python3 -m sid_doctor evaluate \
+  --sids examples/sids_before.jsonl \
+  --predictions examples/predictions_cce.jsonl \
+  --k 5,10
+
+# JSON or Markdown report ('-' prints to stdout):
+PYTHONPATH=src python3 -m sid_doctor evaluate \
+  --sids examples/sids_before.jsonl \
+  --predictions examples/predictions_cce.jsonl \
+  --k 5,10 --json
+PYTHONPATH=src python3 -m sid_doctor evaluate \
+  --sids examples/sids_before.jsonl \
+  --predictions examples/predictions_cce.jsonl \
+  --k 5,10 --report -
+```
+
+Actual captured output on the tiny synthetic example (`examples/sids_before.jsonl` + `examples/predictions_cce.jsonl`):
+
+```text
+==============================================================================
+  sid-doctor  |  Collision-Corrected Evaluation (CCE)
+==============================================================================
+Catalog     : jsonl:sids_before.jsonl (items=12, levels=3, unique_sids=9)
+Predictions : jsonl:predictions_cce.jsonl (queries=5, colliding targets g>1: 2/5 [40.00%])
+Cutoffs K   : 5, 10 | Runtime: 0.7 ms
+
+Mean Metrics Over Queries (SID-Level Reference vs. Item-Level CCE)
+------------------------------------------------------------------------------
+    K   SID Hit@K   ItemHit@K   Hit Ratio  SID NDCG@K  ItemNDCG@K  NDCG Ratio
+  ---  ----------  ----------  ----------  ----------  ----------  ----------
+    5      0.8000      0.5333      1.500x      0.5861      0.4176      1.404x
+   10      1.0000      1.0000      1.000x      0.6574      0.5838      1.126x
+
+Prediction Hygiene Within First K (Denominator = Total Slots Evaluated)
+------------------------------------------------------------------------------
+    K  Total Slots            Invalid SIDs      Duplicates Removed
+  ---  -----------  ----------------------  ----------------------
+    5           25               1 (4.00%)               1 (4.00%)
+   10           26               1 (3.85%)               1 (3.85%)
+```
+
+- **Honest framing:** synthetic 12-item / 5-query illustration only. CCE is Zhang et al.'s method (`arXiv:2605.25330v2`), single-target only, assuming the target is uniformly likely within its unordered collision group; no claim is made about any model, dataset, or downstream quality beyond the supplied files.
+
 ### Checked-In Example Artifacts
 
 - [`sids_before.jsonl`](sids_before.jsonl), [`sids_after.jsonl`](sids_after.jsonl) — tiny 12-item synthetic SID illustrations for `audit` and `compare`
+- [`predictions_cce.jsonl`](predictions_cce.jsonl) — tiny 5-query synthetic predictions illustration paired with `sids_before.jsonl` for `evaluate` (CCE)
 - [`sids-before-audit.svg`](sids-before-audit.svg) — data-driven exact audit SVG generated from `audit examples/sids_before.jsonl --codebook-size 4 --svg examples/sids-before-audit.svg`
 - [`report-card.md`](report-card.md) — unmodified Markdown report card from `demo`
 - [`clinc150-report-card.md`](clinc150-report-card.md) — unmodified Markdown report card from `clinc150`

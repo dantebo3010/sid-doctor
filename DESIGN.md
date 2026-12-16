@@ -13,6 +13,7 @@ src/sid_doctor/
 ├── audit.py         # Exact pre-computed SID audit & before/after comparison metrics
 ├── repair.py        # Deterministic collision-suffix repair & exact cost report
 ├── diff.py          # Strict schema-validated diff between two --json DiagnosticReports
+├── evaluate.py      # Collision-Corrected Evaluation (CCE; Zhang et al., arXiv:2605.25330v2)
 ├── clinc150.py      # Reproducible CLINC150 fetcher/cache/parser + deterministic hashed TF-IDF
 ├── banking77.py     # Reproducible BANKING77 fetcher/cache/parser (CC-BY-4.0, shared hashed TF-IDF)
 ├── calculator.py    # Uniform-random occupancy codebook size planner (reference baseline)
@@ -20,7 +21,7 @@ src/sid_doctor/
 ├── trie.py          # PrefixTrie for valid SID membership & trie-constrained decoding
 ├── diagnostics.py   # Metric computations, 0-100 health score, plain-English findings
 ├── report.py        # ASCII terminal formatter, Markdown report card, SVG visual, JSON serializer
-└── cli.py           # argparse CLI (`demo`, `check`, `clinc150`, `banking77`, `plan`, `audit`, `compare`, `repair`, `diff`)
+└── cli.py           # argparse CLI (`demo`, `check`, `clinc150`, `banking77`, `plan`, `audit`, `compare`, `repair`, `diff`, `evaluate`)
 ```
 
 ## 1. Data & Safety Caps (`data.py`)
@@ -139,3 +140,15 @@ Compares two saved `--json` `DiagnosticReport` files (`before`, `after`) from `d
 - **Strict validation:** `load_diagnostic_report` / `validate_report_dict` rejects missing/directory/non-UTF-8/malformed JSON inputs, missing required fields, wrong types (rejecting booleans as numbers/ints), and non-finite floats (`NaN`/`Inf`). Optional fields (`runtime_ms`, `balanced`, `metadata`) are handled gracefully when absent in older reports.
 - **Exact `after - before` deltas:** computes exact numeric deltas for scalar metrics, elementwise per-level lists (`dead_codes_per_level`, `codebook_utilization_per_level`, `reconstruction_error_per_level`, marked `comparable=False` with a length-mismatch reason when `levels` differ), and key-aligned `score_breakdown` heuristic penalties.
 - **Warnings & honesty caveats:** emits config-change warnings whenever `source`, `n_items`, `levels`, `codebook_size`, `balanced`, `decoding_samples`, or `decoding_temperature` differ; notes that sampled invalid-ID rates depend on `decoding_samples`, `decoding_temperature`, and RNG seed; and states explicitly that `diff` issues no better/worse verdict, `health_score` is heuristic only, and no downstream Recall/NDCG/MRR claim is made. Formatted in ASCII, Markdown (`--report PATH`), and JSON (`--json`).
+
+## 9. Collision-Corrected Evaluation (`evaluate.py`)
+
+Clean-room implementation of **Collision-Corrected Evaluation (CCE)** from Zhang et al., *"Faithful Evaluation of Semantic-ID Tokenizers for Generative Recommendation"*, `arXiv:2605.25330v2`, CIKM 2026, for single-target queries:
+
+- **Inputs & validation:** reuses `load_sids` from `sidfiles.py` (all catalog formats and `MAX_SID_ITEMS = 2,000,000`). Predictions are loaded from UTF-8 JSONL/NDJSON (blank lines skipped, one JSON object per line: `{"query_id": "...", "target": "<item id>", "predictions": [[int, ...], ...]}`), validating unique non-empty string `query_id`, `target` membership in the catalog, list `predictions` (empty `[]` allowed, yielding `0.0` metrics), exact SID length matching `catalog.levels`, non-negative non-boolean integer tokens, and safety caps (`MAX_EVAL_QUERIES = 500,000`, `MAX_PREDICTIONS_PER_QUERY = 1,000`) with line-numbered errors.
+- **Exact CCE & SID-level formulas per cutoff `K`:**
+  - Slice strictly to the first `K` predictions (`top_k = predictions[:K]`); duplicates are **not** replaced by rank `K+1`.
+  - Let `r` be the 1-based position in `top_k` where the target item's SID first appears (if absent, all metrics are `0.0` for that query/`K`).
+  - **SID-level references:** `SID Hit@K = 1` if `r <= K` else `0`; `SID NDCG@K = 1 / log2(r + 1)` if `r <= K` else `0`.
+  - **Item-level CCE:** within `top_k[:r - 1]`, deduplicate preserving first occurrence and sum catalog collision-group sizes to get `p = 1 + sum(group_size)`. Invalid SIDs (absent from catalog) have group size `0`, so they occupy a SID rank (affecting `r`) while contributing `0` expanded items to `p`. Let `g = group_size(target_sid) >= 1` and `m = min(g, max(0, K - p + 1))`. Then `ItemHit@K = m / g` and `ItemNDCG@K = (1 / g) * sum_{e=1..m} 1 / log2(p + e)` (`0.0` when `m == 0`).
+- **Hygiene, ratios, & caveats:** reports mean metrics over queries, `colliding_target_queries` (`g > 1`), `invalid_predictions`/`invalid_prediction_rate`, and `duplicate_predictions`/`duplicate_prediction_rate` (denominator = total prediction slots evaluated across all queries within the first `K`), plus descriptive `hit_inflation_ratio = SID Hit@K / ItemHit@K` and `ndcg_inflation_ratio = SID NDCG@K / ItemNDCG@K` (`None`/`null`/`n/a` when the item-level denominator is `0`). Explicitly discloses that fractional credit assumes the target item is uniformly likely within its unordered collision group, single-target only, and no claim is made beyond the supplied catalog and prediction files.

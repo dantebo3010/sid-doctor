@@ -20,6 +20,7 @@ from .clinc150 import DEFAULT_CACHE_DIR, load_clinc150_catalog
 from .data import apply_item_ids, generate_synthetic_embeddings, load_embeddings, load_item_ids
 from .diagnostics import DiagnosticReport, diagnose
 from .diff import diff_report_files
+from .evaluate import evaluate_files, parse_ks_arg
 from .repair import repair_sid_file
 from .report import (
     format_audit_json,
@@ -32,6 +33,9 @@ from .report import (
     format_diff_json,
     format_diff_markdown,
     format_diff_terminal,
+    format_evaluate_json,
+    format_evaluate_markdown,
+    format_evaluate_terminal,
     format_json,
     format_markdown,
     format_plan_json,
@@ -877,6 +881,59 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write a Markdown diff report to PATH (use '-' for stdout).",
     )
 
+    # `sid-doctor evaluate`
+    evaluate = subparsers.add_parser(
+        "evaluate",
+        help=(
+            "Collision-Corrected Evaluation (CCE; Zhang et al., arXiv:2605.25330v2) "
+            "for single-target semantic-ID retrieval predictions."
+        ),
+        description=(
+            "Clean-room implementation of Collision-Corrected Evaluation (CCE; "
+            "Zhang et al., 'Faithful Evaluation of Semantic-ID Tokenizers for "
+            "Generative Recommendation', arXiv:2605.25330v2, CIKM 2026) for "
+            "single-target queries. Compares SID-level Hit@K/NDCG@K against "
+            "item-level collision-corrected ItemHit@K/ItemNDCG@K assuming the "
+            "target is uniformly likely within its unordered collision group."
+        ),
+    )
+    evaluate.add_argument(
+        "--sids",
+        type=str,
+        required=True,
+        metavar="PATH",
+        help="Path to catalog semantic ID file (.json, .jsonl, .ndjson, or .csv).",
+    )
+    evaluate.add_argument(
+        "--predictions",
+        type=str,
+        required=True,
+        metavar="PATH",
+        help=(
+            "Path to JSONL/NDJSON predictions file: one object per line with "
+            "query_id, target (catalog item ID), and predictions (list of int SIDs)."
+        ),
+    )
+    evaluate.add_argument(
+        "--k",
+        type=str,
+        default="5,10",
+        metavar="K1,K2,...",
+        help="Comma-separated positive integer cutoffs K (default: 5,10).",
+    )
+    evaluate.add_argument(
+        "--json",
+        action="store_true",
+        help="Output evaluation report as machine-readable JSON.",
+    )
+    evaluate.add_argument(
+        "--report",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help="Write a Markdown evaluation report to PATH (use '-' for stdout).",
+    )
+
     return parser
 
 
@@ -1086,6 +1143,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 format_diff_terminal(diff_rep),
                 format_diff_markdown(diff_rep),
                 format_diff_json(diff_rep),
+                as_json=args.json,
+                report_path=args.report,
+            )
+            return 0
+
+        if args.command == "evaluate":
+            ks = parse_ks_arg(args.k)
+            eval_rep = evaluate_files(args.sids, args.predictions, ks=ks)
+            _emit_text_report(
+                format_evaluate_terminal(eval_rep),
+                format_evaluate_markdown(eval_rep),
+                format_evaluate_json(eval_rep),
                 as_json=args.json,
                 report_path=args.report,
             )

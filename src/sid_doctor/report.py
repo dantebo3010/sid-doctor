@@ -12,6 +12,7 @@ from .audit import AuditReport, CompareReport, PairRetention
 from .calculator import CodebookEstimate, PlanResult
 from .diagnostics import DiagnosticReport
 from .diff import DiffReport, INT_SCALAR_METRICS
+from .evaluate import EvaluationReport
 from .repair import RepairReport
 
 
@@ -1485,4 +1486,153 @@ def format_diff_markdown(report: DiffReport) -> str:
 
 def format_diff_json(report: DiffReport) -> str:
     """Serialize DiffReport as formatted JSON."""
+    return json.dumps(report.to_dict(), indent=2)
+
+
+def _fmt_inflation_ratio(ratio: float | None) -> str:
+    if ratio is None:
+        return "n/a"
+    return f"{ratio:.3f}x"
+
+
+def format_evaluate_terminal(report: EvaluationReport) -> str:
+    """Render a terminal summary for `sid-doctor evaluate` (CCE)."""
+    lines: list[str] = []
+    lines.append("=" * 78)
+    lines.append("  sid-doctor  |  Collision-Corrected Evaluation (CCE)")
+    lines.append("=" * 78)
+    lines.append(
+        f"Catalog     : {report.catalog_source} "
+        f"(items={report.n_catalog_items:,}, levels={report.levels}, "
+        f"unique_sids={report.unique_catalog_sids:,})"
+    )
+    lines.append(
+        f"Predictions : {report.predictions_source} "
+        f"(queries={report.n_queries:,}, "
+        f"colliding targets g>1: {report.colliding_target_queries:,}/{report.n_queries:,} "
+        f"[{report.colliding_target_query_rate * 100:.2f}%])"
+    )
+    lines.append(
+        f"Cutoffs K   : {', '.join(str(k) for k in report.ks)} | "
+        f"Runtime: {report.runtime_ms:.1f} ms"
+    )
+    lines.append("")
+
+    lines.append("Mean Metrics Over Queries (SID-Level Reference vs. Item-Level CCE)")
+    lines.append("-" * 78)
+    lines.append(
+        f"  {'K':>3}  {'SID Hit@K':>10}  {'ItemHit@K':>10}  {'Hit Ratio':>10}  "
+        f"{'SID NDCG@K':>10}  {'ItemNDCG@K':>10}  {'NDCG Ratio':>10}"
+    )
+    lines.append(
+        f"  {'-' * 3}  {'-' * 10}  {'-' * 10}  {'-' * 10}  "
+        f"{'-' * 10}  {'-' * 10}  {'-' * 10}"
+    )
+    for m in report.per_k:
+        lines.append(
+            f"  {m.k:>3d}  {m.sid_hit:>10.4f}  {m.item_hit:>10.4f}  "
+            f"{_fmt_inflation_ratio(m.hit_inflation_ratio):>10}  "
+            f"{m.sid_ndcg:>10.4f}  {m.item_ndcg:>10.4f}  "
+            f"{_fmt_inflation_ratio(m.ndcg_inflation_ratio):>10}"
+        )
+    lines.append("")
+
+    lines.append("Prediction Hygiene Within First K (Denominator = Total Slots Evaluated)")
+    lines.append("-" * 78)
+    lines.append(
+        f"  {'K':>3}  {'Total Slots':>11}  {'Invalid SIDs':>22}  {'Duplicates Removed':>22}"
+    )
+    lines.append(
+        f"  {'-' * 3}  {'-' * 11}  {'-' * 22}  {'-' * 22}"
+    )
+    for m in report.per_k:
+        inv_str = f"{m.invalid_predictions:,} ({m.invalid_prediction_rate * 100:.2f}%)"
+        dup_str = f"{m.duplicate_predictions:,} ({m.duplicate_prediction_rate * 100:.2f}%)"
+        lines.append(
+            f"  {m.k:>3d}  {m.total_predictions:>11,}  {inv_str:>22}  {dup_str:>22}"
+        )
+    lines.append("")
+
+    lines.append("Method, Semantics & Caveats")
+    lines.append("-" * 78)
+    lines.append(f"  * Reference : {report.citation}")
+    lines.append(f"  * Semantics : {report.semantics_note}")
+    lines.append(
+        "  * Ratios    : Hit Ratio = SID Hit@K / ItemHit@K and NDCG Ratio = "
+        "SID NDCG@K / ItemNDCG@K (descriptive inflation ratio; n/a when denominator is 0)."
+    )
+    lines.append(f"  * Caveat    : {report.honesty_caveat}")
+    lines.append("=" * 78)
+    return "\n".join(lines)
+
+
+def format_evaluate_markdown(report: EvaluationReport) -> str:
+    """Render a Markdown report for `sid-doctor evaluate --report`."""
+    lines: list[str] = []
+    lines.append("# sid-doctor Collision-Corrected Evaluation (CCE)")
+    lines.append("")
+    lines.append(
+        f"- **Catalog:** `{report.catalog_source}` "
+        f"(items: {report.n_catalog_items:,}, levels: {report.levels}, "
+        f"unique SIDs: {report.unique_catalog_sids:,})"
+    )
+    lines.append(
+        f"- **Predictions:** `{report.predictions_source}` "
+        f"(queries: {report.n_queries:,}, colliding targets `g > 1`: "
+        f"{report.colliding_target_queries:,}/{report.n_queries:,} "
+        f"[{report.colliding_target_query_rate * 100:.2f}%])"
+    )
+    lines.append(
+        f"- **Cutoffs `K`:** {', '.join(str(k) for k in report.ks)} | "
+        f"**Runtime:** {report.runtime_ms:.2f} ms"
+    )
+    lines.append("")
+
+    lines.append("## Mean Metrics Over Queries")
+    lines.append("")
+    lines.append(
+        "| K | SID Hit@K | ItemHit@K | SID/Item Hit Ratio | "
+        "SID NDCG@K | ItemNDCG@K | SID/Item NDCG Ratio |"
+    )
+    lines.append("| ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for m in report.per_k:
+        lines.append(
+            f"| {m.k} | {m.sid_hit:.4f} | {m.item_hit:.4f} | "
+            f"{_fmt_inflation_ratio(m.hit_inflation_ratio)} | "
+            f"{m.sid_ndcg:.4f} | {m.item_ndcg:.4f} | "
+            f"{_fmt_inflation_ratio(m.ndcg_inflation_ratio)} |"
+        )
+    lines.append("")
+
+    lines.append("## Prediction Hygiene Within First K")
+    lines.append("")
+    lines.append(
+        "| K | Total Slots Evaluated | Invalid SIDs | Invalid Rate | "
+        "Duplicates Removed | Duplicate Rate |"
+    )
+    lines.append("| ---: | ---: | ---: | ---: | ---: | ---: |")
+    for m in report.per_k:
+        lines.append(
+            f"| {m.k} | {m.total_predictions:,} | {m.invalid_predictions:,} | "
+            f"{m.invalid_prediction_rate * 100:.2f}% | "
+            f"{m.duplicate_predictions:,} | "
+            f"{m.duplicate_prediction_rate * 100:.2f}% |"
+        )
+    lines.append("")
+
+    lines.append("## Method, Semantics & Caveats")
+    lines.append("")
+    lines.append(f"- **Reference:** {report.citation}")
+    lines.append(f"- **Semantics:** {report.semantics_note}")
+    lines.append(
+        "- **Inflation ratios:** `SID/Item Hit Ratio = SID Hit@K / ItemHit@K` and "
+        "`SID/Item NDCG Ratio = SID NDCG@K / ItemNDCG@K` (descriptive ratios; `n/a` when the item-level denominator is 0)."
+    )
+    lines.append(f"- **Caveat:** {report.honesty_caveat}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def format_evaluate_json(report: EvaluationReport) -> str:
+    """Serialize EvaluationReport as formatted JSON."""
     return json.dumps(report.to_dict(), indent=2)

@@ -1,0 +1,573 @@
+"""Unit tests for Collision-Corrected Evaluation (sid_doctor.evaluate & CLI)."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import math
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from sid_doctor import cli
+from sid_doctor import evaluate as eval_mod
+from sid_doctor.evaluate import (
+    CCE_CITATION,
+    EVALUATE_HONESTY_CAVEAT,
+    EvaluationQuery,
+    evaluate_files,
+    evaluate_predictions,
+    load_predictions,
+    parse_ks_arg,
+)
+from sid_doctor.sidfiles import SidCatalog
+
+
+def _write_jsonl(path: Path, rows: list[dict]) -> Path:
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    return path
+
+
+class TestEvaluateMath(unittest.TestCase):
+    def test_paper_worked_example(self) -> None:
+        # Zhang et al., arXiv:2605.25330v2 worked example:
+        # K=5, target at SID rank r=4, three singleton groups before it (p=4),
+        # target group size g=3, m=min(3, max(0, 5-4+1))=2.
+        # ItemHit@5 = 2/3, ItemNDCG@5 = (1/log2(5) + 1/log2(6))/3 ~= 0.273,
+        # SID Hit@5 = 1.0, SID NDCG@5 = 1/log2(5) ~= 0.431.
+        catalog = SidCatalog(
+            item_ids=["s1", "s2", "s3", "t1", "t2", "t3", "s4"],
+            codes=[
+                (0, 0),  # singleton
+                (0, 1),  # singleton
+                (0, 2),  # singleton
+                (1, 0),  # target collision group (g=3)
+                (1, 0),
+                (1, 0),
+                (2, 0),  # singleton
+            ],
+            source="test:paper",
+        )
+        queries = [
+            EvaluationQuery(
+                query_id="q_paper",
+                target="t1",
+                predictions=((0, 0), (0, 1), (0, 2), (1, 0), (2, 0)),
+            )
+        ]
+        rep = evaluate_predictions(catalog, queries, ks=[5])
+        self.assertEqual(rep.n_queries, 1)
+        self.assertEqual(rep.colliding_target_queries, 1)
+        self.assertAlmostEqual(rep.colliding_target_query_rate, 1.0)
+        m = rep.per_k[0]
+        self.assertEqual(m.k, 5)
+        self.assertAlmostEqual(m.sid_hit, 1.0)
+        expected_sid_ndcg = 1.0 / math.log2(5)
+        self.assertAlmostEqual(m.sid_ndcg, expected_sid_ndcg, places=12)
+        self.assertAlmostEqual(m.sid_ndcg, 0.431, places=3)
+
+        self.assertAlmostEqual(m.item_hit, 2.0 / 3.0, places=12)
+        expected_item_ndcg = (1.0 / math.log2(5) + 1.0 / math.log2(6)) / 3.0
+        self.assertAlmostEqual(m.item_ndcg, expected_item_ndcg, places=12)
+        self.assertAlmostEqual(m.item_ndcg, 0.273, places=3)
+
+        self.assertAlmostEqual(m.hit_inflation_ratio, 1.5, places=12)
+        self.assertAlmostEqual(
+            m.ndcg_inflation_ratio, expected_sid_ndcg / expected_item_ndcg, places=12
+        )
+        self.assertEqual(m.total_predictions, 5)
+        self.assertEqual(m.invalid_predictions, 0)
+        self.assertEqual(m.duplicate_predictions, 0)
+
+    def test_g1_reduces_to_standard_metrics(self) -> None:
+        catalog = SidCatalog(
+            item_ids=["a", "b", "c", "d", "e"],
+            codes=[(0, 0), (0, 1), (0, 2), (0, 3), (0, 4)],
+            source="test:unique",
+        )
+        queries = [
+            EvaluationQuery("q1", "a", ((0, 0), (0, 1), (0, 2), (0, 3), (0, 4))),
+            EvaluationQuery("q2", "c", ((0, 0), (0, 1), (0, 2), (0, 3), (0, 4))),
+            EvaluationQuery("q3", "e", ((0, 0), (0, 1), (0, 2), (0, 3), (0, 4))),
+        ]
+        rep = evaluate_predictions(catalog, queries, ks=[1, 3, 5])
+        self.assertEqual(rep.colliding_target_queries, 0)
+        self.assertEqual(rep.colliding_target_query_rate, 0.0)
+        for m in rep.per_k:
+            self.assertAlmostEqual(m.item_hit, m.sid_hit, places=12)
+            self.assertAlmostEqual(m.item_ndcg, m.sid_ndcg, places=12)
+            self.assertAlmostEqual(m.hit_inflation_ratio, 1.0, places=12)
+            self.assertAlmostEqual(m.ndcg_inflation_ratio, 1.0, places=12)
+
+        # Verify exact standard values at K=3 (q1 at rank 1, q2 at rank 3, q3 absent)
+        m3 = rep.per_k[1]
+        self.assertEqual(m3.k, 3)
+        self.assertAlmostEqual(m3.item_hit, 2.0 / 3.0, places=12)
+        expected_ndcg3 = (1.0 / math.log2(2) + 1.0 / math.log2(4) + 0.0) / 3.0
+        self.assertAlmostEqual(m3.item_ndcg, expected_ndcg3, places=12)
+
+    def test_target_absent_and_empty_predictions(self) -> None:
+        catalog = SidCatalog(
+            item_ids=["a", "b"],
+            codes=[(0, 1), (0, 2)],
+            source="test:absent",
+        )
+        queries = [
+            EvaluationQuery("q_miss", "b", ((0, 1),)),
+            EvaluationQuery("q_empty", "a", ()),
+        ]
+        rep = evaluate_predictions(catalog, queries, ks=[5])
+        m = rep.per_k[0]
+        self.assertEqual(m.sid_hit, 0.0)
+        self.assertEqual(m.sid_ndcg, 0.0)
+        self.assertEqual(m.item_hit, 0.0)
+        self.assertEqual(m.item_ndcg, 0.0)
+        self.assertIsNone(m.hit_inflation_ratio)
+        self.assertIsNone(m.ndcg_inflation_ratio)
+        self.assertEqual(m.total_predictions, 1)
+
+        # All queries empty -> total_predictions == 0, no division by zero
+        rep_empty = evaluate_predictions(
+            catalog, [EvaluationQuery("q_empty", "a", ())], ks=[5]
+        )
+        me = rep_empty.per_k[0]
+        self.assertEqual(me.total_predictions, 0)
+        self.assertEqual(me.invalid_prediction_rate, 0.0)
+        self.assertEqual(me.duplicate_prediction_rate, 0.0)
+        self.assertIsNone(me.hit_inflation_ratio)
+        self.assertIsNone(me.ndcg_inflation_ratio)
+
+    def test_p_greater_than_k_pushes_m_to_zero(self) -> None:
+        # Big collision group of size 5 at rank 1 pushes target at rank 2 to p=6 > K=5 => m=0.
+        catalog = SidCatalog(
+            item_ids=["big1", "big2", "big3", "big4", "big5", "tgt"],
+            codes=[(0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (1, 1)],
+            source="test:big_prefix",
+        )
+        queries = [EvaluationQuery("q1", "tgt", ((0, 0), (1, 1)))]
+        rep = evaluate_predictions(catalog, queries, ks=[5, 6])
+
+        m5 = rep.per_k[0]
+        self.assertEqual(m5.k, 5)
+        self.assertAlmostEqual(m5.sid_hit, 1.0)
+        self.assertAlmostEqual(m5.sid_ndcg, 1.0 / math.log2(3), places=12)
+        self.assertEqual(m5.item_hit, 0.0)
+        self.assertEqual(m5.item_ndcg, 0.0)
+        self.assertIsNone(m5.hit_inflation_ratio)
+        self.assertIsNone(m5.ndcg_inflation_ratio)
+
+        # At K=6, p=6 <= 6 so m=1 and item_ndcg = 1/log2(6+1) = 1/log2(7).
+        m6 = rep.per_k[1]
+        self.assertEqual(m6.k, 6)
+        self.assertAlmostEqual(m6.item_hit, 1.0)
+        self.assertAlmostEqual(m6.item_ndcg, 1.0 / math.log2(7), places=12)
+
+    def test_invalid_sids_occupy_rank_but_contribute_zero_items(self) -> None:
+        catalog = SidCatalog(
+            item_ids=["t", "other"],
+            codes=[(1, 2), (2, 3)],
+            source="test:invalid",
+        )
+        # Invalid SID (9, 9) at rank 1, target (1, 2) at rank 2, invalid (8, 8) at rank 3.
+        queries = [EvaluationQuery("q1", "t", ((9, 9), (1, 2), (8, 8)))]
+        rep = evaluate_predictions(catalog, queries, ks=[5])
+        m = rep.per_k[0]
+        # SID rank r=2 -> SID NDCG = 1/log2(3)
+        self.assertAlmostEqual(m.sid_hit, 1.0)
+        self.assertAlmostEqual(m.sid_ndcg, 1.0 / math.log2(3), places=12)
+        # Preceding invalid SID contributes 0 expanded items -> p=1 -> ItemNDCG = 1/log2(2) = 1.0
+        self.assertAlmostEqual(m.item_hit, 1.0)
+        self.assertAlmostEqual(m.item_ndcg, 1.0, places=12)
+        self.assertEqual(m.total_predictions, 3)
+        self.assertEqual(m.invalid_predictions, 2)
+        self.assertAlmostEqual(m.invalid_prediction_rate, 2.0 / 3.0, places=12)
+        self.assertEqual(m.duplicate_predictions, 0)
+
+    def test_duplicates_within_first_k_and_no_pull_from_k_plus_1(self) -> None:
+        catalog = SidCatalog(
+            item_ids=["a1", "a2", "tgt"],
+            codes=[(0, 0), (0, 0), (1, 1)],
+            source="test:dups",
+        )
+        # q1: [(0,0), (0,0), (1,1)] -> target at original rank r=3, distinct before r is {(0,0)} (size 2) => p=3.
+        # q2: 5 duplicates of (0,0) followed by target at rank 6 -> at K=5 target must NOT be pulled in!
+        queries = [
+            EvaluationQuery("q1", "tgt", ((0, 0), (0, 0), (1, 1))),
+            EvaluationQuery(
+                "q2", "tgt", ((0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (1, 1))
+            ),
+        ]
+        rep = evaluate_predictions(catalog, queries, ks=[5, 6])
+
+        m5 = rep.per_k[0]
+        self.assertEqual(m5.k, 5)
+        # q1 hits at r=3, p=3; q2 misses at K=5.
+        self.assertAlmostEqual(m5.sid_hit, 0.5)
+        self.assertAlmostEqual(m5.item_hit, 0.5)
+        self.assertAlmostEqual(m5.sid_ndcg, (1.0 / math.log2(4) + 0.0) / 2.0, places=12)
+        self.assertAlmostEqual(m5.item_ndcg, (1.0 / math.log2(4) + 0.0) / 2.0, places=12)
+        self.assertEqual(m5.total_predictions, 8)  # 3 + 5
+        self.assertEqual(m5.duplicate_predictions, 5)  # 1 + 4
+        self.assertAlmostEqual(m5.duplicate_prediction_rate, 5.0 / 8.0, places=12)
+
+        m6 = rep.per_k[1]
+        self.assertEqual(m6.k, 6)
+        # At K=6, q2 hits at original rank r=6, distinct preceding is {(0,0)} (size 2) => p=3.
+        self.assertAlmostEqual(m6.sid_hit, 1.0)
+        self.assertAlmostEqual(m6.item_hit, 1.0)
+        expected_sid_ndcg6 = (1.0 / math.log2(4) + 1.0 / math.log2(7)) / 2.0
+        expected_item_ndcg6 = (1.0 / math.log2(4) + 1.0 / math.log2(4)) / 2.0
+        self.assertAlmostEqual(m6.sid_ndcg, expected_sid_ndcg6, places=12)
+        self.assertAlmostEqual(m6.item_ndcg, expected_item_ndcg6, places=12)
+
+    def test_duplicate_target_uses_first_occurrence(self) -> None:
+        catalog = SidCatalog(
+            item_ids=["t"],
+            codes=[(0, 1)],
+            source="test:dup_tgt",
+        )
+        queries = [EvaluationQuery("q1", "t", ((0, 1), (0, 1), (0, 1)))]
+        rep = evaluate_predictions(catalog, queries, ks=[5])
+        m = rep.per_k[0]
+        self.assertAlmostEqual(m.sid_ndcg, 1.0, places=12)
+        self.assertAlmostEqual(m.item_ndcg, 1.0, places=12)
+        self.assertEqual(m.duplicate_predictions, 2)
+
+
+class TestEvaluateValidation(unittest.TestCase):
+    def setUp(self) -> None:
+        self.catalog = SidCatalog(
+            item_ids=["item-1", "item-2"],
+            codes=[(0, 1, 2), (1, 0, 0)],
+            source="test:cat",
+        )
+
+    def test_parse_ks_arg(self) -> None:
+        self.assertEqual(parse_ks_arg("10,5,1"), [1, 5, 10])
+        self.assertEqual(parse_ks_arg(" 5 "), [5])
+        for bad in ("", "0", "-5", "5,5", "5,,10", "abc", "5.5"):
+            with self.assertRaises(ValueError):
+                parse_ks_arg(bad)
+
+    def test_blank_lines_skipped_and_csv_catalog_reused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cat_csv = tmp_path / "catalog.csv"
+            cat_csv.write_text(
+                "id,l0,l1,l2\nitem-1,0,1,2\nitem-2,1,0,0\n", encoding="utf-8"
+            )
+            preds = tmp_path / "preds.ndjson"
+            preds.write_text(
+                '\n{"query_id": "q1", "target": "item-1", "predictions": [[0, 1, 2]]}\n\n',
+                encoding="utf-8",
+            )
+            rep = evaluate_files(cat_csv, preds, ks=[5])
+            self.assertEqual(rep.n_queries, 1)
+            self.assertAlmostEqual(rep.per_k[0].item_hit, 1.0)
+            self.assertEqual(rep.predictions_source, "ndjson:preds.ndjson")
+
+            preds_upper = tmp_path / "PREDS.NDJSON"
+            preds_upper.write_text(
+                '{"query_id": "q1", "target": "item-1", "predictions": [[0, 1, 2]]}\n',
+                encoding="utf-8",
+            )
+            rep_upper = evaluate_files(cat_csv, preds_upper, ks=[5])
+            self.assertEqual(rep_upper.predictions_source, "ndjson:PREDS.NDJSON")
+
+            preds_jsonl = tmp_path / "preds.jsonl"
+            preds_jsonl.write_text(
+                '{"query_id": "q1", "target": "item-1", "predictions": [[0, 1, 2]]}\n',
+                encoding="utf-8",
+            )
+            rep_jsonl = evaluate_files(cat_csv, preds_jsonl, ks=[5])
+            self.assertEqual(rep_jsonl.predictions_source, "jsonl:preds.jsonl")
+
+    def test_validation_errors_with_line_numbers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # Missing file
+            with self.assertRaises(FileNotFoundError):
+                load_predictions(tmp_path / "missing.jsonl", self.catalog)
+
+            # Directory path
+            with self.assertRaises(ValueError):
+                load_predictions(tmp_path, self.catalog)
+
+            # Unsupported file extensions rejected
+            for bad_name in ("preds.json", "preds.csv", "preds.txt", "preds"):
+                bad_ext = _write_jsonl(
+                    tmp_path / bad_name,
+                    [{"query_id": "q1", "target": "item-1", "predictions": [[0, 1, 2]]}],
+                )
+                with self.assertRaisesRegex(
+                    ValueError, r"Unsupported predictions file extension.*\.jsonl, \.ndjson"
+                ):
+                    load_predictions(bad_ext, self.catalog)
+
+            # Empty / blank-only file
+            empty = tmp_path / "empty.jsonl"
+            empty.write_text("\n   \n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "contains no queries"):
+                load_predictions(empty, self.catalog)
+
+            # Malformed JSON on line 2
+            bad_json = tmp_path / "bad.jsonl"
+            bad_json.write_text(
+                '{"query_id": "q1", "target": "item-1", "predictions": []}\n{bad\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "line 2"):
+                load_predictions(bad_json, self.catalog)
+
+            # Non-object JSON line
+            non_obj = tmp_path / "non_obj.jsonl"
+            non_obj.write_text("[1, 2, 3]\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "line 1"):
+                load_predictions(non_obj, self.catalog)
+
+            # Duplicate query_id
+            dup_qid = _write_jsonl(
+                tmp_path / "dup_qid.jsonl",
+                [
+                    {"query_id": "q1", "target": "item-1", "predictions": []},
+                    {"query_id": "q1", "target": "item-2", "predictions": []},
+                ],
+            )
+            with self.assertRaisesRegex(ValueError, "Duplicate query_id.*line 2.*line 1"):
+                load_predictions(dup_qid, self.catalog)
+
+            # Empty query_id
+            empty_qid = _write_jsonl(
+                tmp_path / "empty_qid.jsonl",
+                [{"query_id": "   ", "target": "item-1", "predictions": []}],
+            )
+            with self.assertRaisesRegex(ValueError, "query_id.*line 1"):
+                load_predictions(empty_qid, self.catalog)
+
+            # Target not in catalog
+            missing_tgt = _write_jsonl(
+                tmp_path / "missing_tgt.jsonl",
+                [{"query_id": "q1", "target": "ghost-item", "predictions": []}],
+            )
+            with self.assertRaisesRegex(ValueError, "ghost-item.*line 1"):
+                load_predictions(missing_tgt, self.catalog)
+
+            # Wrong prediction SID length
+            wrong_len = _write_jsonl(
+                tmp_path / "wrong_len.jsonl",
+                [{"query_id": "q1", "target": "item-1", "predictions": [[0, 1]]}],
+            )
+            with self.assertRaisesRegex(ValueError, "length mismatch.*line 1"):
+                load_predictions(wrong_len, self.catalog)
+
+            # Negative token
+            neg_tok = _write_jsonl(
+                tmp_path / "neg.jsonl",
+                [{"query_id": "q1", "target": "item-1", "predictions": [[0, -1, 2]]}],
+            )
+            with self.assertRaisesRegex(ValueError, "Negative token.*line 1"):
+                load_predictions(neg_tok, self.catalog)
+
+            # Boolean token rejected
+            bool_tok = _write_jsonl(
+                tmp_path / "bool.jsonl",
+                [{"query_id": "q1", "target": "item-1", "predictions": [[True, 1, 2]]}],
+            )
+            with self.assertRaisesRegex(ValueError, "Boolean token.*line 1"):
+                load_predictions(bool_tok, self.catalog)
+
+            # Float token rejected
+            float_tok = _write_jsonl(
+                tmp_path / "float.jsonl",
+                [{"query_id": "q1", "target": "item-1", "predictions": [[0.5, 1, 2]]}],
+            )
+            with self.assertRaisesRegex(ValueError, "Non-integer token.*line 1"):
+                load_predictions(float_tok, self.catalog)
+
+            # String token rejected
+            str_tok = _write_jsonl(
+                tmp_path / "str.jsonl",
+                [{"query_id": "q1", "target": "item-1", "predictions": [["0", 1, 2]]}],
+            )
+            with self.assertRaisesRegex(ValueError, "Non-integer token.*line 1"):
+                load_predictions(str_tok, self.catalog)
+
+            # Non-list predictions
+            bad_preds = _write_jsonl(
+                tmp_path / "bad_preds.jsonl",
+                [{"query_id": "q1", "target": "item-1", "predictions": "nope"}],
+            )
+            with self.assertRaisesRegex(ValueError, "must be a list.*line 1"):
+                load_predictions(bad_preds, self.catalog)
+
+            # Cap on predictions per query
+            many_preds = _write_jsonl(
+                tmp_path / "many_preds.jsonl",
+                [
+                    {
+                        "query_id": "q1",
+                        "target": "item-1",
+                        "predictions": [[0, 1, 2], [1, 0, 0], [0, 1, 2]],
+                    }
+                ],
+            )
+            with mock.patch.object(eval_mod, "MAX_PREDICTIONS_PER_QUERY", 2):
+                with self.assertRaisesRegex(ValueError, "MAX_PREDICTIONS_PER_QUERY"):
+                    load_predictions(many_preds, self.catalog)
+
+            # Cap on queries
+            two_queries = _write_jsonl(
+                tmp_path / "two_q.jsonl",
+                [
+                    {"query_id": "q1", "target": "item-1", "predictions": []},
+                    {"query_id": "q2", "target": "item-2", "predictions": []},
+                ],
+            )
+            with mock.patch.object(eval_mod, "MAX_EVAL_QUERIES", 1):
+                with self.assertRaisesRegex(ValueError, "MAX_EVAL_QUERIES"):
+                    load_predictions(two_queries, self.catalog)
+
+
+class TestEvaluateCliAndExample(unittest.TestCase):
+    def _run_cli(self, argv: list[str]) -> tuple[int, str, str]:
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(argv)
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_cli_json_markdown_and_terminal_on_example(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        sids_path = repo_root / "examples" / "sids_before.jsonl"
+        preds_path = repo_root / "examples" / "predictions_cce.jsonl"
+
+        # Terminal output
+        rc, stdout, stderr = self._run_cli(
+            [
+                "evaluate",
+                "--sids",
+                str(sids_path),
+                "--predictions",
+                str(preds_path),
+                "--k",
+                "5,10",
+            ]
+        )
+        self.assertEqual(rc, 0, stderr)
+        self.assertIn("Collision-Corrected Evaluation (CCE)", stdout)
+        self.assertIn("arXiv:2605.25330v2", stdout)
+        self.assertIn("0.5333", stdout)
+
+        # JSON output
+        rc, stdout, stderr = self._run_cli(
+            [
+                "evaluate",
+                "--sids",
+                str(sids_path),
+                "--predictions",
+                str(preds_path),
+                "--k",
+                "5,10",
+                "--json",
+            ]
+        )
+        self.assertEqual(rc, 0, stderr)
+        payload = json.loads(stdout)
+        self.assertEqual(payload["n_queries"], 5)
+        self.assertEqual(payload["colliding_target_queries"], 2)
+        self.assertEqual(payload["ks"], [5, 10])
+        self.assertEqual(payload["citation"], CCE_CITATION)
+        self.assertEqual(payload["honesty_caveat"], EVALUATE_HONESTY_CAVEAT)
+        self.assertEqual(len(payload["per_k"]), 2)
+        k5 = payload["per_k"][0]
+        self.assertEqual(k5["k"], 5)
+        self.assertAlmostEqual(k5["sid_hit"], 0.8, places=6)
+        self.assertAlmostEqual(k5["item_hit"], 8.0 / 15.0, places=6)
+        self.assertAlmostEqual(k5["hit_inflation_ratio"], 1.5, places=6)
+        self.assertEqual(k5["total_predictions"], 25)
+        self.assertEqual(k5["invalid_predictions"], 1)
+        self.assertEqual(k5["duplicate_predictions"], 1)
+
+        # Markdown report to file and to stdout ('-')
+        with tempfile.TemporaryDirectory() as tmp:
+            report_file = Path(tmp) / "nested" / "eval.md"
+            rc, stdout, stderr = self._run_cli(
+                [
+                    "evaluate",
+                    "--sids",
+                    str(sids_path),
+                    "--predictions",
+                    str(preds_path),
+                    "--report",
+                    str(report_file),
+                ]
+            )
+            self.assertEqual(rc, 0, stderr)
+            self.assertTrue(report_file.exists())
+            md = report_file.read_text(encoding="utf-8")
+            self.assertIn("# sid-doctor Collision-Corrected Evaluation (CCE)", md)
+            self.assertIn("| K | SID Hit@K | ItemHit@K |", md)
+            self.assertIn("arXiv:2605.25330v2", md)
+
+        rc, stdout, stderr = self._run_cli(
+            [
+                "evaluate",
+                "--sids",
+                str(sids_path),
+                "--predictions",
+                str(preds_path),
+                "--report",
+                "-",
+            ]
+        )
+        self.assertEqual(rc, 0, stderr)
+        self.assertTrue(stdout.startswith("# sid-doctor Collision-Corrected Evaluation (CCE)"))
+
+    def test_cli_null_inflation_ratio_in_json_and_na_in_markdown(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            sids = _write_jsonl(
+                tmp_path / "sids.jsonl",
+                [{"id": "i1", "sid": [0, 0]}, {"id": "i2", "sid": [1, 1]}],
+            )
+            preds = _write_jsonl(
+                tmp_path / "preds.jsonl",
+                [{"query_id": "q1", "target": "i2", "predictions": [[0, 0]]}],
+            )
+            rc, stdout, stderr = self._run_cli(
+                ["evaluate", "--sids", str(sids), "--predictions", str(preds), "--k", "5", "--json"]
+            )
+            self.assertEqual(rc, 0, stderr)
+            payload = json.loads(stdout)
+            self.assertIsNone(payload["per_k"][0]["hit_inflation_ratio"])
+            self.assertIsNone(payload["per_k"][0]["ndcg_inflation_ratio"])
+
+            rc, stdout, stderr = self._run_cli(
+                [
+                    "evaluate",
+                    "--sids",
+                    str(sids),
+                    "--predictions",
+                    str(preds),
+                    "--k",
+                    "5",
+                    "--report",
+                    "-",
+                ]
+            )
+            self.assertEqual(rc, 0, stderr)
+            self.assertIn("| n/a |", stdout)
+
+    def test_cli_error_exit_code(self) -> None:
+        rc, _, stderr = self._run_cli(
+            ["evaluate", "--sids", "nope.jsonl", "--predictions", "nope2.jsonl"]
+        )
+        self.assertEqual(rc, 1)
+        self.assertTrue(stderr.startswith("error:"))
+
+
+if __name__ == "__main__":
+    unittest.main()

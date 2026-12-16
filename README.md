@@ -400,6 +400,26 @@ PYTHONPATH=src python3 -m sid_doctor diff /tmp/before.json /tmp/after.json --rep
 - **Config-change warnings & caveats:** warns when `source`, `n_items`, `levels`, `codebook_size`, `balanced`, `decoding_samples`, or `decoding_temperature` differ across runs, and notes that sampled invalid-ID rates depend on `decoding_samples`, `decoding_temperature`, and RNG seed.
 - **Honesty:** reports numeric deltas only—no better/worse verdict, `health_score` is the existing `sid-doctor` heuristic summary only, and no downstream retrieval quality (Recall/NDCG/MRR) is claimed.
 
+### Collision-corrected evaluation (`evaluate`)
+
+Clean-room implementation of **Collision-Corrected Evaluation (CCE)** from Zhang et al., *"Faithful Evaluation of Semantic-ID Tokenizers for Generative Recommendation"* (`arXiv:2605.25330v2`, CIKM 2026), for single-target retrieval predictions:
+
+```bash
+PYTHONPATH=src python3 -m sid_doctor evaluate \
+  --sids examples/sids_before.jsonl \
+  --predictions examples/predictions_cce.jsonl \
+  --k 5,10
+PYTHONPATH=src python3 -m sid_doctor evaluate \
+  --sids examples/sids_before.jsonl \
+  --predictions examples/predictions_cce.jsonl \
+  --k 5,10 --json --report eval.md
+```
+
+- **Inputs:** `--sids` accepts any catalog format supported by `audit` (`.json`, `.jsonl`/`.ndjson`, `.csv`; `MAX_SID_ITEMS=2,000,000`). `--predictions` is a JSONL/NDJSON file with one object per non-blank line: `{"query_id": "...", "target": "<item id>", "predictions": [[int, ...], ...]}` (unique non-empty `query_id`, `target` present in catalog, empty `predictions` list allowed, each predicted SID matching catalog length with non-negative non-boolean ints; caps `MAX_EVAL_QUERIES=500,000`, `MAX_PREDICTIONS_PER_QUERY=1,000`).
+- **Semantics:** for each cutoff `K` (default `5,10`), only the first `K` predictions are evaluated—duplicates are not replaced by rank `K+1`. SID-level rank `r` is the 1-based position of the target SID's first occurrence in that first-`K` list; item expansion offset `p = 1 + sum(group_size)` sums catalog collision-group sizes of distinct preceding predictions. Invalid SIDs (absent from the catalog) occupy a SID rank but contribute `0` expanded items. Invalid and duplicate rates use total prediction slots evaluated across all queries within the first `K` as denominator. Inflation ratios (`SID Hit@K / ItemHit@K`, `SID NDCG@K / ItemNDCG@K`) are descriptive and reported as `null`/`n/a` when the item-level denominator is `0`.
+- **Tiny synthetic example run** (`examples/sids_before.jsonl` [12 items, 9 unique SIDs] + `examples/predictions_cce.jsonl` [5 synthetic queries, 2 with colliding targets `g>1`]): at `K=5`, `SID Hit@5 = 0.8000` vs. `ItemHit@5 = 0.5333` (`1.500x`), `SID NDCG@5 = 0.5861` vs. `ItemNDCG@5 = 0.4176` (`1.404x`), `1/25 (4.00%)` invalid SIDs, `1/25 (4.00%)` duplicates removed; at `K=10`, `SID Hit@10 = 1.0000` vs. `ItemHit@10 = 1.0000` (`1.000x`), `SID NDCG@10 = 0.6574` vs. `ItemNDCG@10 = 0.5838` (`1.126x`), `1/26 (3.85%)` invalid SIDs, `1/26 (3.85%)` duplicates removed.
+- **Honest framing:** CCE is Zhang et al.'s method (clean-room implementation, single-target only). Fractional item credit assumes the target item is uniformly likely within its unordered collision group. Metrics describe only the supplied catalog and prediction files; no claim is made about any model, dataset, or downstream quality beyond those inputs.
+
 ### Custom synthetic benchmarks
 
 ```bash
@@ -436,6 +456,7 @@ Grades: **A** (`>=85`), **B** (`>=70`), **C** (`>=55`), **D** (`>=40`), **F** (`
 - **DSI**: Tay et al. (2022), *Transformer Memory as a Differentiable Search Index*, [arXiv:2202.06991](https://arxiv.org/abs/2202.06991)
 - **TIGER**: Rajput et al. (2023), *Recommender Systems with Generative Retrieval*, [arXiv:2305.05065](https://arxiv.org/abs/2305.05065)
 - **GRID**: *GRID practitioner's handbook*, [arXiv:2507.22224](https://arxiv.org/abs/2507.22224)
+- **CCE**: Zhang et al. (2026), *Faithful Evaluation of Semantic-ID Tokenizers for Generative Recommendation*, [arXiv:2605.25330v2](https://arxiv.org/abs/2605.25330v2), CIKM 2026
 
 ## Honest Limitations
 
