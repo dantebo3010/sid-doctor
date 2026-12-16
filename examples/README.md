@@ -438,6 +438,25 @@ Prediction Hygiene Within First K (Denominator = Total Slots Evaluated)
 
 - **Honest framing:** synthetic 12-item / 5-query illustration only. CCE is Zhang et al.'s method (`arXiv:2605.25330v2`), single-target only, assuming the target is uniformly likely within its unordered collision group; no claim is made about any model, dataset, or downstream quality beyond the supplied files.
 
+### 10. Opt-In CI Quality Gates (`audit`, `demo`, `check`, `clinc150`, `banking77`)
+
+Fail a CI step with exit code `3` when user-chosen metric thresholds are violated, while still printing/writing the full report artifact (`0` pass, `1` runtime/IO/validation error, `2` usage error, `3` gate failure):
+
+```bash
+# Audit gate (exits 3 on examples/sids_before.jsonl; collision_rate=0.25 > 0.10):
+PYTHONPATH=src python3 -m sid_doctor audit examples/sids_before.jsonl \
+  --codebook-size 4 \
+  --max-collision-rate 0.10 \
+  --min-codebook-utilization 0.70 \
+  --max-uniform-invalid-rate 0.90
+
+# JSON artifact with additive "gates" block (remains valid JSON even on exit 3):
+PYTHONPATH=src python3 -m sid_doctor demo --seed 42 \
+  --max-collision-rate 0.10 --min-health-score 85 --json
+```
+
+Thresholds are user-chosen policy; `health_score` is heuristic only, and passing gates guarantees nothing about downstream Recall/NDCG.
+
 ### Checked-In Example Artifacts
 
 - [`sids_before.jsonl`](sids_before.jsonl), [`sids_after.jsonl`](sids_after.jsonl) — tiny 12-item synthetic SID illustrations for `audit` and `compare`

@@ -21,6 +21,13 @@ from .data import apply_item_ids, generate_synthetic_embeddings, load_embeddings
 from .diagnostics import DiagnosticReport, diagnose
 from .diff import diff_report_files
 from .evaluate import evaluate_files, parse_ks_arg
+from .gates import (
+    GATE_FAILURE_EXIT_CODE,
+    GateEvaluation,
+    build_audit_gates,
+    build_diagnostic_gates,
+    evaluate_gates,
+)
 from .repair import repair_sid_file
 from .report import (
     format_audit_json,
@@ -36,6 +43,7 @@ from .report import (
     format_evaluate_json,
     format_evaluate_markdown,
     format_evaluate_terminal,
+    format_gates_terminal,
     format_json,
     format_markdown,
     format_plan_json,
@@ -231,6 +239,7 @@ def _emit_text_report(
     report_path: str | None,
     svg_text: str | None = None,
     svg_path: str | None = None,
+    gate_evaluation: GateEvaluation | None = None,
 ) -> None:
     if svg_path is not None and svg_text is not None:
         svg_out = Path(svg_path)
@@ -242,6 +251,8 @@ def _emit_text_report(
             print(markdown_text)
             if as_json:
                 print(json_text)
+            elif gate_evaluation is not None:
+                print(format_gates_terminal(gate_evaluation), file=sys.stderr)
             return
         out = Path(report_path)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -255,6 +266,9 @@ def _emit_text_report(
             print(f"\nMarkdown report written to: {report_path}")
         if svg_path is not None:
             print(f"SVG visual written to: {svg_path}")
+        if gate_evaluation is not None:
+            print("")
+            print(format_gates_terminal(gate_evaluation))
 
 
 def _parse_codebook_sizes_arg(raw: str) -> list[int]:
@@ -287,6 +301,7 @@ def _emit_output(
     svg_path: str | None = None,
     export_sids_path: str | None = None,
     tok_result: TokenizationResult | None = None,
+    gate_evaluation: GateEvaluation | None = None,
 ) -> None:
     if export_sids_path is not None and tok_result is not None:
         export_sids_jsonl(tok_result.item_ids, tok_result.base_codes, export_sids_path)
@@ -297,19 +312,23 @@ def _emit_output(
         svg_out.parent.mkdir(parents=True, exist_ok=True)
         svg_out.write_text(svg, encoding="utf-8")
 
+    json_text = format_json(report, gate_evaluation=gate_evaluation)
+
     if report_path is not None:
         md = format_markdown(report)
         if report_path == "-":
             print(md)
             if as_json:
-                print(format_json(report))
+                print(json_text)
+            elif gate_evaluation is not None:
+                print(format_gates_terminal(gate_evaluation), file=sys.stderr)
             return
         out = Path(report_path)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(md, encoding="utf-8")
 
     if as_json:
-        print(format_json(report))
+        print(json_text)
     else:
         print(format_terminal(report))
         if report_path is not None:
@@ -318,6 +337,77 @@ def _emit_output(
             print(f"SVG visual written to: {svg_path}")
         if export_sids_path is not None:
             print(f"Semantic IDs (base codes, pre-suffix) written to: {export_sids_path}")
+        if gate_evaluation is not None:
+            print("")
+            print(format_gates_terminal(gate_evaluation))
+
+
+def _add_diagnostic_gate_args(subparser: argparse.ArgumentParser) -> None:
+    """Attach opt-in CI quality-gate flags to an embedding diagnostic command."""
+    subparser.add_argument(
+        "--max-collision-rate",
+        type=float,
+        default=None,
+        metavar="FLOAT",
+        help=(
+            "Opt-in CI gate: fail (exit 3) if pre-suffix collision_rate > FLOAT "
+            "(finite number in [0, 1]; inclusive pass)."
+        ),
+    )
+    subparser.add_argument(
+        "--min-health-score",
+        type=float,
+        default=None,
+        metavar="FLOAT",
+        help=(
+            "Opt-in CI gate: fail (exit 3) if heuristic health_score < FLOAT "
+            "(finite number in [0, 100]; inclusive pass)."
+        ),
+    )
+    subparser.add_argument(
+        "--min-codebook-utilization",
+        type=float,
+        default=None,
+        metavar="FLOAT",
+        help=(
+            "Opt-in CI gate: fail (exit 3) if mean_codebook_utilization < FLOAT "
+            "(finite number in [0, 1]; inclusive pass)."
+        ),
+    )
+
+
+def _add_audit_gate_args(subparser: argparse.ArgumentParser) -> None:
+    """Attach opt-in CI quality-gate flags to `sid-doctor audit`."""
+    subparser.add_argument(
+        "--max-collision-rate",
+        type=float,
+        default=None,
+        metavar="FLOAT",
+        help=(
+            "Opt-in CI gate: fail (exit 3) if pre-suffix collision_rate > FLOAT "
+            "(finite number in [0, 1]; inclusive pass)."
+        ),
+    )
+    subparser.add_argument(
+        "--min-codebook-utilization",
+        type=float,
+        default=None,
+        metavar="FLOAT",
+        help=(
+            "Opt-in CI gate: fail (exit 3) if mean_codebook_utilization < FLOAT "
+            "(finite number in [0, 1]; inclusive pass)."
+        ),
+    )
+    subparser.add_argument(
+        "--max-uniform-invalid-rate",
+        type=float,
+        default=None,
+        metavar="FLOAT",
+        help=(
+            "Opt-in CI gate: fail (exit 3) if exact uniform unconstrained invalid rate "
+            "(1 - coverage) > FLOAT (finite number in [0, 1]; inclusive pass)."
+        ),
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -372,6 +462,7 @@ def build_parser() -> argparse.ArgumentParser:
             "as JSONL to PATH (.jsonl or .ndjson) for sid-doctor audit/compare."
         ),
     )
+    _add_diagnostic_gate_args(demo)
 
     # `sid-doctor check`
     check = subparsers.add_parser(
@@ -484,6 +575,7 @@ def build_parser() -> argparse.ArgumentParser:
             "as JSONL to PATH (.jsonl or .ndjson) for sid-doctor audit/compare."
         ),
     )
+    _add_diagnostic_gate_args(check)
 
     # `sid-doctor clinc150`
     clinc = subparsers.add_parser(
@@ -588,6 +680,7 @@ def build_parser() -> argparse.ArgumentParser:
             "as JSONL to PATH (.jsonl or .ndjson) for sid-doctor audit/compare."
         ),
     )
+    _add_diagnostic_gate_args(clinc)
 
     # `sid-doctor banking77`
     banking = subparsers.add_parser(
@@ -692,6 +785,7 @@ def build_parser() -> argparse.ArgumentParser:
             "as JSONL to PATH (.jsonl or .ndjson) for sid-doctor audit/compare."
         ),
     )
+    _add_diagnostic_gate_args(banking)
 
     # `sid-doctor plan`
     plan = subparsers.add_parser(
@@ -776,6 +870,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="Write a self-contained SVG audit visual to PATH.",
     )
+    _add_audit_gate_args(audit)
 
     # `sid-doctor compare`
     compare = subparsers.add_parser(
@@ -943,6 +1038,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         if args.command == "demo":
+            gate_specs = build_diagnostic_gates(
+                max_collision_rate=args.max_collision_rate,
+                min_health_score=args.min_health_score,
+                min_codebook_utilization=args.min_codebook_utilization,
+            )
             if args.export_sids is not None:
                 validate_export_sids_path(args.export_sids)
             report, tok_result = _run_pipeline(
@@ -960,6 +1060,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 seed=args.seed,
                 balanced=args.balanced,
             )
+            gate_eval = evaluate_gates(report, gate_specs) if gate_specs else None
             _emit_output(
                 report,
                 as_json=args.json,
@@ -967,10 +1068,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 svg_path=args.svg,
                 export_sids_path=args.export_sids,
                 tok_result=tok_result,
+                gate_evaluation=gate_eval,
             )
-            return 0
+            return 0 if (gate_eval is None or gate_eval.passed) else GATE_FAILURE_EXIT_CODE
 
         if args.command == "check":
+            gate_specs = build_diagnostic_gates(
+                max_collision_rate=args.max_collision_rate,
+                min_health_score=args.min_health_score,
+                min_codebook_utilization=args.min_codebook_utilization,
+            )
             if args.export_sids is not None:
                 validate_export_sids_path(args.export_sids)
             external_ids = load_item_ids(args.ids) if args.ids is not None else None
@@ -999,6 +1106,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 external_ids=external_ids,
                 balanced=args.balanced,
             )
+            gate_eval = evaluate_gates(report, gate_specs) if gate_specs else None
             _emit_output(
                 report,
                 as_json=args.json,
@@ -1006,10 +1114,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 svg_path=args.svg,
                 export_sids_path=args.export_sids,
                 tok_result=tok_result,
+                gate_evaluation=gate_eval,
             )
-            return 0
+            return 0 if (gate_eval is None or gate_eval.passed) else GATE_FAILURE_EXIT_CODE
 
         if args.command == "clinc150":
+            gate_specs = build_diagnostic_gates(
+                max_collision_rate=args.max_collision_rate,
+                min_health_score=args.min_health_score,
+                min_codebook_utilization=args.min_codebook_utilization,
+            )
             if args.export_sids is not None:
                 validate_export_sids_path(args.export_sids)
             report, tok_result = _run_clinc150_pipeline(
@@ -1027,6 +1141,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 offline=args.offline,
                 balanced=args.balanced,
             )
+            gate_eval = evaluate_gates(report, gate_specs) if gate_specs else None
             _emit_output(
                 report,
                 as_json=args.json,
@@ -1034,10 +1149,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 svg_path=args.svg,
                 export_sids_path=args.export_sids,
                 tok_result=tok_result,
+                gate_evaluation=gate_eval,
             )
-            return 0
+            return 0 if (gate_eval is None or gate_eval.passed) else GATE_FAILURE_EXIT_CODE
 
         if args.command == "banking77":
+            gate_specs = build_diagnostic_gates(
+                max_collision_rate=args.max_collision_rate,
+                min_health_score=args.min_health_score,
+                min_codebook_utilization=args.min_codebook_utilization,
+            )
             if args.export_sids is not None:
                 validate_export_sids_path(args.export_sids)
             report, tok_result = _run_banking77_pipeline(
@@ -1054,6 +1175,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 offline=args.offline,
                 balanced=args.balanced,
             )
+            gate_eval = evaluate_gates(report, gate_specs) if gate_specs else None
             _emit_output(
                 report,
                 as_json=args.json,
@@ -1061,8 +1183,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 svg_path=args.svg,
                 export_sids_path=args.export_sids,
                 tok_result=tok_result,
+                gate_evaluation=gate_eval,
             )
-            return 0
+            return 0 if (gate_eval is None or gate_eval.passed) else GATE_FAILURE_EXIT_CODE
 
         if args.command == "plan":
             plan_res = plan_codebook(
@@ -1078,6 +1201,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command == "audit":
+            gate_specs = build_audit_gates(
+                max_collision_rate=args.max_collision_rate,
+                min_codebook_utilization=args.min_codebook_utilization,
+                max_uniform_invalid_rate=args.max_uniform_invalid_rate,
+            )
             t0 = time.perf_counter()
             catalog = load_sids(args.file)
             cb_sizes: list[int] | None = None
@@ -1095,16 +1223,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             audit_rep = replace(audit_rep, runtime_ms=elapsed_ms)
+            gate_eval = evaluate_gates(audit_rep, gate_specs) if gate_specs else None
             _emit_text_report(
                 format_audit_terminal(audit_rep),
                 format_audit_markdown(audit_rep),
-                format_audit_json(audit_rep),
+                format_audit_json(audit_rep, gate_evaluation=gate_eval),
                 as_json=args.json,
                 report_path=args.report,
                 svg_text=format_audit_svg(audit_rep) if args.svg is not None else None,
                 svg_path=args.svg,
+                gate_evaluation=gate_eval,
             )
-            return 0
+            return 0 if (gate_eval is None or gate_eval.passed) else GATE_FAILURE_EXIT_CODE
 
         if args.command == "compare":
             t0 = time.perf_counter()

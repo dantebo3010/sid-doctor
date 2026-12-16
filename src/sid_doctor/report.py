@@ -13,6 +13,7 @@ from .calculator import CodebookEstimate, PlanResult
 from .diagnostics import DiagnosticReport
 from .diff import DiffReport, INT_SCALAR_METRICS
 from .evaluate import EvaluationReport
+from .gates import GateEvaluation
 from .repair import RepairReport
 
 
@@ -472,9 +473,16 @@ def format_svg(report: DiagnosticReport, title: str | None = None) -> str:
     )
 
 
-def format_json(report: DiagnosticReport) -> str:
+def format_json(
+    report: DiagnosticReport,
+    *,
+    gate_evaluation: GateEvaluation | None = None,
+) -> str:
     """Serialize DiagnosticReport as formatted JSON."""
-    return json.dumps(report.to_dict(), indent=2)
+    data = report.to_dict()
+    if gate_evaluation is not None:
+        data["gates"] = gate_evaluation.to_dict()
+    return json.dumps(data, indent=2)
 
 
 def _fmt_capacity(value: int) -> str:
@@ -804,9 +812,16 @@ def format_audit_markdown(report: AuditReport) -> str:
     return "\n".join(lines)
 
 
-def format_audit_json(report: AuditReport) -> str:
+def format_audit_json(
+    report: AuditReport,
+    *,
+    gate_evaluation: GateEvaluation | None = None,
+) -> str:
     """Serialize AuditReport as formatted JSON."""
-    return json.dumps(report.to_dict(), indent=2)
+    data = report.to_dict()
+    if gate_evaluation is not None:
+        data["gates"] = gate_evaluation.to_dict()
+    return json.dumps(data, indent=2)
 
 
 def format_audit_svg(report: AuditReport, title: str | None = None) -> str:
@@ -1636,3 +1651,31 @@ def format_evaluate_markdown(report: EvaluationReport) -> str:
 def format_evaluate_json(report: EvaluationReport) -> str:
     """Serialize EvaluationReport as formatted JSON."""
     return json.dumps(report.to_dict(), indent=2)
+
+
+def format_gates_terminal(evaluation: GateEvaluation) -> str:
+    """Render a concise PASS/FAIL quality-gate summary for terminal output."""
+    status = "PASS" if evaluation.passed else "FAIL"
+    passed_count = evaluation.total_count - evaluation.failed_count
+    summary = (
+        f"{passed_count}/{evaluation.total_count} passed"
+        if evaluation.passed
+        else f"{evaluation.failed_count}/{evaluation.total_count} failed"
+    )
+    lines: list[str] = [
+        f"Quality Gates ({status}: {summary})",
+        "-" * 68,
+    ]
+    for res in evaluation.results:
+        tag = "PASS" if res.passed else "FAIL"
+        if res.metric == "health_score":
+            actual_str = f"{res.actual:.6g}"
+            thresh_str = f"{res.threshold:.6g}"
+        else:
+            actual_str = f"{res.actual:.6g} ({res.actual * 100:.2f}%)"
+            thresh_str = f"{res.threshold:.6g} ({res.threshold * 100:.2f}%)"
+        lines.append(
+            f"  {tag}  {res.flag:<26}  actual={actual_str}  "
+            f"threshold {res.operator} {thresh_str}"
+        )
+    return "\n".join(lines)

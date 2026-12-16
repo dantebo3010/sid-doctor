@@ -15,7 +15,7 @@ On real public text (**CLINC150 `val`**, 3,000 utterances across 150 intents, un
 git clone https://github.com/deep1blue/sid-doctor.git && cd sid-doctor && PYTHONPATH=src python3 -m sid_doctor clinc150
 ```
 
-Prefer an instant offline synthetic sanity check (~0.2s)? Run `PYTHONPATH=src python3 -m sid_doctor demo`. Already have RQ-VAE / TIGER / custom semantic IDs? Run `sid-doctor audit <file>`, `sid-doctor compare <before> <after>`, or `sid-doctor repair <file> --out repaired.jsonl` ([details below](#already-have-semantic-ids-audit-and-compare-them)).
+Prefer an instant offline synthetic sanity check (~0.2s)? Run `PYTHONPATH=src python3 -m sid_doctor demo`. Already have RQ-VAE / TIGER / custom semantic IDs? Run `sid-doctor audit <file>`, `sid-doctor compare <before> <after>`, `sid-doctor repair <file> --out repaired.jsonl`, or `sid-doctor evaluate --sids <file> --predictions <file>` ([details below](#already-have-semantic-ids-audit-and-compare-them)).
 
 > **Links:** [Copy-Paste Recipes (`examples/README.md`)](examples/README.md) · [Real CLINC150 Report Card (`examples/clinc150-report-card.md`)](examples/clinc150-report-card.md) · [Synthetic Report Card (`examples/report-card.md`)](examples/report-card.md) · [Seed-Stability Experiments E1–E5 (`experiments/README.md`)](experiments/README.md) · [RK-Means CPU Scaling Benchmark (`benchmarks/README.md`)](benchmarks/README.md) · [Interactive First-Principles Guide (GitHub Pages)](https://deep1blue.github.io/sid-doctor/) (offline fallback: [`docs/index.html`](docs/index.html))
 
@@ -25,7 +25,7 @@ Prefer an instant offline synthetic sanity check (~0.2s)? Run `PYTHONPATH=src py
 
 - **ML engineers and researchers** prototyping generative retrieval (DSI, TIGER, or custom hierarchical-ID models) for search, recommendations, or document/item indexing.
 - **Anyone building or debugging discrete item tokenizers** who wants a fast, zero-dependency CPU sanity check on embeddings before launching seq2seq training.
-- **Not for:** benchmarking downstream Recall@K/NDCG@K or replacing neural RQ-VAE training—`sid-doctor` checks codebook and prefix health, not end-to-end retrieval quality.
+- **Not for:** training neural tokenizers/retrievers or running end-to-end retrieval benchmarks—`sid-doctor evaluate` computes collision-corrected SID/item Hit@K and NDCG@K from prediction files you supply, but `sid-doctor` does not train models or run retrieval systems.
 
 ## Real Public Dataset vs. Synthetic (Measured CPU Runs)
 
@@ -419,6 +419,35 @@ PYTHONPATH=src python3 -m sid_doctor evaluate \
 - **Semantics:** for each cutoff `K` (default `5,10`), only the first `K` predictions are evaluated—duplicates are not replaced by rank `K+1`. SID-level rank `r` is the 1-based position of the target SID's first occurrence in that first-`K` list; item expansion offset `p = 1 + sum(group_size)` sums catalog collision-group sizes of distinct preceding predictions. Invalid SIDs (absent from the catalog) occupy a SID rank but contribute `0` expanded items. Invalid and duplicate rates use total prediction slots evaluated across all queries within the first `K` as denominator. Inflation ratios (`SID Hit@K / ItemHit@K`, `SID NDCG@K / ItemNDCG@K`) are descriptive and reported as `null`/`n/a` when the item-level denominator is `0`.
 - **Tiny synthetic example run** (`examples/sids_before.jsonl` [12 items, 9 unique SIDs] + `examples/predictions_cce.jsonl` [5 synthetic queries, 2 with colliding targets `g>1`]): at `K=5`, `SID Hit@5 = 0.8000` vs. `ItemHit@5 = 0.5333` (`1.500x`), `SID NDCG@5 = 0.5861` vs. `ItemNDCG@5 = 0.4176` (`1.404x`), `1/25 (4.00%)` invalid SIDs, `1/25 (4.00%)` duplicates removed; at `K=10`, `SID Hit@10 = 1.0000` vs. `ItemHit@10 = 1.0000` (`1.000x`), `SID NDCG@10 = 0.6574` vs. `ItemNDCG@10 = 0.5838` (`1.126x`), `1/26 (3.85%)` invalid SIDs, `1/26 (3.85%)` duplicates removed.
 - **Honest framing:** CCE is Zhang et al.'s method (clean-room implementation, single-target only). Fractional item credit assumes the target item is uniformly likely within its unordered collision group. Metrics describe only the supplied catalog and prediction files; no claim is made about any model, dataset, or downstream quality beyond those inputs.
+
+### Opt-in CI quality gates
+
+Optional threshold flags let CI pipelines fail on metric regressions while still emitting the full requested report/JSON/SVG/SID artifact:
+
+- **`audit`:** `--max-collision-rate FLOAT` (`[0, 1]`), `--min-codebook-utilization FLOAT` (`[0, 1]`, mean utilization), `--max-uniform-invalid-rate FLOAT` (`[0, 1]`, exact `1 - coverage`).
+- **`demo`, `check`, `clinc150`, `banking77`:** `--max-collision-rate FLOAT` (`[0, 1]`), `--min-health-score FLOAT` (`[0, 100]`), `--min-codebook-utilization FLOAT` (`[0, 1]`, mean utilization).
+- **Semantics & exit codes:** all flags default to `None` (behavior and output unchanged). Thresholds are validated as finite numbers in range before heavy work/IO. Boundaries are **inclusive-pass** (a max gate fails only when `actual > threshold`; a min gate only when `actual < threshold`), and every supplied gate is evaluated so all failures are reported. Exit codes: `0` pass (or no gates), `1` runtime/IO/validation error, `2` CLI usage error (`argparse`), **`3` quality gate failure**.
+- **Output:** reports (`--report`, `--svg`, `--export-sids`, terminal, `--json`) are still written/printed on failure. `--json` stays valid single-object JSON with an additive `"gates"` object only when gates are supplied; terminal mode appends PASS/FAIL lines (`--report -` writes gate lines to stderr).
+
+Real example run (exits `3` with full audit report printed above):
+
+```bash
+PYTHONPATH=src python3 -m sid_doctor audit examples/sids_before.jsonl \
+  --codebook-size 4 \
+  --max-collision-rate 0.10 \
+  --min-codebook-utilization 0.70 \
+  --max-uniform-invalid-rate 0.90
+```
+
+```text
+Quality Gates (FAIL: 1/3 failed)
+--------------------------------------------------------------------
+  FAIL  --max-collision-rate        actual=0.25 (25.00%)  threshold <= 0.1 (10.00%)
+  PASS  --min-codebook-utilization  actual=0.833333 (83.33%)  threshold >= 0.7 (70.00%)
+  PASS  --max-uniform-invalid-rate  actual=0.859375 (85.94%)  threshold <= 0.9 (90.00%)
+```
+
+- **Honesty:** thresholds are user-chosen policy, `health_score` is a heuristic summary (not a universal quality metric), and passing gates guarantees nothing about downstream Recall or NDCG.
 
 ### Custom synthetic benchmarks
 

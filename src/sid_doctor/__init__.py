@@ -71,6 +71,18 @@ from .evaluate import (
     load_predictions,
     parse_ks_arg,
 )
+from .gates import (
+    GATE_FAILURE_EXIT_CODE,
+    GATES_HONESTY_CAVEAT,
+    GateEvaluation,
+    GateResult,
+    GateSpec,
+    build_audit_gates,
+    build_diagnostic_gates,
+    evaluate_gates,
+    validate_health_score_threshold,
+    validate_rate_threshold,
+)
 from .repair import RepairReport, repair_sid_file, repair_sids, validate_repair_output_path
 from .sidfiles import MAX_SID_ITEMS, SidCatalog, export_sids_jsonl, load_sids, parse_code
 from .stability import adjusted_rand_index, run_e1_experiment
@@ -105,6 +117,11 @@ __all__ = [
     "EvaluationQuery",
     "EvaluationReport",
     "FileSummary",
+    "GATE_FAILURE_EXIT_CODE",
+    "GATES_HONESTY_CAVEAT",
+    "GateEvaluation",
+    "GateResult",
+    "GateSpec",
     "HONESTY_CAVEAT",
     "LevelAudit",
     "LoadedDiagnosticReport",
@@ -134,6 +151,8 @@ __all__ = [
     "adjusted_rand_index",
     "apply_item_ids",
     "audit_sids",
+    "build_audit_gates",
+    "build_diagnostic_gates",
     "compare_sids",
     "compute_pair_retention",
     "diagnose",
@@ -141,6 +160,7 @@ __all__ = [
     "diff_reports",
     "estimate_codebook",
     "evaluate_files",
+    "evaluate_gates",
     "evaluate_predictions",
     "export_sids_jsonl",
     "generate_synthetic_embeddings",
@@ -160,6 +180,8 @@ __all__ = [
     "repair_sids",
     "run_e1_experiment",
     "subspace_slices",
+    "validate_health_score_threshold",
+    "validate_rate_threshold",
     "validate_repair_output_path",
     "validate_report_dict",
 ]

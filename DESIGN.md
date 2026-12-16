@@ -14,6 +14,7 @@ src/sid_doctor/
 ├── repair.py        # Deterministic collision-suffix repair & exact cost report
 ├── diff.py          # Strict schema-validated diff between two --json DiagnosticReports
 ├── evaluate.py      # Collision-Corrected Evaluation (CCE; Zhang et al., arXiv:2605.25330v2)
+├── gates.py         # Opt-in CI quality gates (threshold validation, inclusive-pass eval, exit 3)
 ├── clinc150.py      # Reproducible CLINC150 fetcher/cache/parser + deterministic hashed TF-IDF
 ├── banking77.py     # Reproducible BANKING77 fetcher/cache/parser (CC-BY-4.0, shared hashed TF-IDF)
 ├── calculator.py    # Uniform-random occupancy codebook size planner (reference baseline)
@@ -152,3 +153,14 @@ Clean-room implementation of **Collision-Corrected Evaluation (CCE)** from Zhang
   - **SID-level references:** `SID Hit@K = 1` if `r <= K` else `0`; `SID NDCG@K = 1 / log2(r + 1)` if `r <= K` else `0`.
   - **Item-level CCE:** within `top_k[:r - 1]`, deduplicate preserving first occurrence and sum catalog collision-group sizes to get `p = 1 + sum(group_size)`. Invalid SIDs (absent from catalog) have group size `0`, so they occupy a SID rank (affecting `r`) while contributing `0` expanded items to `p`. Let `g = group_size(target_sid) >= 1` and `m = min(g, max(0, K - p + 1))`. Then `ItemHit@K = m / g` and `ItemNDCG@K = (1 / g) * sum_{e=1..m} 1 / log2(p + e)` (`0.0` when `m == 0`).
 - **Hygiene, ratios, & caveats:** reports mean metrics over queries, `colliding_target_queries` (`g > 1`), `invalid_predictions`/`invalid_prediction_rate`, and `duplicate_predictions`/`duplicate_prediction_rate` (denominator = total prediction slots evaluated across all queries within the first `K`), plus descriptive `hit_inflation_ratio = SID Hit@K / ItemHit@K` and `ndcg_inflation_ratio = SID NDCG@K / ItemNDCG@K` (`None`/`null`/`n/a` when the item-level denominator is `0`). Explicitly discloses that fractional credit assumes the target item is uniformly likely within its unordered collision group, single-target only, and no claim is made beyond the supplied catalog and prediction files.
+
+## 10. Opt-In CI Quality Gates (`gates.py`)
+
+Allows CI pipelines to fail on metric thresholds without altering default behavior when omitted:
+
+- **Supported commands & flags:**
+  - `audit`: `--max-collision-rate` (`collision_rate <= threshold`, `[0, 1]`), `--min-codebook-utilization` (`mean_codebook_utilization >= threshold`, `[0, 1]`), `--max-uniform-invalid-rate` (`exact_uniform_unconstrained_invalid_rate <= threshold`, `[0, 1]`).
+  - `demo`, `check`, `clinc150`, `banking77`: `--max-collision-rate` (`collision_rate <= threshold`, `[0, 1]`), `--min-health-score` (`health_score >= threshold`, `[0, 100]`), `--min-codebook-utilization` (`mean_codebook_utilization >= threshold`, `[0, 1]`).
+- **Validation & evaluation:** all thresholds default to `None` and are validated as finite, non-boolean numbers within range before file IO, dataset fetching, or tokenization (`ValueError` -> stderr + exit `1`). Boundaries are inclusive-pass (`actual > threshold` fails max gates; `actual < threshold` fails min gates); all supplied gates are evaluated so every failure is reported.
+- **Exit codes & artifacts:** `0` = pass or no gates, `1` = runtime/IO/validation error, `2` = CLI usage error (`argparse`), `3` (`GATE_FAILURE_EXIT_CODE`) = one or more gates failed. All requested outputs (`--json`, `--report`, `--svg`, `--export-sids`, terminal) are still emitted on gate failure. `--json` adds an optional top-level `"gates"` object only when gates are supplied (preserving single-object JSON parseability and `sid-doctor diff` compatibility); terminal mode appends PASS/FAIL lines (`--report -` sends gate lines to stderr).
+- **Honesty caveat:** thresholds are user-chosen policy, `health_score` is a heuristic summary (not a universal quality metric), and passing gates guarantees nothing about downstream Recall/NDCG.
