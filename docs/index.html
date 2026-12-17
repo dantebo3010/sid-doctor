@@ -259,8 +259,9 @@ footer h3 { color: #fff; margin-top: 0; }
     <li><a href="#sec-8">8. Wins, Failure Modes &amp; GRID</a></li>
     <li><a href="#sec-9">9. sid-doctor (Synthetic)</a></li>
     <li><a href="#sec-10">10. Real Data: CLINC150</a></li>
-    <li><a href="#sec-plan">11. Codebook Size Planner</a></li>
-    <li><a href="#sec-audit">12. Paste &amp; Audit SIDs</a></li>
+    <li><a href="#sec-e6">11. E6: Collision-Inflated Metrics</a></li>
+    <li><a href="#sec-plan">12. Codebook Size Planner</a></li>
+    <li><a href="#sec-audit">13. Paste &amp; Audit SIDs</a></li>
   </ul>
 </nav>
 
@@ -714,10 +715,56 @@ footer h3 { color: #fff; margin-top: 0; }
   </div>
 </section>
 
-<!-- SECTION 11: CODEBOOK SIZE PLANNER -->
-<section id="sec-plan" class="card" style="--accent: var(--violet);">
+<!-- SECTION 11: PREREGISTERED E6 CCE PROXY EXPERIMENT -->
+<section id="sec-e6" class="card" style="--accent: var(--rose);">
   <div class="sec-head">
     <span class="badge">11</span>
+    <h2>Preregistered E6: How Collisions Inflate Retrieval Metrics <span class="tag tag-real">Proxy Experiment &middot; SUPPORTED</span></h2>
+  </div>
+  <p>Why do base-SID collisions matter for evaluation? When multiple catalog items share the same semantic ID, a standard <strong>SID-level</strong> metric awards full credit whenever the decoder predicts that shared bucket &mdash; even though the system cannot distinguish which colliding item inside the bucket is the true target. <strong>Collision-Corrected Evaluation</strong> (CCE; Zhang et al., <code>arXiv:2605.25330v2</code>) splits credit across every item sharing the predicted SID, exposing how much unadjusted SID metrics are inflated by collisions.</p>
+  <p>To measure this effect cleanly on CPU, preregistered experiment <strong>E6</strong> builds a small, non-leaky proxy catalog of <strong><code>N=150</code> train intent prototypes</strong> from CLINC150 (mean of 100 <code>train</code> utterances per intent, unit-L2-normalized) and evaluates on <strong><code>4,500</code> held-out <code>test</code> queries</strong> (<code>val</code> and <code>oos_*</code> untouched; <code>train</code>-frozen IDF). Vectors are <code>64</code>-dim signed <strong>hashed TF-IDF (not neural embeddings)</strong>, and the predictor is a <strong>zero-parameter telescoping residual-centroid beam scorer (not a trained seq2seq retriever)</strong> over <code>RKMeansTokenizer</code> (<code>L=3</code>, <code>K &isin; {2, 3, 4, 6, 8}</code>, 5 seeds <code>0..4</code>, <code>beam_width=16</code>, <code>K_eval=10</code>).</p>
+
+  <div class="stat-grid">
+    <div class="stat"><div class="k">Preregistered Verdict</div><div class="v" style="color:var(--emerald);">SUPPORTED</div></div>
+    <div class="stat"><div class="k">K=2 NDCG Inflation</div><div class="v" style="color:var(--rose);">8.3916&times;</div></div>
+    <div class="stat"><div class="k">K=8 NDCG Inflation</div><div class="v" style="color:var(--emerald);">1.1617&times;</div></div>
+    <div class="stat"><div class="k">Spearman &rho; (Coll. vs Infl.)</div><div class="v" style="color:var(--indigo);">1.0000</div></div>
+    <div class="stat"><div class="k">K=8 ItemHit@10 vs Majority</div><div class="v" style="color:var(--emerald);">0.4560 vs 0.0667</div></div>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th><code>rkmeans_constrained</code> (5-seed mean, <code>K_eval=10</code>)</th>
+        <th><code>K=2</code> (<code>K^3=8</code>)</th>
+        <th><code>K=8</code> (<code>K^3=512</code>)</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td><strong>Pre-suffix collision rate</strong></td><td><code>0.9467</code> (<code>94.67%</code>)</td><td><code>0.2067</code> (<code>20.67%</code>)</td></tr>
+      <tr><td><strong>Unadjusted <code>sid_ndcg@10</code></strong></td><td><code>0.6527</code></td><td><code>0.3106</code> <em>(falls)</em></td></tr>
+      <tr><td><strong>Collision-corrected <code>item_ndcg@10</code></strong></td><td><code>0.0779</code></td><td><code>0.2674</code> <em>(rises)</em></td></tr>
+      <tr><td><strong><code>ndcg_inflation_ratio@10</code></strong></td><td><code>8.3916</code></td><td><code>1.1617</code> (gap <code>7.2299</code>)</td></tr>
+      <tr><td><strong><code>item_hit@10</code> (vs <code>majority_bucket</code> <code>0.0667</code>)</strong></td><td><code>0.1713</code></td><td><code>0.4560</code> (<code>+0.3893</code>)</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout info">
+    <strong>Preregistered Verdict (<code>SUPPORTED</code>) &amp; Artifacts:</strong>
+    All three preregistered conjuncts passed on <code>rkmeans_constrained</code>: (1) <code>K=8</code> mean <code>item_hit@10 = 0.4560 &ge; 0.25</code>, beating query-blind <code>majority_bucket</code> (<code>0.0667</code>) by <code>+0.3893 &ge; 0.15</code>; (2) all <code>25/25</code> seed&times;capacity ratios defined with Spearman <code>&rho; = 1.0000 &ge; 0.90</code> across <code>K &isin; {2, 3, 4, 6, 8}</code>; (3) inflation gap <code>8.3916 &minus; 1.1617 = 7.2299 &ge; 1.50</code>.
+    Artifacts: <a href="https://github.com/deep1blue/sid-doctor/blob/main/experiments/E6_PROTOCOL.md">Protocol (<code>E6_PROTOCOL.md</code>)</a> &middot; <a href="https://github.com/deep1blue/sid-doctor/blob/main/experiments/results/e6_clinc150_proxy.json">Raw JSON Results</a> &middot; <a href="https://github.com/deep1blue/sid-doctor/blob/main/examples/e6-cce-inflation.svg">Inflation SVG Visual</a> &middot; <a href="https://github.com/deep1blue/sid-doctor/blob/main/experiments/README.md#preregistered-experiment-e6">Full E6 Tables</a>.
+  </div>
+
+  <div class="callout warn">
+    <strong>Honest Limits (Read Before Interpreting):</strong>
+    E6 uses <code>64</code>-dim hashed TF-IDF (<em>not</em> neural embeddings) and a zero-parameter residual-centroid scorer (<em>not</em> a trained seq2seq retriever) on a small supervised proxy catalog (<code>N=150</code> CLINC150 <code>train</code> intent prototypes, single corpus, fixed <code>L=3</code>). It demonstrates CCE metric-inflation mechanics in this repo's stdlib-only instrumentation &mdash; with no novelty claim beyond Zhang et al. (<code>arXiv:2605.25330v2</code>) and no downstream retrieval quality claim.
+  </div>
+</section>
+
+<!-- SECTION 12: CODEBOOK SIZE PLANNER -->
+<section id="sec-plan" class="card" style="--accent: var(--violet);">
+  <div class="sec-head">
+    <span class="badge">12</span>
     <h2>What Codebook Size Do I Need? <span class="tag">Uniform-Random Reference</span></h2>
   </div>
   <p>Before running a tokenizer on your catalog, use the exact <strong>uniform-random occupancy</strong> model (the same formulas as <code>sid-doctor plan</code>) as a <strong>reference baseline</strong> to compute the codebook size <code>K</code> needed for <code>N</code> items across <code>L</code> levels to stay under a target expected collision rate.</p>
@@ -789,14 +836,14 @@ footer h3 { color: #fff; margin-top: 0; }
 
   <div class="callout info">
     <strong>Already Have Semantic IDs — or <code>.npy</code> Embeddings?</strong>
-    You don't need embeddings to run diagnostics: use <code>sid-doctor audit &lt;file&gt;</code> (exact collisions, dead codes, entropy, prefix imbalance, and coverage on <code>.json</code>/<code>.jsonl</code>/<code>.csv</code>/<code>.npy</code> SIDs), <code>sid-doctor compare &lt;before&gt; &lt;after&gt;</code> (prefix &amp; full-code ARI and co-membership pair retention across retrains), or <code>sid-doctor repair &lt;file&gt; --out repaired.jsonl</code> (deterministic collision-suffix repair with exact cost report; guarantees unique IDs only). Starting from embeddings? Pass a 2-D C-contiguous numeric <code>.npy</code>, <code>.json</code>, <code>.jsonl</code>/<code>.ndjson</code>, <code>.csv</code>, or <code>.tsv</code> file to <code>sid-doctor check --input &lt;file&gt; --export-sids sids.jsonl</code> (stdlib-only, no NumPy needed) to export base pre-suffix SIDs directly into <code>audit</code> and <code>compare</code>, or pass <code>--export-codebooks cb.json</code> and run <code>sid-doctor encode &lt;new_embeddings&gt; --codebooks cb.json --out new_sids.jsonl</code> to assign base SIDs to new items without refitting (base codes only, batch-only collisions; nearest-centroid encoding may differ from training assignments for <code>--balanced</code> or non-converged <code>max_iter</code> fits; merge and run <code>audit</code>/<code>repair</code> after merging). Need per-level cluster size caps? Pass opt-in <code>--balanced</code> to <code>demo</code>, <code>check</code>, or <code>clinc150</code> for greedy <code>ceil(n/k)</code> assignment per RK-Means level (not optimal transport/Sinkhorn; bounds per-level cluster size only, does not guarantee unique full SIDs or lower MSE, and makes no downstream retrieval claim). Comparing two saved <code>--json</code> diagnostic reports? Run <code>sid-doctor diff &lt;before.json&gt; &lt;after.json&gt;</code> for exact <code>after - before</code> deltas and config-change warnings (heuristic <code>health_score</code> only, sampled invalid-rate caveat, no better/worse verdict or downstream retrieval claim). Evaluating single-target SID predictions? Run <code>sid-doctor evaluate --sids &lt;catalog&gt; --predictions &lt;preds.jsonl&gt;</code> for a clean-room Collision-Corrected Evaluation (CCE; Zhang et al., <code>arXiv:2605.25330v2</code>) comparing SID-level Hit@K/NDCG@K against collision-corrected ItemHit@K/ItemNDCG@K.
+    You don't need embeddings to run diagnostics: use <code>sid-doctor audit &lt;file&gt;</code> (exact collisions, dead codes, entropy, prefix imbalance, and coverage on <code>.json</code>, <code>.jsonl</code>/<code>.ndjson</code>, <code>.csv</code>, <code>.tsv</code>, their gzipped UTF-8 text forms <code>.json.gz</code>/<code>.jsonl.gz</code>/<code>.ndjson.gz</code>/<code>.csv.gz</code>/<code>.tsv.gz</code>, <code>.npy</code>, and <code>.npz</code> SIDs), <code>sid-doctor compare &lt;before&gt; &lt;after&gt;</code> (prefix &amp; full-code ARI and co-membership pair retention across retrains), or <code>sid-doctor repair &lt;file&gt; --out repaired.jsonl</code> (deterministic collision-suffix repair with exact cost report; guarantees unique IDs only). Starting from embeddings? Pass a 2-D C-contiguous numeric <code>.npy</code>, <code>.npz</code>, <code>.json</code>, <code>.jsonl</code>/<code>.ndjson</code>, <code>.csv</code>, <code>.tsv</code>, or gzipped UTF-8 text file (<code>.json.gz</code>, <code>.jsonl.gz</code>/<code>.ndjson.gz</code>, <code>.csv.gz</code>, <code>.tsv.gz</code>) to <code>sid-doctor check --input &lt;file&gt; --export-sids sids.jsonl</code> (stdlib-only, no NumPy needed, bounded 256 MiB gzip cap) to export base pre-suffix SIDs directly into <code>audit</code> and <code>compare</code>, or pass <code>--export-codebooks cb.json</code> and run <code>sid-doctor encode &lt;new_embeddings&gt; --codebooks cb.json --out new_sids.jsonl</code> to assign base SIDs to new items without refitting (base codes only, batch-only collisions; nearest-centroid encoding may differ from training assignments for <code>--balanced</code> or non-converged <code>max_iter</code> fits; merge and run <code>audit</code>/<code>repair</code> after merging). Need per-level cluster size caps? Pass opt-in <code>--balanced</code> to <code>demo</code>, <code>check</code>, or <code>clinc150</code> for greedy <code>ceil(n/k)</code> assignment per RK-Means level (not optimal transport/Sinkhorn; bounds per-level cluster size only, does not guarantee unique full SIDs or lower MSE, and makes no downstream retrieval claim). Comparing two saved <code>--json</code> diagnostic reports? Run <code>sid-doctor diff &lt;before.json&gt; &lt;after.json&gt;</code> for exact <code>after - before</code> deltas and config-change warnings (heuristic <code>health_score</code> only, sampled invalid-rate caveat, no better/worse verdict or downstream retrieval claim). Evaluating single-target SID predictions? Run <code>sid-doctor evaluate --sids &lt;catalog&gt; --predictions &lt;preds.jsonl[.gz]&gt;</code> (<code>.jsonl</code>/<code>.ndjson</code>/<code>.jsonl.gz</code>/<code>.ndjson.gz</code>) for a clean-room Collision-Corrected Evaluation (CCE; Zhang et al., <code>arXiv:2605.25330v2</code>) comparing SID-level Hit@K/NDCG@K against collision-corrected ItemHit@K/ItemNDCG@K.
   </div>
 </section>
 
-<!-- SECTION 12: BROWSER-LOCAL PASTE YOUR SEMANTIC IDS AUDITOR -->
+<!-- SECTION 13: BROWSER-LOCAL PASTE YOUR SEMANTIC IDS AUDITOR -->
 <section id="sec-audit" class="card" style="--accent: var(--sky);">
   <div class="sec-head">
-    <span class="badge">12</span>
+    <span class="badge">13</span>
     <h2>Paste &amp; Audit Your Semantic IDs <span class="tag">100% Local in Browser</span></h2>
   </div>
   <p>Already have semantic IDs from an RQ-VAE, TIGER, RK-Means, or custom tokenizer? Paste them below for an instant, zero-install exact audit using the same metric definitions as <code>sid-doctor audit</code>. <strong>All computation runs locally in your browser &mdash; nothing is uploaded or sent to any server.</strong></p>
@@ -882,7 +929,7 @@ footer h3 { color: #fff; margin-top: 0; }
     <ul>
       <li><strong>No 0&ndash;100 health score or letter grade:</strong> Without embeddings there is no reconstruction MSE term, so this auditor deliberately reports exact structural counts only &mdash; no composite health score, no better/worse verdict, and no downstream Recall@K or NDCG@K claim.</li>
       <li><strong>Trie-constrained invalid rate (0.00%):</strong> Holds <em>by construction</em> only when your decoder restricts every step to valid catalog prefixes.</li>
-      <li><strong>Larger catalogs or files on disk?</strong> Use the zero-dependency Python CLI: <code>sid-doctor audit &lt;file&gt; [--codebook-size K]</code> (supports <code>.json</code>, <code>.jsonl</code>, <code>.ndjson</code>, and <code>.csv</code> up to 2,000,000 items, per-level <code>--codebook-sizes</code>, <code>--json</code>, <code>--report</code>, and <code>--svg</code>; see the <a href="https://github.com/deep1blue/sid-doctor#already-have-semantic-ids-audit-and-compare-them">CLI audit guide on GitHub</a>).</li>
+      <li><strong>Larger catalogs or files on disk?</strong> Use the zero-dependency Python CLI: <code>sid-doctor audit &lt;file&gt; [--codebook-size K]</code> (supports <code>.json</code>, <code>.jsonl</code>, <code>.ndjson</code>, <code>.csv</code>, <code>.tsv</code>, their gzipped UTF-8 text forms <code>.json.gz</code>, <code>.jsonl.gz</code>, <code>.ndjson.gz</code>, <code>.csv.gz</code>, <code>.tsv.gz</code>, <code>.npy</code>, and <code>.npz</code> up to 2,000,000 items, per-level <code>--codebook-sizes</code>, <code>--json</code>, <code>--report</code>, and <code>--svg</code>; see the <a href="https://github.com/deep1blue/sid-doctor#already-have-semantic-ids-audit-and-compare-them">CLI audit guide on GitHub</a>).</li>
     </ul>
   </div>
 </section>
@@ -896,6 +943,7 @@ footer h3 { color: #fff; margin-top: 0; }
       <li><strong>DSI:</strong> Tay et al. (2022), <em>Transformer Memory as a Differentiable Search Index</em>, <a href="https://arxiv.org/abs/2202.06991">arXiv:2202.06991</a></li>
       <li><strong>TIGER:</strong> Rajput et al. (2023), <em>Recommender Systems with Generative Retrieval</em>, <a href="https://arxiv.org/abs/2305.05065">arXiv:2305.05065</a></li>
       <li><strong>GRID:</strong> <em>GRID Practitioner's Handbook</em> (2025), <a href="https://arxiv.org/abs/2507.22224">arXiv:2507.22224</a></li>
+      <li><strong>CCE:</strong> Zhang et al. (2026), <em>Collision-Corrected Evaluation</em>, <a href="https://arxiv.org/abs/2605.25330">arXiv:2605.25330v2</a></li>
       <li><strong>Code:</strong> <a href="https://github.com/deep1blue/sid-doctor">github.com/deep1blue/sid-doctor</a> (Apache-2.0, pure Python 3.10+ stdlib)</li>
     </ul>
     <p style="margin-top:14px;color:#94a3b8;"><strong>AI-Assistance Disclosure:</strong> This explainer page and the <code>sid-doctor</code> repository were authored with AI assistance. Examples use generic documents/books, published papers, and measured CLI runs on both the repo's synthetic benchmark and the public CLINC150 dataset (CC BY 3.0, fetched at runtime, never bundled).</p>

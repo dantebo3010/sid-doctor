@@ -9,6 +9,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **GitHub Pages explainer synced with E6 and current input formats (`docs/index.html`, `tests/test_browser_audit.py`)**:
+  - Added Section 11 (`#sec-e6`) summarizing preregistered experiment E6 in first-principles language (`N=150` CLINC150 `train` intent prototypes, `4,500` held-out `test` queries, zero-parameter residual-centroid scorer not seq2seq, hashed TF-IDF not neural), reporting exact JSON-derived metrics (`K=2` vs `K=8` collision rate and `ndcg_inflation_ratio@10`, Spearman `rho = 1.0000`, `K=8` `item_hit@10` vs `majority_bucket`, `SUPPORTED` verdict), honest limits, and links to `experiments/E6_PROTOCOL.md`, `experiments/results/e6_clinc150_proxy.json`, and `examples/e6-cce-inflation.svg`.
+  - Updated CLI input-format lists on the page to include `.tsv`, gzipped UTF-8 text inputs (`.json.gz`, `.jsonl.gz`, `.ndjson.gz`, `.csv.gz`, `.tsv.gz`), and `.npz`, and added a static test in `tests/test_browser_audit.py` verifying the page's E6 metrics directly against `experiments/results/e6_clinc150_proxy.json`.
+
 - **E6 CCE metric-inflation SVG visual (`experiments/make_e6_svg.py`, `examples/e6-cce-inflation.svg`, `experiments/README.md`, `tests/test_e6.py`)**:
   - Added stdlib-only deterministic script `experiments/make_e6_svg.py` following `experiments/make_e2_svg.py` conventions to render `examples/e6-cce-inflation.svg` strictly from `experiments/results/e6_clinc150_proxy.json` without rerunning E6 or hard-coding outcome metrics.
   - Visualizes `rkmeans_constrained` catalog pre-suffix collision rate vs. `ndcg_inflation_ratio@10` across `K in {2, 3, 4, 6, 8}` (means with `±1` seed std error bars, exact summary table, preregistered verdict check, accessible `<title>`/`<desc>`, and honest scope caption: CLINC150 proxy, hashed TF-IDF, zero-parameter centroid scorer not seq2seq, `N=150` intent prototypes, `4500` held-out test queries, preregistered `SUPPORTED`), embedded in `experiments/README.md` with its reproduction command and covered by an offline XML/value-derivation test in `tests/test_e6.py`.

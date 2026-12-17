@@ -15,6 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 JS_PATH = REPO_ROOT / "docs" / "sid-audit.js"
 HTML_PATH = REPO_ROOT / "docs" / "index.html"
 SIDS_BEFORE_PATH = REPO_ROOT / "examples" / "sids_before.jsonl"
+E6_RESULTS_PATH = REPO_ROOT / "experiments" / "results" / "e6_clinc150_proxy.json"
 
 
 def _run_js_audit(text: str, optional_k: object = None) -> dict:
@@ -83,6 +84,48 @@ class TestBrowserAuditStatic(unittest.TestCase):
         self.assertIn("readonly", html_src)
         self.assertIn('id="audit-copy-md-btn" disabled', html_src)
         self.assertIn('id="audit-download-md-btn" disabled', html_src)
+
+    def test_html_e6_section_matches_results_json(self) -> None:
+        html_src = HTML_PATH.read_text(encoding="utf-8")
+        data = json.loads(E6_RESULTS_PATH.read_text(encoding="utf-8"))
+        hyp = data["hypothesis"]
+        agg = data["aggregates"]["rkmeans_constrained"]
+        c1 = hyp["conjunct_1_non_trivial_retrieval"]
+        c2 = hyp["conjunct_2_monotonic_inflation_tracking"]
+        c3 = hyp["conjunct_3_substantial_inflation_gap"]
+
+        k2_coll = agg["2"]["catalog_diagnostics"]["pre_suffix_collision_rate"]["mean"]
+        k8_coll = agg["8"]["catalog_diagnostics"]["pre_suffix_collision_rate"]["mean"]
+        k2_infl = agg["2"]["per_k"]["10"]["ndcg_inflation_ratio"]["mean"]
+        k8_infl = agg["8"]["per_k"]["10"]["ndcg_inflation_ratio"]["mean"]
+        k2_sid_ndcg = agg["2"]["per_k"]["10"]["sid_ndcg"]["mean"]
+        k8_sid_ndcg = agg["8"]["per_k"]["10"]["sid_ndcg"]["mean"]
+        k2_item_ndcg = agg["2"]["per_k"]["10"]["item_ndcg"]["mean"]
+        k8_item_ndcg = agg["8"]["per_k"]["10"]["item_ndcg"]["mean"]
+
+        expected_snippets = [
+            'id="sec-e6"',
+            hyp["status"].upper(),
+            f"{k2_coll:.4f}",
+            f"{k8_coll:.4f}",
+            f"{k2_infl:.4f}",
+            f"{k8_infl:.4f}",
+            f"{k2_sid_ndcg:.4f}",
+            f"{k8_sid_ndcg:.4f}",
+            f"{k2_item_ndcg:.4f}",
+            f"{k8_item_ndcg:.4f}",
+            f"{c2['spearman_rho']:.4f}",
+            f"{c1['rkmeans_constrained_mean_item_hit_at_10']:.4f}",
+            f"{c1['majority_bucket_mean_item_hit_at_10']:.4f}",
+            f"{c3['inflation_gap']:.4f}",
+            "experiments/E6_PROTOCOL.md",
+            "experiments/results/e6_clinc150_proxy.json",
+            "examples/e6-cce-inflation.svg",
+            ".tsv.gz",
+        ]
+        for snippet in expected_snippets:
+            with self.subTest(snippet=snippet):
+                self.assertIn(snippet, html_src)
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
