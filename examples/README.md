@@ -344,6 +344,56 @@ Measured output highlights (`test`, `3,080` items, `77` intents, `L=3, K=24`, se
 - **Reconstruction MSE:** `1.0000 -> 0.6557` (`34.4%` drop; `65.6%` residual MSE remains)
 - **Invalid-ID rate:** `83.20%` uniform / `78.20%` `temp=0.7` unconstrained vs. **`0.00%` trie-constrained**
 
+### Real Dense Neural Embeddings: CLINC150 `val` + `all-MiniLM-L6-v2` (Optional Isolated `.venv` -> Stdlib CLI)
+
+End-to-end practitioner recipe running existing stdlib-only `sid-doctor` commands (`check -> audit -> repair`) on real **384-dim dense neural embeddings** of CLINC150 `val` (`3,000` utterances, `150` intents, CC BY 3.0) encoded with [`sentence-transformers/all-MiniLM-L6-v2`](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) (`Apache-2.0`, pinned revision `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`, mean-token pooling + L2 normalization, `max_seq_length=256`), reusing `experiments/run_e4.py --stage embed` and its `.cache/` artifacts:
+
+- **Optional dependencies stay isolated:** `src/sid_doctor/` remains 100% Python stdlib-only. ONNX inference dependencies (`onnxruntime`, `tokenizers`, `numpy`) are installed only in a gitignored `.venv`, and datasets/model weights/embeddings stay under gitignored `.cache/` (never bundled).
+- **Fresh user download & cache provenance:** Running `experiments/run_e4.py --stage embed` once fetches ~`93.4 MB` total into `.cache/` and verifies sizes/hashes:
+  - `.cache/clinc150/data_full.json`: `2,495,390` bytes · SHA-256 `36923c3705a59e08fe9c3883d8bc2dd966ef93e22cb78ac41171782a698d56e0`
+  - `.cache/e4_minilm/model.onnx`: `90,405,214` bytes · SHA-256 `6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452`
+  - `.cache/e4_minilm/tokenizer.json`: `466,247` bytes · SHA-256 `be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037`
+  - Output `.cache/e4_minilm/clinc150_val_minilm_l6_v2.npy`: `4,608,128` bytes (`float32`, shape `(3000, 384)`) · SHA-256 `1127bec5fcf291801c1611ea33a05bf930eb852f22b007ee1537570bd01ee929` (E4 metadata recorded `17.7 s` CPU for `--stage embed` on `python 3.12.3`, `numpy 2.5.5`, `onnxruntime 1.32.0`, `tokenizers 1.0.0`).
+- **Offline behavior & verification disclosure:** Once `.cache/clinc150/data_full.json`, `model.onnx`, and `tokenizer.json` are cached, `--stage embed --offline` runs without network access; once `clinc150_val_minilm_l6_v2.npy` exists, Steps 2–4 below run strictly offline with stdlib-only `python3` (no `.venv` needed). In this check environment, `.cache/clinc150/data_full.json` and `.cache/e4_minilm/clinc150_val_minilm_l6_v2.npy` were already cached from E4, so Steps 2–4 were executed end to end offline; fresh network downloads and `.venv` ONNX execution were not re-run during this verification.
+
+```bash
+# 1. Optional isolated venv + one-time embed stage (skip if .cache/e4_minilm/clinc150_val_minilm_l6_v2.npy exists):
+python3 -m venv .venv
+.venv/bin/pip install onnxruntime tokenizers numpy
+PYTHONPATH=src .venv/bin/python experiments/run_e4.py --stage embed          # add --offline when cached
+
+# 2. Export matching CLINC150 val item IDs (clinc150_val_00000..clinc150_val_02999, stdlib-only, offline):
+PYTHONPATH=src python3 -c "
+from pathlib import Path
+from sid_doctor.clinc150 import fetch_clinc150_bytes, parse_clinc150_split
+raw, *_ = fetch_clinc150_bytes(offline=True)
+item_ids, _, _ = parse_clinc150_split(raw, split='val')
+Path('.cache/e4_minilm/clinc150_val_ids.txt').write_text('\n'.join(item_ids) + '\n', encoding='utf-8')
+"
+
+# 3. Run sid-doctor check on the 384-dim .npy embeddings with real IDs and export base SIDs (stdlib-only, offline):
+PYTHONPATH=src python3 -m sid_doctor check \
+  --input .cache/e4_minilm/clinc150_val_minilm_l6_v2.npy \
+  --ids .cache/e4_minilm/clinc150_val_ids.txt \
+  --levels 3 --codebook-size 24 --seed 42 \
+  --export-sids .cache/e4_minilm/clinc150_val_minilm_s42.jsonl
+
+# 4. Audit exported base SIDs (exact metrics + top 5 colliding buckets), repair collisions, and re-audit:
+PYTHONPATH=src python3 -m sid_doctor audit \
+  .cache/e4_minilm/clinc150_val_minilm_s42.jsonl --codebook-size 24 --show-collisions 5
+PYTHONPATH=src python3 -m sid_doctor repair \
+  .cache/e4_minilm/clinc150_val_minilm_s42.jsonl \
+  --out .cache/e4_minilm/clinc150_val_minilm_s42_repaired.jsonl --force
+PYTHONPATH=src python3 -m sid_doctor audit \
+  .cache/e4_minilm/clinc150_val_minilm_s42_repaired.jsonl --codebook-sizes 24,24,24,25
+```
+
+Measured output highlights (offline CPU run on cached `.npy`, `3,000` items, `dim=384`, `L=3, K=24, seed=42`, default `--samples 500` / `n_samples=500`, `temp=0.7`):
+- **`check` (`59.2 s` / `59,210.1 ms` CPU):** Health Score `45.2/100 (Grade D)`, pre-suffix collision rate `74.67%` (`2,240/3,000` dupes, `760/3,000` unique base codes, max bucket `25`), mean codebook utilization `100.00%` (`0/24` dead/level), L0 prefix imbalance `2.41x` (`4.44 / 4.58` bits, `96.9%`), reconstruction MSE `1.0000 -> 0.5804` (`42.0%` drop; L0 `0.7126`, L1 `0.6323`, L2 `0.5804`), catalog coverage `5.50%` (`760/13,824`), sampled (`n_samples=500`, default `--samples 500`) unconstrained invalid rate `95.40%` (uniform) / `44.20%` (`temp=0.7`) vs. `0.00%` trie-constrained.
+- **`audit --codebook-size 24 --show-collisions 5` (`83.8 ms`):** exact `760 / 3,000` unique base codes, `90.97%` (`2,729/3,000`) items in `489` colliding buckets (min suffix alphabet `25`; top buckets `[10, 11, 12]` and `[13, 3, 3]` at `size=25`, `[2, 1, 20]` at `size=23`, `[10, 4, 22]` at `size=21`, `[6, 11, 20]` at `size=20`), exact catalog coverage `5.4977%`, exact uniform unconstrained invalid `94.5023%` (`1 - coverage`, vs. `check`'s 500-sample estimate) vs. `0.00%` trie-constrained, per-level entropy L0 `96.9%` / L1 `85.0%` / L2 `66.6%`, per-prefix imbalance P1 `2.41x` / P2 `7.12x` / P3 `12.50x`.
+- **`repair` (`202.6 ms`) + post-repair `audit --codebook-sizes 24,24,24,25` (`73.4 ms`):** appends 1 deterministic suffix token (`L = 3 -> 4`, suffix vocabulary `25`, `2,240/3,000` items needing a nonzero suffix), reaching verified `100.00%` (`3,000/3,000`) uniqueness (`0.00%` collisions, max bucket `1`, ID-space `345,600`, exact coverage `0.8681%`, exact uniform unconstrained invalid `99.1319%`, trie-constrained `0.00%`).
+- **What this proves and does not prove:** Demonstrates the stdlib-only CLI (`check -> audit -> repair`) running end to end on real 384-dim dense neural `.npy` embeddings with real item IDs and diagnosing codebook crowding (`74.67%` pre-suffix collisions at `K=24, L=3`). It does **not** prove downstream retrieval quality (no Recall@K, NDCG@K, or MRR@K claim; heuristic health score only; single corpus, single model, single seed; suffix repair guarantees unique IDs only and does not fix semantic crowding).
+
 ---
 
 ## 5. Shareable Markdown Report Card, SVG Visual, and JSON

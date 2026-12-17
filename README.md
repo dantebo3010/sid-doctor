@@ -136,6 +136,51 @@ PYTHONPATH=src python3 -m sid_doctor banking77 --input /path/to/test.csv --offli
 - **Observed runtime SHA-256:** `d12d6e3bc4c3103966ae786dc435913c0c563dfa328f5a3646d0e62cfeeb474d`
 - **Embedding disclosure:** Deterministic `hashlib.blake2b` signed hashed TF-IDF (word unigrams + bigrams, corpus IDF from `test`, L2-normalized, `dim=64`)—**real text, NOT neural embeddings**. Tokenizer is unsupervised; intent labels are used solely for provenance/counts.
 
+### Real Dense Neural Embeddings Try-It (CLINC150 `val` + `all-MiniLM-L6-v2`)
+
+Want to run `sid-doctor` end to end on real **dense neural embeddings** rather than hashed TF-IDF? Reuse the pinned E4 embed stage (`experiments/run_e4.py --stage embed`) to encode CLINC150 `val` (`3,000` utterances, `150` intents, CC BY 3.0) with [`sentence-transformers/all-MiniLM-L6-v2`](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) (`Apache-2.0`, pinned revision `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`, `384`-dim mean-pooled L2-normalized `float32`), then run the existing stdlib-only `sid-doctor check`, `audit`, and `repair` commands:
+
+- **Dependency & data isolation:** `src/sid_doctor/` stays 100% Python stdlib-only. Optional ONNX inference packages (`onnxruntime`, `tokenizers`, `numpy`) live in a gitignored `.venv`, and downloaded datasets/models/embeddings stay under gitignored `.cache/` (never bundled).
+- **Sizes & provenance:** One-time network fetch for a fresh user downloads ~`93.4 MB` into `.cache/` (`data_full.json`: `2,495,390` bytes, SHA-256 `36923c3705a59e08fe9c3883d8bc2dd966ef93e22cb78ac41171782a698d56e0`; `onnx/model.onnx`: `90,405,214` bytes, SHA-256 `6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452`; `tokenizer.json`: `466,247` bytes, SHA-256 `be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037`) and writes `.cache/e4_minilm/clinc150_val_minilm_l6_v2.npy` (`4,608,128` bytes, shape `(3000, 384)`, SHA-256 `1127bec5fcf291801c1611ea33a05bf930eb852f22b007ee1537570bd01ee929`; E4 metadata recorded `17.7 s` CPU for `--stage embed`). Pass `--offline` once cached; if `.npy` is already present, skip Step 1 completely and run Steps 2–4 strictly offline with stdlib-only `python3`. *(Verification note: in this repo's check environment, `.cache/clinc150/data_full.json` and `.cache/e4_minilm/clinc150_val_minilm_l6_v2.npy` were already cached from E4, so Steps 2–4 below were executed end to end offline; fresh network download and `.venv` ONNX execution were not re-run during this check.)*
+
+```bash
+# 1. Optional isolated venv + one-time embed stage (skip if .cache/e4_minilm/clinc150_val_minilm_l6_v2.npy exists):
+python3 -m venv .venv
+.venv/bin/pip install onnxruntime tokenizers numpy
+PYTHONPATH=src .venv/bin/python experiments/run_e4.py --stage embed          # or add --offline when cached
+
+# 2. Write real CLINC150 val item IDs (clinc150_val_00000..clinc150_val_02999, stdlib-only, offline):
+PYTHONPATH=src python3 -c "
+from pathlib import Path
+from sid_doctor.clinc150 import fetch_clinc150_bytes, parse_clinc150_split
+raw, *_ = fetch_clinc150_bytes(offline=True)
+item_ids, _, _ = parse_clinc150_split(raw, split='val')
+Path('.cache/e4_minilm/clinc150_val_ids.txt').write_text('\n'.join(item_ids) + '\n', encoding='utf-8')
+"
+
+# 3. Diagnose the 384-dim neural .npy embeddings with real IDs and export base SIDs (stdlib-only, offline):
+PYTHONPATH=src python3 -m sid_doctor check \
+  --input .cache/e4_minilm/clinc150_val_minilm_l6_v2.npy \
+  --ids .cache/e4_minilm/clinc150_val_ids.txt \
+  --levels 3 --codebook-size 24 --seed 42 \
+  --export-sids .cache/e4_minilm/clinc150_val_minilm_s42.jsonl
+
+# 4. Audit exported base SIDs (exact metrics + top 5 colliding buckets), repair collisions, and verify:
+PYTHONPATH=src python3 -m sid_doctor audit \
+  .cache/e4_minilm/clinc150_val_minilm_s42.jsonl --codebook-size 24 --show-collisions 5
+PYTHONPATH=src python3 -m sid_doctor repair \
+  .cache/e4_minilm/clinc150_val_minilm_s42.jsonl \
+  --out .cache/e4_minilm/clinc150_val_minilm_s42_repaired.jsonl --force
+PYTHONPATH=src python3 -m sid_doctor audit \
+  .cache/e4_minilm/clinc150_val_minilm_s42_repaired.jsonl --codebook-sizes 24,24,24,25
+```
+
+- **Measured CPU output (this machine, stdlib-only offline run on cached `.npy`):**
+  - `check` (`59.2 s` CPU): **Health Score `45.2/100 (Grade D)`**, **`74.67%` pre-suffix collisions** (`2,240/3,000` dupes, `760/3,000` unique base codes, max bucket `25`), `100.00%` utilization (`0/24` dead/level), L0 imbalance `2.41x` (`4.44/4.58` bits), MSE `1.0000 -> 0.5804` (`42.0%` drop), `5.50%` catalog coverage, sampled (`n_samples=500`, default `--samples 500`) unconstrained invalid `95.40%` uniform / `44.20%` `temp=0.7` vs. **`0.00%` trie-constrained**.
+  - `audit --show-collisions 5` (`83.8 ms`): exact `760/3,000` unique base codes, **`90.97%` (`2,729/3,000`) items in `489` colliding buckets** (largest buckets `[10, 11, 12]` and `[13, 3, 3]` at `size=25`), exact uniform unconstrained invalid `94.5023%` (`1 - coverage`, vs. `check`'s 500-sample estimate) vs. `0.00%` trie-constrained.
+  - `repair` (`202.6 ms`) + post-repair `audit` (`73.4 ms`): `L = 3 -> 4` (suffix vocab `25`), verified `3,000/3,000` unique (`0.00%` collisions, max bucket `1`, exact coverage `0.8681%`, exact uniform invalid `99.1319%`).
+- **What this proves and does not prove:** Shows the stdlib-only CLI (`check -> audit -> repair`) running end to end on real 384-dim dense neural `.npy` vectors with real item IDs, surfacing severe codebook crowding (`74.67%` collisions at `K=24, L=3` vs. `17.53%` on 64-dim hashed TF-IDF). It makes **no downstream retrieval quality claim** (no Recall@K, NDCG@K, or MRR@K; heuristic health score only; single corpus, single model, single seed; suffix repair guarantees unique IDs only and does not fix semantic crowding). See [`examples/README.md`](examples/README.md) for the full recipe.
+
 ## Install & 30-Second Quickstart
 
 Requires **Python >=3.10** with **no runtime dependencies** (standard library only). Not on PyPI yet—install directly from git in one command:
@@ -610,12 +655,12 @@ Grades: **A** (`>=85`), **B** (`>=70`), **C** (`>=55`), **D** (`>=40`), **F** (`
 
 ## Honest Limitations
 
-- **Hashed TF-IDF, not neural embeddings (for `clinc150` and `banking77`)**: The built-in CLINC150 and BANKING77 demos use deterministic `blake2b` signed hashed TF-IDF over real utterances to stay stdlib-only and CPU-only. For neural representations, export your own embeddings to `.npy`, `.json`, `.jsonl`/`.ndjson`, `.csv`, or `.tsv` and run `sid-doctor check --input ...`.
+- **Hashed TF-IDF, not neural embeddings (for `clinc150` and `banking77`)**: The built-in CLINC150 and BANKING77 demos use deterministic `blake2b` signed hashed TF-IDF over real utterances to stay stdlib-only and CPU-only. For neural representations, run the [Real Dense Neural Embeddings Try-It](#real-dense-neural-embeddings-try-it-clinc150-val--all-minilm-l6-v2) above or export your own embeddings to `.npy`, `.npz`, `.json`, `.jsonl`/`.ndjson`, `.csv`, or `.tsv` and run `sid-doctor check --input ...`.
 - **Synthetic default (`demo`)**: `demo` (and `check` without `--input`) uses deterministic clustered Gaussian-like synthetic vectors, which compress much more cleanly than real sparse text or long-tail catalogs.
 - **RK-Means, not RQ-VAE**: `sid-doctor` implements pure-Python Residual K-Means (RK-Means), not neural Residual Quantized VAEs (RQ-VAE) with learned encoders/commit losses.
 - **Heuristic health score**: The 0–100 score and penalty weights are hand-tuned heuristics designed to surface common failure modes quickly, not a universal quality metric.
 - **No downstream retrieval quality claim**: Good codebook hygiene (low collisions, balanced prefixes, 0% invalid constrained decoding) is necessary for sanity, not sufficient to guarantee strong Recall@K or NDCG@K on your downstream task.
-- **Pure-Python CPU performance & memory**: Embedding commands (`check`, `demo`, `clinc150`, `banking77`) enforce safety caps (`MAX_ITEMS=50,000`, `MAX_DIM=512`) to prevent accidental OOM or multi-hour runs in pure Python. Measured synthetic scaling (single run per config, `L=3, K=24, max_iter=20`, Python 3.12; timings vary run to run): `n=1,000` takes `5.27 s` (`dim=64`) / `24.64 s` (`dim=384`), and `n=3,000` takes `25.09 s` (`dim=64`) / `118.76 s` (`dim=384`, ~2 minutes, not 30 seconds)—so `dim=384` is slow at `n >= 3,000` in pure Python ([`benchmarks/README.md`](benchmarks/README.md)). Pre-computed SID commands (`audit`, `compare`, `repair`) are `O(n)` (`O(n log n)` for `repair` due to item-ID sorting) and use a separate cap (`MAX_SID_ITEMS=2,000,000`), though SID files are loaded in memory.
+- **Pure-Python CPU performance & memory**: Embedding commands (`check`, `demo`, `clinc150`, `banking77`) enforce safety caps (`MAX_ITEMS=50,000`, `MAX_DIM=512`) to prevent accidental OOM or multi-hour runs in pure Python. Post-optimization single-machine synthetic `RKMeansTokenizer` (`balanced=False`) fit timings (`L=3, K=24, max_iter=20, seed=42`, Python `3.12.3`, Linux `x86_64`, interleaved median of `3` repeats, single pair for `n=3,000, dim=384`; [`benchmarks/README.md`](benchmarks/README.md)): `n=1,000` takes `0.6450 s` (`dim=64`) / `2.5287 s` (`dim=384`), and `n=3,000` takes `3.0150 s` (`dim=64`) / `11.6306 s` (`dim=384`). These benchmark timings measure `RKMeansTokenizer.fit_transform` on synthetic Gaussian clusters, not end-to-end CLI runtime (which adds file I/O, diagnostics, and decoding sampling; data distribution and convergence can also change runtime—for example, `sid-doctor check` on `3,000` real `384`-dim `all-MiniLM-L6-v2` CLINC150 vectors measured `59.2 s` end to end on this machine). Execution remains single-threaded pure Python and timings vary across hardware, CPU load, and data distribution. Pre-computed SID commands (`audit`, `compare`, `repair`) are `O(n)` (`O(n log n)` for `repair` due to item-ID sorting) and use a separate cap (`MAX_SID_ITEMS=2,000,000`), though SID files are loaded in memory.
 
 ## Roadmap
 

@@ -223,5 +223,48 @@ class TestAuditScalingBenchmark(unittest.TestCase):
             self.assertIn("Error:", stderr.getvalue())
 
 
+class TestPerformanceAndTryItDocsConsistency(unittest.TestCase):
+    """Pin README/examples consistency with post-optimization benchmarks and real-data try-it."""
+
+    def setUp(self) -> None:
+        self.repo_root = Path(__file__).resolve().parent.parent
+        self.readme = (self.repo_root / "README.md").read_text(encoding="utf-8")
+        self.benchmarks_readme = (
+            self.repo_root / "benchmarks" / "README.md"
+        ).read_text(encoding="utf-8")
+        self.examples_readme = (
+            self.repo_root / "examples" / "README.md"
+        ).read_text(encoding="utf-8")
+
+    def test_readme_does_not_claim_stale_pre_optimization_rkmeans_timings(self) -> None:
+        for stale in ("5.27 s", "24.64 s", "25.09 s", "118.76 s", "dim=384 is slow"):
+            self.assertNotIn(stale, self.readme)
+
+    def test_readme_matches_post_optimization_rkmeans_fit_timings_and_caps(self) -> None:
+        for expected in (
+            "0.6450",
+            "3.0150",
+            "2.5287",
+            "11.6306",
+        ):
+            self.assertIn(expected, self.benchmarks_readme)
+            self.assertIn(f"{expected} s", self.readme)
+        for cap in ("MAX_ITEMS=50,000", "MAX_DIM=512", "MAX_SID_ITEMS=2,000,000"):
+            self.assertIn(cap, self.readme)
+
+    def test_real_data_neural_try_it_documented_in_readme_and_examples(self) -> None:
+        for required in (
+            "experiments/run_e4.py --stage embed",
+            "1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+            "clinc150_val_minilm_l6_v2.npy",
+            "--export-sids",
+            "--show-collisions 5",
+            "74.67%",
+            "45.2/100",
+        ):
+            self.assertIn(required, self.readme)
+            self.assertIn(required, self.examples_readme)
+
+
 if __name__ == "__main__":
     unittest.main()
