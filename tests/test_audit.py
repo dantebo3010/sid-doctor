@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import math
+import re
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -36,6 +37,16 @@ from sid_doctor.report import (
     format_compare_terminal,
 )
 from sid_doctor.sidfiles import SidCatalog
+
+
+_SVG_AUDIT_RUNTIME_RE = re.compile(r"Exact CPU-only audit \(\d+\.\d ms\)")
+
+
+def _normalize_audit_svg_runtime(svg: str) -> str:
+    normalized, count = _SVG_AUDIT_RUNTIME_RE.subn("Exact CPU-only audit (<RUNTIME> ms)", svg)
+    if count != 1:
+        raise AssertionError(f"Expected exactly 1 audit runtime timing string in SVG, found {count}")
+    return normalized
 
 
 def _run_cli(args: list[str]) -> tuple[int, str, str]:
@@ -810,8 +821,8 @@ class TestCollisionInspection(unittest.TestCase):
             self.assertIn("Showing 1 of 2 colliding buckets (1 omitted", md_text)
             self.assertIn("`item-04`, `item-05`, `item-06`", md_text)
             self.assertEqual(
-                svg_default.read_text(encoding="utf-8"),
-                svg_with.read_text(encoding="utf-8"),
+                _normalize_audit_svg_runtime(svg_default.read_text(encoding="utf-8")),
+                _normalize_audit_svg_runtime(svg_with.read_text(encoding="utf-8")),
             )
 
             # Terminal mode
