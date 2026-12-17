@@ -1296,6 +1296,118 @@ class TestCLI(unittest.TestCase):
                 self.assertNotIn("not found", err.lower())
                 self.assertNotIn("Traceback", err)
 
+    def test_cli_check_and_encode_with_gzipped_embeddings(self) -> None:
+        rows = [
+            {"id": f"item-{i:02d}", "embedding": [float(i % 4), float(i // 4), float((i * 3) % 5), 0.5]}
+            for i in range(16)
+        ]
+        jsonl_text = "\n".join(json.dumps(r) for r in rows) + "\n"
+        tsv_positional = "\n".join(
+            "\t".join(str(v) for v in r["embedding"]) for r in rows[:6]
+        ) + "\n"
+        ids_text = "\n".join(f"new-{i:02d}" for i in range(6)) + "\n"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_plain = Path(tmp) / "emb.jsonl"
+            p_gz = Path(tmp) / "emb.jsonl.gz"
+            p_cb = Path(tmp) / "codebooks.json"
+            p_plain.write_text(jsonl_text, encoding="utf-8")
+            p_gz.write_bytes(gzip.compress(jsonl_text.encode("utf-8")))
+
+            # check parity between plain .jsonl and .jsonl.gz + codebook export
+            c1, out1, err1 = _run_cli(
+                [
+                    "check",
+                    "--input",
+                    str(p_plain),
+                    "--levels",
+                    "2",
+                    "--codebook-size",
+                    "4",
+                    "--samples",
+                    "50",
+                    "--seed",
+                    "11",
+                    "--json",
+                ]
+            )
+            c2, out2, err2 = _run_cli(
+                [
+                    "check",
+                    "--input",
+                    str(p_gz),
+                    "--levels",
+                    "2",
+                    "--codebook-size",
+                    "4",
+                    "--samples",
+                    "50",
+                    "--seed",
+                    "11",
+                    "--export-codebooks",
+                    str(p_cb),
+                    "--json",
+                ]
+            )
+            self.assertEqual(c1, 0, msg=err1)
+            self.assertEqual(c2, 0, msg=err2)
+            d1 = json.loads(out1)
+            d2 = json.loads(out2)
+            self.assertEqual(d1["source"], "jsonl:emb.jsonl")
+            self.assertEqual(d2["source"], "jsonl.gz:emb.jsonl.gz")
+            self.assertEqual(d2["n_items"], d1["n_items"])
+            self.assertEqual(d2["levels"], d1["levels"])
+            self.assertEqual(d2["unique_base_codes"], d1["unique_base_codes"])
+            self.assertAlmostEqual(d2["collision_rate"], d1["collision_rate"])
+            self.assertAlmostEqual(d2["initial_mse"], d1["initial_mse"])
+            self.assertTrue(p_cb.exists())
+
+            # encode with positional .tsv.gz + --ids sidecar
+            p_tsv_gz = Path(tmp) / "new.tsv.gz"
+            p_ids = Path(tmp) / "new_ids.txt"
+            p_out = Path(tmp) / "encoded.jsonl"
+            p_tsv_gz.write_bytes(gzip.compress(tsv_positional.encode("utf-8")))
+            p_ids.write_text(ids_text, encoding="utf-8")
+
+            ce, oute, erre = _run_cli(
+                [
+                    "encode",
+                    str(p_tsv_gz),
+                    "--codebooks",
+                    str(p_cb),
+                    "--ids",
+                    str(p_ids),
+                    "--out",
+                    str(p_out),
+                    "--json",
+                ]
+            )
+            self.assertEqual(ce, 0, msg=erre)
+            self.assertEqual(erre, "")
+            de = json.loads(oute)
+            self.assertEqual(de["embeddings_source"], "tsv.gz:new.tsv.gz")
+            self.assertEqual(de["n_items"], 6)
+            self.assertEqual(de["levels"], 2)
+            written = [json.loads(line) for line in p_out.read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertEqual([r["id"] for r in written], [f"new-{i:02d}" for i in range(6)])
+
+            # Unsupported .npy.gz and corrupt .json.gz fail cleanly with exit 1
+            p_npy_gz = Path(tmp) / "bad.npy.gz"
+            p_npy_gz.write_bytes(gzip.compress(b"dummy"))
+            cb1, ob1, eb1 = _run_cli(["check", "--input", str(p_npy_gz)])
+            self.assertEqual(cb1, 1)
+            self.assertEqual(ob1, "")
+            self.assertIn("Unsupported gzipped embeddings file extension", eb1)
+            self.assertNotIn("Traceback", eb1)
+
+            p_corrupt = Path(tmp) / "bad.json.gz"
+            p_corrupt.write_bytes(b"corrupt-bytes")
+            cb2, ob2, eb2 = _run_cli(["check", "--input", str(p_corrupt)])
+            self.assertEqual(cb2, 1)
+            self.assertEqual(ob2, "")
+            self.assertIn("Invalid, corrupt, or truncated gzip embeddings file", eb2)
+            self.assertNotIn("Traceback", eb2)
+
 
 if __name__ == "__main__":
     unittest.main()

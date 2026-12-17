@@ -1,9 +1,10 @@
-"""Synthetic embedding generation and JSON/JSONL/CSV/TSV/NPY/NPZ embedding import."""
+"""Synthetic embedding generation and JSON/JSONL/CSV/TSV (plus .gz text forms)/NPY/NPZ embedding import."""
 
 from __future__ import annotations
 
 import ast
 import csv
+import gzip
 import io
 import json
 import math
@@ -14,11 +15,35 @@ import zipfile
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, BinaryIO, Sequence
+from typing import Any, BinaryIO, Sequence, TextIO
 
 MAX_ITEMS = 50_000
 MAX_DIM = 512
 MAX_CLUSTERS = 1_000
+
+MAX_GZIP_DECOMPRESSED_BYTES = 256 * 1024 * 1024  # 256 MiB safety cap
+_GZIP_READ_CHUNK_BYTES = 65_536
+GZIP_EMBEDDING_EXTENSIONS = (
+    ".json.gz",
+    ".jsonl.gz",
+    ".ndjson.gz",
+    ".csv.gz",
+    ".tsv.gz",
+)
+SUPPORTED_EMBEDDING_EXTENSIONS = (
+    ".json",
+    ".jsonl",
+    ".ndjson",
+    ".csv",
+    ".tsv",
+    ".json.gz",
+    ".jsonl.gz",
+    ".ndjson.gz",
+    ".csv.gz",
+    ".tsv.gz",
+    ".npy",
+    ".npz",
+)
 
 MAX_NPZ_MEMBERS = 16
 MAX_NPZ_MEMBER_BYTES = 256 * 1024 * 1024  # 256 MiB per member
@@ -172,9 +197,74 @@ def _coerce_float_list(raw: Any, index: int) -> list[float]:
     return result
 
 
-def _load_json(path: Path) -> Dataset:
-    with path.open("r", encoding="utf-8") as f:
-        payload = json.load(f)
+def _read_gzip_bytes_bounded(
+    path: Path,
+    *,
+    max_bytes: int | None = None,
+    file_label: str = "file",
+) -> bytes:
+    """Stream-decompress a gzip file into memory with a strict upper bound on bytes."""
+    cap = MAX_GZIP_DECOMPRESSED_BYTES if max_bytes is None else max_bytes
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
+        raise ValueError(f"max_bytes must be an integer >= 1, got {cap!r}.")
+    if path.is_dir():
+        dir_label = "SID" if file_label == "SID file" else file_label
+        raise ValueError(f"Gzipped {dir_label} path is a directory, not a file: {path}")
+    if path.stat().st_size == 0:
+        raise ValueError(
+            f"Invalid, corrupt, or truncated gzip {file_label} '{path.name}': file is empty (0 bytes)."
+        )
+
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        with gzip.open(path, "rb") as gz:
+            while True:
+                remaining = cap - total
+                to_read = min(_GZIP_READ_CHUNK_BYTES, remaining + 1)
+                chunk = gz.read(to_read)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > cap:
+                    raise ValueError(
+                        f"Decompressed size of gzipped {file_label} '{path.name}' "
+                        f"exceeds safety cap MAX_GZIP_DECOMPRESSED_BYTES={cap}."
+                    )
+                chunks.append(chunk)
+    except ValueError:
+        raise
+    except (gzip.BadGzipFile, zlib.error, EOFError, OSError) as exc:
+        raise ValueError(
+            f"Invalid, corrupt, or truncated gzip {file_label} '{path.name}': {exc}"
+        ) from exc
+
+    return b"".join(chunks)
+
+
+def _read_gzip_text_bounded(
+    path: Path,
+    *,
+    max_bytes: int | None = None,
+    file_label: str = "file",
+) -> str:
+    """Decompress a gzipped UTF-8 text file with bounded reads."""
+    raw = _read_gzip_bytes_bounded(path, max_bytes=max_bytes, file_label=file_label)
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"Gzipped {file_label} '{path.name}' is not valid UTF-8: {exc}"
+        ) from exc
+
+
+def _parse_json_text(raw_text: str, *, filename: str, source: str) -> Dataset:
+    try:
+        payload = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"Invalid JSON in '{filename}' (line {exc.lineno}, col {exc.colno}): {exc.msg}."
+        ) from exc
 
     item_ids: list[str] = []
     vectors: list[list[float]] = []
@@ -223,97 +313,128 @@ def _load_json(path: Path) -> Dataset:
     return Dataset(
         item_ids=item_ids,
         vectors=vectors,
-        source=f"json:{path.name}",
+        source=source,
         has_explicit_ids=has_explicit_ids,
     )
 
 
-def _load_jsonl(path: Path) -> Dataset:
+def _load_json(path: Path) -> Dataset:
+    raw_text = path.read_text(encoding="utf-8")
+    return _parse_json_text(raw_text, filename=path.name, source=f"json:{path.name}")
+
+
+def _load_json_gz(path: Path) -> Dataset:
+    raw_text = _read_gzip_text_bounded(path, file_label="embeddings file")
+    return _parse_json_text(
+        raw_text,
+        filename=path.name,
+        source=f"json.gz:{path.name}",
+    )
+
+
+def _parse_jsonl_stream(stream: TextIO, *, filename: str, source: str) -> Dataset:
     item_ids: list[str] = []
     vectors: list[list[float]] = []
     has_explicit_ids: bool | None = None
 
-    try:
-        with path.open("r", encoding="utf-8") as f:
-            for line_no, raw_line in enumerate(f, start=1):
-                line = raw_line.strip()
-                if not line:
-                    continue
-                if len(vectors) >= MAX_ITEMS:
-                    raise ValueError(
-                        f"Dataset exceeds safety cap MAX_ITEMS={MAX_ITEMS}."
-                    )
-                try:
-                    record = json.loads(line)
-                except json.JSONDecodeError as exc:
-                    raise ValueError(
-                        f"Malformed JSON on line {line_no} of '{path.name}': {exc.msg}."
-                    ) from exc
+    for line_no, raw_line in enumerate(stream, start=1):
+        line = raw_line.strip()
+        if not line:
+            continue
+        if len(vectors) >= MAX_ITEMS:
+            raise ValueError(
+                f"Dataset exceeds safety cap MAX_ITEMS={MAX_ITEMS}."
+            )
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"Malformed JSON on line {line_no} of '{filename}': {exc.msg}."
+            ) from exc
 
-                idx = len(vectors)
-                if isinstance(record, list):
-                    rec_has_id = False
-                    item_id = f"item_{idx:05d}"
-                    vec = _coerce_float_list(record, idx)
-                elif isinstance(record, dict):
-                    vec_raw = (
-                        record.get("embedding")
-                        if "embedding" in record
-                        else (
-                            record.get("vector")
-                            if "vector" in record
-                            else record.get("values")
-                        )
-                    )
-                    if vec_raw is None:
-                        raise ValueError(
-                            f"Line {line_no} missing 'embedding', 'vector', or 'values' key."
-                        )
-                    rec_has_id = "id" in record
-                    if rec_has_id:
-                        raw_id = record["id"]
-                        if raw_id is None or isinstance(raw_id, bool):
-                            raise ValueError(
-                                f"Invalid item ID {raw_id!r} on line {line_no}."
-                            )
-                        item_id = str(raw_id)
-                        if not item_id.strip():
-                            raise ValueError(
-                                f"Empty or whitespace-only item ID on line {line_no}."
-                            )
-                    else:
-                        item_id = f"item_{idx:05d}"
-                    vec = _coerce_float_list(vec_raw, idx)
-                else:
+        idx = len(vectors)
+        if isinstance(record, list):
+            rec_has_id = False
+            item_id = f"item_{idx:05d}"
+            vec = _coerce_float_list(record, idx)
+        elif isinstance(record, dict):
+            vec_raw = (
+                record.get("embedding")
+                if "embedding" in record
+                else (
+                    record.get("vector")
+                    if "vector" in record
+                    else record.get("values")
+                )
+            )
+            if vec_raw is None:
+                raise ValueError(
+                    f"Line {line_no} missing 'embedding', 'vector', or 'values' key."
+                )
+            rec_has_id = "id" in record
+            if rec_has_id:
+                raw_id = record["id"]
+                if raw_id is None or isinstance(raw_id, bool):
                     raise ValueError(
-                        f"Line {line_no} must be a JSON list of numbers or JSON object, "
-                        f"got {type(record).__name__}."
+                        f"Invalid item ID {raw_id!r} on line {line_no}."
                     )
-
-                if has_explicit_ids is None:
-                    has_explicit_ids = rec_has_id
-                elif rec_has_id != has_explicit_ids:
+                item_id = str(raw_id)
+                if not item_id.strip():
                     raise ValueError(
-                        f"Mixed records with and without explicit 'id' in '{path.name}' "
-                        f"(first mismatch at line {line_no})."
+                        f"Empty or whitespace-only item ID on line {line_no}."
                     )
+            else:
+                item_id = f"item_{idx:05d}"
+            vec = _coerce_float_list(vec_raw, idx)
+        else:
+            raise ValueError(
+                f"Line {line_no} must be a JSON list of numbers or JSON object, "
+                f"got {type(record).__name__}."
+            )
 
-                item_ids.append(item_id)
-                vectors.append(vec)
-    except UnicodeDecodeError as exc:
-        raise ValueError(
-            f"JSONL file '{path.name}' is not valid UTF-8: {exc}"
-        ) from exc
+        if has_explicit_ids is None:
+            has_explicit_ids = rec_has_id
+        elif rec_has_id != has_explicit_ids:
+            raise ValueError(
+                f"Mixed records with and without explicit 'id' in '{filename}' "
+                f"(first mismatch at line {line_no})."
+            )
+
+        item_ids.append(item_id)
+        vectors.append(vec)
 
     if not vectors:
-        raise ValueError(f"JSONL file '{path.name}' is empty.")
+        raise ValueError(f"JSONL file '{filename}' is empty.")
 
     _validate_vectors(vectors, item_ids)
     return Dataset(
         item_ids=item_ids,
         vectors=vectors,
-        source=f"jsonl:{path.name}",
+        source=source,
         has_explicit_ids=bool(has_explicit_ids),
+    )
+
+
+def _load_jsonl(path: Path) -> Dataset:
+    try:
+        with path.open("r", encoding="utf-8") as f:
+            return _parse_jsonl_stream(
+                f,
+                filename=path.name,
+                source=f"jsonl:{path.name}",
+            )
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"JSONL file '{path.name}' is not valid UTF-8: {exc}"
+        ) from exc
+
+
+def _load_jsonl_gz(path: Path) -> Dataset:
+    raw_text = _read_gzip_text_bounded(path, file_label="embeddings file")
+    return _parse_jsonl_stream(
+        io.StringIO(raw_text),
+        filename=path.name,
+        source=f"jsonl.gz:{path.name}",
     )
 
 
@@ -325,19 +446,18 @@ def _is_float(token: str) -> bool:
         return False
 
 
-def _load_delimited(
-    path: Path,
+def _parse_delimited_stream(
+    stream: TextIO,
     *,
     delimiter: str,
     label: str,
-    source_prefix: str,
+    source: str,
 ) -> Dataset:
-    with path.open("r", encoding="utf-8", newline="") as f:
-        rows = [
-            row
-            for row in csv.reader(f, delimiter=delimiter)
-            if any(cell.strip() for cell in row)
-        ]
+    rows = [
+        row
+        for row in csv.reader(stream, delimiter=delimiter)
+        if any(cell.strip() for cell in row)
+    ]
 
     if not rows:
         raise ValueError(f"{label} file is empty.")
@@ -383,8 +503,40 @@ def _load_delimited(
     return Dataset(
         item_ids=item_ids,
         vectors=vectors,
-        source=f"{source_prefix}:{path.name}",
+        source=source,
         has_explicit_ids=first_col_is_id,
+    )
+
+
+def _load_delimited(
+    path: Path,
+    *,
+    delimiter: str,
+    label: str,
+    source_prefix: str,
+) -> Dataset:
+    with path.open("r", encoding="utf-8", newline="") as f:
+        return _parse_delimited_stream(
+            f,
+            delimiter=delimiter,
+            label=label,
+            source=f"{source_prefix}:{path.name}",
+        )
+
+
+def _load_delimited_gz(
+    path: Path,
+    *,
+    delimiter: str,
+    label: str,
+    source_prefix: str,
+) -> Dataset:
+    raw_text = _read_gzip_text_bounded(path, file_label="embeddings file")
+    return _parse_delimited_stream(
+        io.StringIO(raw_text, newline=""),
+        delimiter=delimiter,
+        label=label,
+        source=f"{source_prefix}:{path.name}",
     )
 
 
@@ -392,8 +544,16 @@ def _load_csv(path: Path) -> Dataset:
     return _load_delimited(path, delimiter=",", label="CSV", source_prefix="csv")
 
 
+def _load_csv_gz(path: Path) -> Dataset:
+    return _load_delimited_gz(path, delimiter=",", label="CSV", source_prefix="csv.gz")
+
+
 def _load_tsv(path: Path) -> Dataset:
     return _load_delimited(path, delimiter="\t", label="TSV", source_prefix="tsv")
+
+
+def _load_tsv_gz(path: Path) -> Dataset:
+    return _load_delimited_gz(path, delimiter="\t", label="TSV", source_prefix="tsv.gz")
 
 
 def _parse_npy_dtype(descr: Any) -> tuple[str, str, int, bool]:
@@ -1110,12 +1270,34 @@ def _load_npz(path: Path) -> Dataset:
 
 
 def load_embeddings(path: str | Path) -> Dataset:
-    """Load embeddings from a JSON, JSONL/NDJSON, CSV, TSV, NumPy .npy, or .npz file."""
+    """Load embeddings from JSON, JSONL/NDJSON, CSV, TSV (plain or .gz), .npy, or .npz.
+
+    Supported gzipped text forms are ``.json.gz``, ``.jsonl.gz``, ``.ndjson.gz``,
+    ``.csv.gz``, and ``.tsv.gz`` (decompressed in memory via stdlib ``gzip`` with
+    bounded chunked reads capped at ``MAX_GZIP_DECOMPRESSED_BYTES``). Other ``.gz``
+    extensions (such as ``.npy.gz``, ``.npz.gz``, or ``.txt.gz``) are rejected.
+    """
     file_path = Path(path)
     if not file_path.exists():
         raise FileNotFoundError(f"Embeddings file not found: {file_path}")
 
     suffix = file_path.suffix.lower()
+    if suffix == ".gz":
+        suffixes = [s.lower() for s in file_path.suffixes]
+        double_ext = "".join(suffixes[-2:]) if len(suffixes) >= 2 else ".gz"
+        if double_ext == ".json.gz":
+            return _load_json_gz(file_path)
+        if double_ext in (".jsonl.gz", ".ndjson.gz"):
+            return _load_jsonl_gz(file_path)
+        if double_ext == ".csv.gz":
+            return _load_csv_gz(file_path)
+        if double_ext == ".tsv.gz":
+            return _load_tsv_gz(file_path)
+        raise ValueError(
+            f"Unsupported gzipped embeddings file extension '{double_ext}' for '{file_path.name}'. "
+            f"Supported gzipped extensions: {', '.join(GZIP_EMBEDDING_EXTENSIONS)} "
+            f"(all supported extensions: {', '.join(SUPPORTED_EMBEDDING_EXTENSIONS)})."
+        )
     if suffix == ".npz":
         return _load_npz(file_path)
     if suffix == ".npy":
@@ -1136,7 +1318,8 @@ def load_embeddings(path: str | Path) -> Dataset:
         return _load_tsv(file_path)
     raise ValueError(
         f"Unsupported file format '{suffix}'. "
-        "Please provide a .json, .jsonl, .ndjson, .csv, .tsv, .npy, or .npz file."
+        f"Please provide a {', '.join(SUPPORTED_EMBEDDING_EXTENSIONS[:-1])}, "
+        f"or {SUPPORTED_EMBEDDING_EXTENSIONS[-1]} file."
     )
 
 

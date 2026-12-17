@@ -9,6 +9,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Safe stdlib gzipped embedding text input (`src/sid_doctor/data.py`, `src/sid_doctor/sidfiles.py`, `src/sid_doctor/cli.py`, `tests/test_data.py`, `tests/test_cli.py`)**:
+  - Added `.json.gz`, `.jsonl.gz`, `.ndjson.gz`, `.csv.gz`, and `.tsv.gz` support to `data.load_embeddings` (propagating automatically to `sid-doctor check` and `sid-doctor encode`), moving the shared bounded stdlib `gzip` reader and `MAX_GZIP_DECOMPRESSED_BYTES = 256 MiB` cap into `data.py` (with `sidfiles.py` delegating cleanly with no circular imports and unchanged SID/predictions behavior and error messages).
+  - Reuses the existing JSON, JSONL/NDJSON, CSV, and TSV parsers, validation, explicit-ID / `--ids` sidecar rules, and `MAX_ITEMS` / `MAX_DIM` caps; sets honest gzip-aware `source` labels (`json.gz:<name>`, `jsonl.gz:<name>`, `csv.gz:<name>`, `tsv.gz:<name>`).
+  - Rejects corrupt, truncated, 0-byte, non-UTF-8, or oversized gzipped embedding files with clean `ValueError` errors and rejects unsupported `.gz` double extensions such as `.npy.gz`, `.npz.gz`, or `.txt.gz`, while leaving all defaults and existing uncompressed / `.npy` / `.npz` behavior unchanged.
+
 - **Safe stdlib gzipped predictions input for `evaluate` (`src/sid_doctor/evaluate.py`, `src/sid_doctor/sidfiles.py`, `src/sid_doctor/cli.py`, `tests/test_evaluate.py`)**:
   - Added `.jsonl.gz` and `.ndjson.gz` support to `evaluate.load_predictions` and `evaluate.evaluate_files` (and `sid-doctor evaluate --predictions`), reusing the shared bounded stdlib `gzip` text reader in `sidfiles.py` (`MAX_GZIP_DECOMPRESSED_BYTES = 256 MiB`, parameterized with an optional `file_label` so existing SID behavior and messages are unchanged).
   - Rejects corrupt, truncated, 0-byte, non-UTF-8, or oversized gzipped predictions files with clean `ValueError` errors and rejects unsupported `.gz` extensions such as `.json.gz` or `.txt.gz`.

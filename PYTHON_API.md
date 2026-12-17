@@ -267,7 +267,7 @@ Load your own embeddings or pre-computed semantic IDs using stdlib-only parsers 
 ### Key Exports & Signatures
 
 - `load_embeddings(path) -> Dataset`
-  Loads `.npy` (2-D C-contiguous real numeric arrays, stdlib parser, no `numpy` required), `.npz` (in-memory stdlib `zipfile`, `embeddings.npy` or single `.npy` member, plus optional 1-D fixed-width Unicode/bytes `ids.npy`), `.json`, `.jsonl`/`.ndjson`, `.csv`, or `.tsv`. Safety caps: `50,000` items, `512` dims (`.npz`: `16` members, `256 MiB`/member, `512 MiB` total).
+  Loads `.npy` (2-D C-contiguous real numeric arrays, stdlib parser, no `numpy` required), `.npz` (in-memory stdlib `zipfile`, `embeddings.npy` or single `.npy` member, plus optional 1-D fixed-width Unicode/bytes `ids.npy`), `.json`, `.jsonl`/`.ndjson`, `.csv`, `.tsv`, and their gzip-compressed UTF-8 text forms (`.json.gz`, `.jsonl.gz`/`.ndjson.gz`, `.csv.gz`, `.tsv.gz`, stdlib `gzip` with bounded chunked reads capped at `MAX_GZIP_DECOMPRESSED_BYTES = 256 MiB`; source labels `json.gz:`, `jsonl.gz:`, `csv.gz:`, `tsv.gz:`; unsupported `.gz` extensions like `.npy.gz`, `.npz.gz`, or `.txt.gz` are rejected). Safety caps: `50,000` items, `512` dims (`.npz`: `16` members, `256 MiB`/member, `512 MiB` total).
 - `load_item_ids(path, *, max_items=None, cap_name="MAX_ITEMS") -> list[str]`
   Loads external item IDs from a `.json` list of strings or a line-delimited text file (`max_items` defaults to `MAX_ITEMS=50,000`; SID sidecars pass `MAX_SID_ITEMS=2,000,000`).
 - `apply_item_ids(dataset, item_ids) -> Dataset`

@@ -45,17 +45,18 @@ Supported formats (dispatched by file extension):
 from __future__ import annotations
 
 import csv
-import gzip
 import io
 import json
 import struct
-import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence, TextIO
 
 from .data import (
+    MAX_GZIP_DECOMPRESSED_BYTES,
     _NpyArray2D,
+    _read_gzip_bytes_bounded as _data_read_gzip_bytes_bounded,
+    _read_gzip_text_bounded as _data_read_gzip_text_bounded,
     _read_npy_1d_strings_stream,
     _read_npy_2d,
     _read_npy_2d_stream,
@@ -64,8 +65,6 @@ from .data import (
 )
 
 MAX_SID_ITEMS = 2_000_000
-MAX_GZIP_DECOMPRESSED_BYTES = 256 * 1024 * 1024  # 256 MiB safety cap
-_GZIP_READ_CHUNK_BYTES = 65_536
 
 ID_KEYS = ("id", "item_id")
 CODE_KEYS = ("sid", "semantic_id", "code", "codes")
@@ -272,41 +271,11 @@ def _read_gzip_bytes_bounded(
 ) -> bytes:
     """Stream-decompress a gzip file into memory with a strict upper bound on bytes."""
     cap = MAX_GZIP_DECOMPRESSED_BYTES if max_bytes is None else max_bytes
-    if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
-        raise ValueError(f"max_bytes must be an integer >= 1, got {cap!r}.")
-    if path.is_dir():
-        dir_label = "SID" if file_label == "SID file" else file_label
-        raise ValueError(f"Gzipped {dir_label} path is a directory, not a file: {path}")
-    if path.stat().st_size == 0:
-        raise ValueError(
-            f"Invalid, corrupt, or truncated gzip {file_label} '{path.name}': file is empty (0 bytes)."
-        )
-
-    chunks: list[bytes] = []
-    total = 0
-    try:
-        with gzip.open(path, "rb") as gz:
-            while True:
-                remaining = cap - total
-                to_read = min(_GZIP_READ_CHUNK_BYTES, remaining + 1)
-                chunk = gz.read(to_read)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > cap:
-                    raise ValueError(
-                        f"Decompressed size of gzipped {file_label} '{path.name}' "
-                        f"exceeds safety cap MAX_GZIP_DECOMPRESSED_BYTES={cap}."
-                    )
-                chunks.append(chunk)
-    except ValueError:
-        raise
-    except (gzip.BadGzipFile, zlib.error, EOFError, OSError) as exc:
-        raise ValueError(
-            f"Invalid, corrupt, or truncated gzip {file_label} '{path.name}': {exc}"
-        ) from exc
-
-    return b"".join(chunks)
+    return _data_read_gzip_bytes_bounded(
+        path,
+        max_bytes=cap,
+        file_label=file_label,
+    )
 
 
 def _read_gzip_text_bounded(
@@ -316,13 +285,12 @@ def _read_gzip_text_bounded(
     file_label: str = "SID file",
 ) -> str:
     """Decompress a gzipped UTF-8 text file with bounded reads."""
-    raw = _read_gzip_bytes_bounded(path, max_bytes=max_bytes, file_label=file_label)
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ValueError(
-            f"Gzipped {file_label} '{path.name}' is not valid UTF-8: {exc}"
-        ) from exc
+    cap = MAX_GZIP_DECOMPRESSED_BYTES if max_bytes is None else max_bytes
+    return _data_read_gzip_text_bounded(
+        path,
+        max_bytes=cap,
+        file_label=file_label,
+    )
 
 
 def _parse_json_text(raw_text: str, *, filename: str, source: str) -> SidCatalog:

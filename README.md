@@ -386,6 +386,9 @@ Supported input formats:
   - One JSON record per non-blank line: either a bare numeric vector (`[0.1, 0.2, ...]`, positional) or a JSON object (`{"id": "doc-1", "embedding": [0.1, 0.2, ...]}`; `vector`/`values` keys accepted; optional `id` must be consistently present or absent across all records).
 - **CSV / TSV** (`.csv`, `.tsv`):
   - Comma- or tab-delimited, with or without header row; optional string ID column in column 0, followed by numeric embedding columns.
+- **Gzipped text embeddings** (`.json.gz`, `.jsonl.gz`, `.ndjson.gz`, `.csv.gz`, `.tsv.gz`):
+  - Gzip-compressed UTF-8 forms of `.json`, `.jsonl`/`.ndjson`, `.csv`, and `.tsv`, decompressed in memory via stdlib `gzip` with bounded chunked reads capped at `MAX_GZIP_DECOMPRESSED_BYTES=256 MiB`, reusing the exact same parsers, validation, explicit-ID / `--ids` sidecar rules, and `MAX_ITEMS=50,000` / `MAX_DIM=512` caps.
+  - Source labels reflect compression (`json.gz:<name>`, `jsonl.gz:<name>`, `csv.gz:<name>`, `tsv.gz:<name>`). Corrupt, truncated, 0-byte, non-UTF-8, or oversized gzip files and unsupported `.gz` double extensions (such as `.npy.gz`, `.npz.gz`, or `.txt.gz`) are rejected with `ValueError`.
 
 ### Export semantic IDs for `audit` and `compare` (`--export-sids`)
 
@@ -408,7 +411,7 @@ sid-doctor encode new_items.jsonl --codebooks codebooks.json --out new_sids.json
 sid-doctor audit new_sids.jsonl --codebook-size 12
 ```
 
-- **Formats & IDs:** `encode` accepts the same embedding formats and `--ids PATH` rules as `check` (`.npy`, `.npz`, `.json`, `.jsonl`/`.ndjson`, `.csv`, `.tsv`), and writes `.jsonl`/`.ndjson` base SIDs in the same schema as `--export-sids` (refusing to overwrite inputs or existing `--out` files unless `--force` is passed; `--json` emits a machine-readable summary).
+- **Formats & IDs:** `encode` accepts the same embedding formats and `--ids PATH` rules as `check` (`.npy`, `.npz`, `.json`, `.jsonl`/`.ndjson`, `.csv`, `.tsv`, plus `.json.gz`, `.jsonl.gz`/`.ndjson.gz`, `.csv.gz`, `.tsv.gz`), and writes `.jsonl`/`.ndjson` base SIDs in the same schema as `--export-sids` (refusing to overwrite inputs or existing `--out` files unless `--force` is passed; `--json` emits a machine-readable summary).
 - **Encoding rules:** RK-Means assigns sequential residual nearest centroids; PQ assigns independent subspace nearest centroids (`subspace_slices(dim, levels)`). Ties break deterministically to the lowest centroid index. Dimension mismatches are rejected. For converged default (unbalanced) RK-Means and PQ fits, encoding the training embeddings reproduces the fitted base codes.
 - **Honesty caveats:**
   - **Base codes only (no collision suffix):** Suffixes depend on the full catalog; merge newly encoded SIDs with your existing catalog and run `sid-doctor audit` / `sid-doctor repair` after merging.

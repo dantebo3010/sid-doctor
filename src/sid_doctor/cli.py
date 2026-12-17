@@ -675,7 +675,7 @@ def build_parser() -> argparse.ArgumentParser:
     # `sid-doctor check`
     check = subparsers.add_parser(
         "check",
-        help="Diagnose semantic IDs from a JSON/JSONL/CSV/TSV/NPY embeddings file or synthetic data.",
+        help="Diagnose semantic IDs from a JSON/JSONL/CSV/TSV (plain or .gz)/NPY/NPZ embeddings file or synthetic data.",
     )
     check.add_argument(
         "--input",
@@ -684,10 +684,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="PATH",
         help=(
-            "Path to .json, .jsonl/.ndjson, .csv, .tsv, 2-D C-contiguous numeric .npy, "
-            "or .npz (embeddings.npy or single .npy member, plus optional 1-D fixed-width "
-            "string ids.npy) embeddings file (omit to use synthetic data; positional rows "
-            "get IDs item_00000, ... unless --ids is set)."
+            "Path to .json, .jsonl/.ndjson, .csv, .tsv, their gzipped text forms "
+            "(.json.gz, .jsonl.gz/.ndjson.gz, .csv.gz, .tsv.gz), 2-D C-contiguous "
+            "numeric .npy, or .npz (embeddings.npy or single .npy member, plus optional "
+            "1-D fixed-width string ids.npy) embeddings file (omit to use synthetic data; "
+            "positional rows get IDs item_00000, ... unless --ids is set)."
         ),
     )
     check.add_argument(
@@ -1395,8 +1396,9 @@ def build_parser() -> argparse.ArgumentParser:
         "file",
         type=str,
         help=(
-            "Path to embeddings file (.json, .jsonl/.ndjson, .csv, .tsv, 2-D C-contiguous "
-            "numeric .npy, or .npz with embeddings.npy)."
+            "Path to embeddings file (.json, .jsonl/.ndjson, .csv, .tsv, .json.gz, "
+            ".jsonl.gz/.ndjson.gz, .csv.gz, .tsv.gz, 2-D C-contiguous numeric .npy, "
+            "or .npz with embeddings.npy)."
         ),
     )
     encode_cmd.add_argument(

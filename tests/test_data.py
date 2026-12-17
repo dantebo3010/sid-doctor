@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import math
 import struct
@@ -1037,6 +1038,170 @@ class TestNpzImport(unittest.TestCase):
             with self.assertRaises(ValueError) as ctx:
                 load_embeddings(p_bad)
             self.assertIn("Invalid or corrupt .npz", str(ctx.exception))
+
+
+class TestGzipEmbeddingImport(unittest.TestCase):
+    def test_gzip_vs_plain_parity_all_supported_formats(self) -> None:
+        cases: list[tuple[str, str, str, bool]] = [
+            (
+                "objs.json",
+                json.dumps(
+                    [
+                        {"id": "doc-a", "embedding": [1.0, 2.0, 3.0]},
+                        {"id": "doc-b", "embedding": [4.0, 5.0, 6.0]},
+                    ]
+                ),
+                "json.gz:objs.json.gz",
+                True,
+            ),
+            (
+                "matrix.json",
+                json.dumps([[0.1, 0.2], [0.3, 0.4]]),
+                "json.gz:matrix.json.gz",
+                False,
+            ),
+            (
+                "objs.jsonl",
+                json.dumps({"id": "doc-a", "embedding": [1.0, 2.0]}) + "\n"
+                + json.dumps({"id": "doc-b", "vector": [3.0, 4.0]}) + "\n",
+                "jsonl.gz:objs.jsonl.gz",
+                True,
+            ),
+            (
+                "vecs.ndjson",
+                "\n[0.5, -0.5]\n[1.5, 2.5]\n",
+                "jsonl.gz:vecs.ndjson.gz",
+                False,
+            ),
+            (
+                "items.csv",
+                "id,d0,d1\nitem_a,1.0,-1.0\nitem_b,0.5,0.5\n",
+                "csv.gz:items.csv.gz",
+                True,
+            ),
+            (
+                "raw.csv",
+                "1.0,2.0\n3.0,4.0\n",
+                "csv.gz:raw.csv.gz",
+                False,
+            ),
+            (
+                "items.tsv",
+                "id\td0\td1\nitem_a\t1.0\t-1.0\nitem_b\t0.5\t0.5\n",
+                "tsv.gz:items.tsv.gz",
+                True,
+            ),
+            (
+                "raw.tsv",
+                "1.0\t2.0\n3.0\t4.0\n",
+                "tsv.gz:raw.tsv.gz",
+                False,
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for plain_name, content, expected_source, expected_explicit in cases:
+                with self.subTest(case=plain_name):
+                    p_plain = Path(tmp) / plain_name
+                    p_gz = Path(tmp) / f"{plain_name}.gz"
+                    p_plain.write_text(content, encoding="utf-8")
+                    p_gz.write_bytes(gzip.compress(content.encode("utf-8")))
+
+                    ds_plain = load_embeddings(p_plain)
+                    ds_gz = load_embeddings(p_gz)
+
+                    self.assertEqual(ds_gz.item_ids, ds_plain.item_ids)
+                    self.assertEqual(ds_gz.vectors, ds_plain.vectors)
+                    self.assertEqual(ds_gz.has_explicit_ids, ds_plain.has_explicit_ids)
+                    self.assertEqual(ds_gz.has_explicit_ids, expected_explicit)
+                    self.assertEqual(ds_gz.source, expected_source)
+
+                    if expected_explicit:
+                        with self.assertRaises(ValueError):
+                            apply_item_ids(ds_gz, ["x1", "x2"])
+                    else:
+                        ds_with_ids = apply_item_ids(ds_gz, ["sku-1", "sku-2"])
+                        self.assertEqual(ds_with_ids.item_ids, ["sku-1", "sku-2"])
+                        self.assertTrue(ds_with_ids.has_explicit_ids)
+                        self.assertEqual(ds_with_ids.source, expected_source)
+
+    def test_reject_corrupt_truncated_empty_dir_and_non_utf8_gzip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # Corrupt bytes
+            p_corrupt = Path(tmp) / "corrupt.json.gz"
+            p_corrupt.write_bytes(b"not-a-gzip-stream")
+            with self.assertRaises(ValueError) as ctx:
+                load_embeddings(p_corrupt)
+            self.assertIn("Invalid, corrupt, or truncated gzip embeddings file", str(ctx.exception))
+
+            # Truncated gzip stream
+            valid_gz = gzip.compress(b'[{"id": "a", "embedding": [1.0, 2.0]}]')
+            p_trunc = Path(tmp) / "trunc.json.gz"
+            p_trunc.write_bytes(valid_gz[:-6])
+            with self.assertRaises(ValueError) as ctx:
+                load_embeddings(p_trunc)
+            self.assertIn("Invalid, corrupt, or truncated gzip embeddings file", str(ctx.exception))
+
+            # 0-byte file
+            p_zero = Path(tmp) / "empty.jsonl.gz"
+            p_zero.write_bytes(b"")
+            with self.assertRaises(ValueError) as ctx:
+                load_embeddings(p_zero)
+            self.assertIn("0 bytes", str(ctx.exception))
+
+            # Non-UTF-8 decompressed payload
+            p_bad_utf8 = Path(tmp) / "bad_utf8.csv.gz"
+            p_bad_utf8.write_bytes(gzip.compress(b"id,d0\n\xff\xfe,1.0\n"))
+            with self.assertRaises(ValueError) as ctx:
+                load_embeddings(p_bad_utf8)
+            self.assertIn("not valid UTF-8", str(ctx.exception))
+
+            # Directory named *.json.gz
+            p_dir = Path(tmp) / "dir.json.gz"
+            p_dir.mkdir()
+            with self.assertRaises(ValueError) as ctx:
+                load_embeddings(p_dir)
+            self.assertIn("directory", str(ctx.exception))
+
+    def test_gzip_decompressed_size_cap(self) -> None:
+        self.assertEqual(data.MAX_GZIP_DECOMPRESSED_BYTES, 256 * 1024 * 1024)
+        payload = b"id,d0,d1\na,1.0,2.0\nb,3.0,4.0\n"
+        payload_len = len(payload)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "capped.csv.gz"
+            p.write_bytes(gzip.compress(payload))
+
+            with mock.patch.object(data, "MAX_GZIP_DECOMPRESSED_BYTES", payload_len):
+                ds = load_embeddings(p)
+                self.assertEqual(ds.n_items, 2)
+                self.assertEqual(ds.source, "csv.gz:capped.csv.gz")
+
+            with mock.patch.object(data, "MAX_GZIP_DECOMPRESSED_BYTES", payload_len - 1):
+                with self.assertRaises(ValueError) as ctx:
+                    load_embeddings(p)
+                self.assertIn(
+                    f"MAX_GZIP_DECOMPRESSED_BYTES={payload_len - 1}",
+                    str(ctx.exception),
+                )
+
+    def test_reject_unsupported_gz_double_extensions(self) -> None:
+        npy_bytes = _make_npy_bytes(
+            descr="<f4", shape=(2, 2), payload=struct.pack("<4f", 1.0, 2.0, 3.0, 4.0)
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, raw in (
+                ("vecs.npy.gz", gzip.compress(npy_bytes)),
+                ("raw_magic.npy.gz", npy_bytes),
+                ("vecs.npz.gz", gzip.compress(b"dummy")),
+                ("vecs.txt.gz", gzip.compress(b"1.0,2.0\n")),
+                ("vecs.gz", gzip.compress(b"[[1.0, 2.0]]")),
+            ):
+                with self.subTest(name=name):
+                    p = Path(tmp) / name
+                    p.write_bytes(raw)
+                    with self.assertRaises(ValueError) as ctx:
+                        load_embeddings(p)
+                    self.assertIn("Unsupported gzipped embeddings file extension", str(ctx.exception))
 
 
 if __name__ == "__main__":
