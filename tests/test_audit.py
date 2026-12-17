@@ -857,5 +857,178 @@ class TestCollisionInspection(unittest.TestCase):
             self.assertFalse(data_g["gates"]["passed"])
 
 
+class TestAuditOptimizationEquivalence(unittest.TestCase):
+    """Verify optimized audit_sids matches naive reference computation bit-for-bit."""
+
+    @staticmethod
+    def _naive_audit_dict(
+        catalog: SidCatalog,
+        *,
+        codebook_sizes: list[int] | None = None,
+    ) -> dict[str, object]:
+        import statistics
+        from collections import Counter
+        from sid_doctor.audit import _safe_ratio
+
+        n_items = catalog.n_items
+        levels = catalog.levels
+        if codebook_sizes is None:
+            resolved = [
+                max(code[lvl] for code in catalog.codes) + 1 for lvl in range(levels)
+            ]
+            inferred = True
+        else:
+            resolved = list(codebook_sizes)
+            inferred = False
+
+        base_counts = Counter(catalog.codes)
+        unique_base = len(base_counts)
+        collision_count = n_items - unique_base
+        colliding_items = sum(c for c in base_counts.values() if c >= 2)
+        max_bucket = max(base_counts.values())
+        hist = dict(sorted(Counter(base_counts.values()).items()))
+
+        per_level = []
+        for lvl in range(levels):
+            k = resolved[lvl]
+            counts = Counter(code[lvl] for code in catalog.codes)
+            used = len(counts)
+            entropy = 0.0
+            for count in counts.values():
+                p = count / n_items
+                if p > 0.0:
+                    entropy -= p * math.log2(p)
+            max_e = math.log2(k) if k > 1 else 0.0
+            per_level.append(
+                {
+                    "level": lvl,
+                    "codebook_size": k,
+                    "used_codes": used,
+                    "dead_codes": k - used,
+                    "utilization": used / k,
+                    "entropy_bits": entropy,
+                    "max_entropy_bits": max_e,
+                    "normalized_entropy": entropy / max_e if max_e > 0.0 else 0.0,
+                }
+            )
+
+        per_prefix = []
+        for p_len in range(1, levels + 1):
+            p_counts = Counter(code[:p_len] for code in catalog.codes)
+            b_sizes = list(p_counts.values())
+            max_b = max(b_sizes)
+            med_b = float(statistics.median(b_sizes))
+            per_prefix.append(
+                {
+                    "prefix_len": p_len,
+                    "unique_prefixes": len(p_counts),
+                    "max_bucket": max_b,
+                    "median_bucket": med_b,
+                    "imbalance": max_b / med_b if med_b > 0.0 else 1.0,
+                }
+            )
+
+        id_space = math.prod(resolved)
+        cov = _safe_ratio(unique_base, id_space)
+        return {
+            "codebook_sizes": resolved,
+            "codebook_inferred": inferred,
+            "unique_base_codes": unique_base,
+            "collision_count": collision_count,
+            "collision_rate": collision_count / n_items,
+            "colliding_items": colliding_items,
+            "colliding_item_rate": colliding_items / n_items,
+            "max_bucket_size": max_bucket,
+            "bucket_size_histogram": {str(k): v for k, v in hist.items()},
+            "items_needing_suffix": colliding_items,
+            "min_suffix_alphabet_size": max_bucket if max_bucket >= 2 else 0,
+            "per_level": per_level,
+            "mean_codebook_utilization": sum(x["utilization"] for x in per_level) / levels,
+            "per_prefix": per_prefix,
+            "id_space_size": id_space,
+            "catalog_coverage": cov,
+            "exact_uniform_unconstrained_invalid_rate": 1.0 - cov,
+        }
+
+    def test_exact_equivalence_across_levels_medians_and_skew(self) -> None:
+        import random
+        from sid_doctor.gates import build_audit_gates, evaluate_gates
+
+        rng = random.Random(42)
+        cases: list[tuple[str, SidCatalog, list[int] | None]] = [
+            # Single item, L=1
+            ("single_l1", SidCatalog(["a"], [(0,)], "t:single_l1"), [4]),
+            # Single colliding bucket (unique_base_codes=1, odd)
+            ("one_bucket_l2", SidCatalog(["a", "b", "c"], [(1, 2)] * 3, "t:one_bkt"), [4, 4]),
+            # Even unique_base_codes with middle elements in different histogram buckets: sizes [1, 3] -> median 2.0
+            ("even_split_median", SidCatalog(["a", "b", "c", "d"], [(0, 0), (1, 1), (1, 1), (1, 1)], "t:even_split"), [2, 2]),
+            # Even unique_base_codes with middle elements in same histogram bucket: sizes [1, 2, 2, 5] -> median 2.0
+            (
+                "even_same_median",
+                SidCatalog(
+                    [f"i{i}" for i in range(10)],
+                    [(0, 0), (0, 1), (0, 1), (1, 0), (1, 0), (1, 1), (1, 1), (1, 1), (1, 1), (1, 1)],
+                    "t:even_same",
+                ),
+                None,
+            ),
+            # Zero collisions, L=3
+            ("zero_coll_l3", SidCatalog([f"u{i}" for i in range(5)], [(i, i % 3, i % 2) for i in range(5)], "t:zero"), [6, 4, 3]),
+            # Skewed L=3 synthetic (audit_scaling distribution)
+            (
+                "skewed_l3_explicit",
+                SidCatalog(
+                    [f"item_{i}" for i in range(1_500)],
+                    [tuple(int(12 * (rng.random() ** 1.35)) for _ in range(3)) for _ in range(1_500)],
+                    "t:skew3",
+                ),
+                [16, 16, 16],
+            ),
+            # Skewed L=4 inferred codebook sizes
+            (
+                "skewed_l4_inferred",
+                SidCatalog(
+                    [f"item_{i}" for i in range(800)],
+                    [tuple(int(8 * (rng.random() ** 1.35)) for _ in range(4)) for _ in range(800)],
+                    "t:skew4",
+                ),
+                None,
+            ),
+        ]
+
+        specs = build_audit_gates(
+            max_collision_rate=0.25,
+            min_codebook_utilization=0.5,
+            max_uniform_invalid_rate=0.95,
+        )
+        for name, cat, k_sizes in cases:
+            with self.subTest(case=name):
+                rep = audit_sids(cat, codebook_sizes=k_sizes, show_collisions=5)
+                expected = self._naive_audit_dict(cat, codebook_sizes=k_sizes)
+                actual = rep.to_dict()
+                for key, exp_val in expected.items():
+                    self.assertEqual(actual[key], exp_val, msg=f"Mismatch in {key} for {name}")
+                # Gates evaluated against report match gates evaluated against naive dict
+                self.assertEqual(
+                    evaluate_gates(rep, specs),
+                    evaluate_gates(expected, specs),
+                )
+                # Collision inspection matches standalone inspect_collisions
+                self.assertEqual(
+                    rep.collision_inspection,
+                    inspect_collisions(cat, limit=5),
+                )
+
+    def test_first_oob_item_and_level_error_preserved(self) -> None:
+        cat = SidCatalog(
+            item_ids=["ok", "first-bad", "second-bad"],
+            codes=[(0, 1, 2), (1, 5, 6), (9, 0, 0)],
+            source="test:oob-order",
+        )
+        with self.assertRaises(ValueError) as ctx:
+            audit_sids(cat, codebook_sizes=[4, 4, 4])
+        self.assertIn("Token 5 at level 1 for item 'first-bad' is >= codebook size 4.", str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

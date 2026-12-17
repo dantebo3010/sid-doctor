@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import heapq
 import math
+import operator
 import statistics
 from collections import Counter
 from dataclasses import asdict, dataclass
@@ -246,18 +247,35 @@ class AuditReport:
         return data
 
 
-def _resolve_codebook_sizes(
-    catalog: SidCatalog,
-    codebook_sizes: Sequence[int] | None,
-) -> tuple[list[int], str, bool]:
-    levels = catalog.levels
-    if codebook_sizes is None:
-        inferred = [
-            max(code[lvl] for code in catalog.codes) + 1
-            for lvl in range(levels)
-        ]
-        return inferred, "inferred", True
+def _median_from_histogram(hist: dict[int, int], total: int) -> float:
+    """Compute exact median from a non-empty ascending {value: frequency} histogram."""
+    mid = total // 2
+    if total % 2 == 1:
+        acc = 0
+        for val, freq in hist.items():
+            acc += freq
+            if acc > mid:
+                return float(val)
+    else:
+        lo_target = mid - 1
+        lo_val: int | None = None
+        acc = 0
+        for val, freq in hist.items():
+            acc += freq
+            if lo_val is None and acc > lo_target:
+                lo_val = val
+            if acc > mid:
+                assert lo_val is not None
+                return (lo_val + val) / 2
+    raise ValueError("Cannot compute median of an empty histogram.")
 
+
+def _validate_codebook_size_args(
+    levels: int,
+    codebook_sizes: Sequence[int] | None,
+) -> list[int] | None:
+    if codebook_sizes is None:
+        return None
     sizes = list(codebook_sizes)
     if len(sizes) != levels:
         raise ValueError(
@@ -269,16 +287,31 @@ def _resolve_codebook_sizes(
             raise ValueError(
                 f"Codebook size for level {lvl} must be an integer >= 1, got {k!r}."
             )
+    return sizes
 
-    for item_id, code in zip(catalog.item_ids, catalog.codes):
-        for lvl, tok in enumerate(code):
-            if tok >= sizes[lvl]:
-                raise ValueError(
-                    f"Token {tok} at level {lvl} for item {item_id!r} "
-                    f"is >= codebook size {sizes[lvl]}."
-                )
 
-    return sizes, "user", False
+def _resolve_codebook_sizes(
+    catalog: SidCatalog,
+    validated_sizes: list[int] | None,
+    level_counters: Sequence[Counter[int]],
+) -> tuple[list[int], str, bool]:
+    if validated_sizes is None:
+        inferred = [max(counts) + 1 for counts in level_counters]
+        return inferred, "inferred", True
+
+    if any(
+        max(counts) >= validated_sizes[lvl]
+        for lvl, counts in enumerate(level_counters)
+    ):
+        for item_id, code in zip(catalog.item_ids, catalog.codes):
+            for lvl, tok in enumerate(code):
+                if tok >= validated_sizes[lvl]:
+                    raise ValueError(
+                        f"Token {tok} at level {lvl} for item {item_id!r} "
+                        f"is >= codebook size {validated_sizes[lvl]}."
+                    )
+
+    return validated_sizes, "user", False
 
 
 def _generate_audit_findings(
@@ -381,27 +414,35 @@ def audit_sids(
 
     n_items = catalog.n_items
     levels = catalog.levels
+    codes = catalog.codes
+    validated_sizes = _validate_codebook_size_args(levels, codebook_sizes)
+
+    # Compute per-level token counts in C via map(itemgetter(lvl), codes) so
+    # codebook size inference/bounds checks, per-level entropy, and prefix-1
+    # metrics share one pass per level without Python generator overhead.
+    level_counters = [
+        Counter(map(operator.itemgetter(lvl), codes)) for lvl in range(levels)
+    ]
     resolved_sizes, size_source, inferred = _resolve_codebook_sizes(
-        catalog, codebook_sizes
+        catalog, validated_sizes, level_counters
     )
 
     # 1. Exact collision & suffix metrics
-    base_counts = Counter(catalog.codes)
+    base_counts = Counter(codes)
     unique_base_codes = len(base_counts)
     collision_count = n_items - unique_base_codes
     collision_rate = collision_count / n_items
-    colliding_items = sum(c for c in base_counts.values() if c >= 2)
-    colliding_item_rate = colliding_items / n_items
-    max_bucket_size = max(base_counts.values())
     bucket_size_histogram = dict(sorted(Counter(base_counts.values()).items()))
+    colliding_items = n_items - bucket_size_histogram.get(1, 0)
+    colliding_item_rate = colliding_items / n_items
+    max_bucket_size = next(reversed(bucket_size_histogram))
     items_needing_suffix = colliding_items
     min_suffix_alphabet_size = max_bucket_size if max_bucket_size >= 2 else 0
 
     # 2. Per-level codebook usage & token entropy
     per_level: list[LevelAudit] = []
-    for lvl in range(levels):
+    for lvl, counts in enumerate(level_counters):
         k = resolved_sizes[lvl]
-        counts = Counter(code[lvl] for code in catalog.codes)
         used = len(counts)
         dead = k - used
         util = used / k
@@ -429,15 +470,26 @@ def audit_sids(
     # 3. Per-prefix-length metrics (1..L)
     per_prefix: list[PrefixAudit] = []
     for p_len in range(1, levels + 1):
-        prefix_counts = Counter(code[:p_len] for code in catalog.codes)
-        bucket_sizes = list(prefix_counts.values())
-        max_b = max(bucket_sizes)
-        med_b = float(statistics.median(bucket_sizes))
+        if p_len == levels:
+            unique_p = unique_base_codes
+            max_b = max_bucket_size
+            med_b = _median_from_histogram(bucket_size_histogram, unique_base_codes)
+        elif p_len == 1:
+            bucket_sizes = list(level_counters[0].values())
+            unique_p = len(bucket_sizes)
+            max_b = max(bucket_sizes)
+            med_b = float(statistics.median(bucket_sizes))
+        else:
+            prefix_counts = Counter(map(operator.itemgetter(*range(p_len)), codes))
+            bucket_sizes = list(prefix_counts.values())
+            unique_p = len(bucket_sizes)
+            max_b = max(bucket_sizes)
+            med_b = float(statistics.median(bucket_sizes))
         imbalance = max_b / med_b if med_b > 0.0 else 1.0
         per_prefix.append(
             PrefixAudit(
                 prefix_len=p_len,
-                unique_prefixes=len(prefix_counts),
+                unique_prefixes=unique_p,
                 max_bucket=max_b,
                 median_bucket=med_b,
                 imbalance=imbalance,

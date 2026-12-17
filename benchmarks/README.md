@@ -113,5 +113,30 @@ Measured on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x8
 
 After optimization, profiled function calls at `n = 500,000` dropped from `19,505,271` to `4,005,272`. On these synthetic `L=3` catalogs, CSV remains `~1.6x` faster to load (`0.6322 s` vs. `1.0280 s` at `500,000` items) and roughly half the uncompressed byte size (`10.3 MB` vs. `21.3 MB`), so CSV is still preferable for large pre-computed SID catalogs when both formats are convenient.
 
+## In-Memory Audit Profiling & Optimization Note (Single-Machine Synthetic)
+
+Profiling `sid_doctor.audit.audit_sids` with `cProfile` on an in-memory `500,000`-item synthetic `SidCatalog` (`L=3, K=128, active_K=120, skew_exponent=1.35, seed=42`, same token distribution as `benchmarks/audit_scaling.py`, explicit `codebook_sizes=[128, 128, 128]`) identified four main hot spots (`3,070,361` total function calls):
+
+1. Per-level and per-prefix `Counter` calls driven by Python generator expressions (`Counter(code[lvl] for code in catalog.codes)` and `Counter(code[:p_len] for code in catalog.codes)`), accounting for `3,000,006` generator calls and most of the `8` `_collections._count_elements` passes.
+2. Redundant full-catalog prefix passes: prefix length `1` duplicated level-`0` token counts, and prefix length `L` duplicated `base_counts = Counter(catalog.codes)`.
+3. Per-item codebook bounds/inference scans in `_resolve_codebook_sizes` (`500,000 × 3` Python token checks for explicit `codebook_sizes`, or `L` full-catalog `max(...)` scans for inferred `codebook_sizes=None`).
+4. Full-cardinality passes over `base_counts.values()` (`415,747` unique base codes at `500k`) for `colliding_items`, `max_bucket_size`, and `statistics.median` sorting at prefix length `L`, even though `bucket_size_histogram` already holds the exact sorted `{bucket_size: count}` distribution (`~12–22` entries).
+
+**Stdlib optimization applied (`src/sid_doctor/audit.py`):** `audit_sids` now computes per-level token counts once in C via `Counter(map(operator.itemgetter(lvl), codes))` (preserving exact key insertion order and bit-for-bit identical floating-point entropy sums), resolves inferred codebook sizes and validates explicit codebook bounds via per-level `max(counts)` (falling back to the exact item-by-item scan when any token is out of bounds so the first offending `(item_id, level, token)` error message is preserved), derives `colliding_items`, `max_bucket_size`, and prefix-length-`L` median directly from the sorted `bucket_size_histogram`, reuses `level_counters[0]` for prefix length `1` and `base_counts` for prefix length `L`, and uses `Counter(map(operator.itemgetter(*range(p_len)), codes))` for intermediate prefix lengths `1 < p_len < L`. All metric definitions, exact floats, ordering, quality gates, collision inspection behavior, and error cases are preserved unchanged.
+
+**Before/after comparison (`audit_sids` on in-memory synthetic `SidCatalog`, single-machine synthetic, CPU-only, pure Python):**
+
+Measured on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x86_64`, `cpu_count=4`), interleaved median of `3` timed repeats with `gc.collect()` between repeats (in-memory only; wall-clock timings vary across machines and CPU load; note that the Measured Results table above reflects the earlier `benchmarks/audit_scaling.py` run prior to this `audit_sids` optimization):
+
+| `n` | `codebook_sizes` | Before Median (s) | After Median (s) | Speedup | Reduction |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| `500,000` | `[128, 128, 128]` (explicit) | `0.7030` | `0.3136` | `2.24x` | `55.4%` |
+| `500,000` | `None` (inferred) | `0.6468` | `0.3138` | `2.06x` | `51.5%` |
+| `1,000,000` | `[128, 128, 128]` (explicit) | `1.6234` | `0.6889` | `2.36x` | `57.6%` |
+| `1,000,000` | `None` (inferred) | `1.4794` | `0.6957` | `2.13x` | `53.0%` |
+
+After optimization, profiled function calls at `n = 500,000` (explicit `K`) dropped from `3,070,361` to `479`.
+
+
 
 
