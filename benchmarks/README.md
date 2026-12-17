@@ -257,6 +257,35 @@ Measured on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x8
 
 After optimization, profiled function calls at `n = 200,000` dropped from `16,753,142` to `183,582` in `constrained_beam_search` (20 queries, `bw=16`), from `6,929,592` to `330,229` in `serialize_trie`, and from `2,623,419` to `928,999` in `load_trie`, with byte-for-byte identical JSON artifacts and bit-for-bit identical beam search results verified against the pre-optimization implementation.
 
+## Tokenizer & Diagnostics CPU Profiling & Optimization Note (Single-Machine Synthetic)
+
+Profiling `sid_doctor.tokenizer` (`RKMeansTokenizer` with `balanced=False`/`True`, `ProductQuantizationTokenizer`) and `sid_doctor.diagnostics.diagnose` with `cProfile` on deterministic synthetic embeddings (`sid_doctor.data.generate_synthetic_embeddings`, `n_clusters=16, cluster_std=0.45, skew=0.0, seed=42`, `L=3, K=24, max_iter=20`) identified the dominant CPU bottlenecks:
+
+1. **Pure-Python `_sq_dist` loop (`91.7%–95.3%` of `RKMeansTokenizer.fit_transform`, `92.1%` of `ProductQuantizationTokenizer.fit_transform`, `79.4%` of `RKMeansTokenizer(balanced=True)`):** At `n = 1,000, dim = 384`, `_sq_dist` was invoked `672,000` times (`16.70 s` of `17.52 s` profiled time).
+2. **Repeated unpruned `n × K` distance evaluations across Lloyd iterations:** Every Lloyd iteration recomputed all `n × K` distances from scratch even for points far from cluster boundaries whose assigned centroid barely moved.
+3. **`diagnostics.diagnose` already negligible relative to tokenization (no library change):** At `n = 1,000, dim = 384`, `diagnose(result, n_samples=500)` took `0.0575 s` (`<0.3%` of pre-optimization tokenization time); even at `n = 100,000, L = 3, K = 64, n_samples = 500`, `diagnose()` took `0.5487 s` with `>80%` inside `PrefixTrie` construction/sampling (`src/sid_doctor/trie.py`, already optimized), leaving no `>=10%` standalone optimization in `src/sid_doctor/diagnostics.py`. `diagnostics.py` was therefore left unchanged.
+
+**Stdlib optimization applied (`src/sid_doctor/tokenizer.py`):**
+- `_fit_kmeans_level` (`balanced=False`, used by both `RKMeansTokenizer` and `ProductQuantizationTokenizer`) now uses exact-safe Elkan triangle-inequality pruning with C-level `math.dist`, pairwise centroid distance bounds, and conservative relative safety margins (`dist_margin = 1 + max(1e-9, dim * 1e-12)`, `tri_margin = 1 + max(1e-7, dim * 1e-11)`, `1 ± 1e-12` lower-bound/drift safety factors). Any point with distances outside `[1e-150, 1e150]`, non-finite values, or close candidates within `dist_margin` falls back to exact `_sq_dist` tie-breaking so every assignment, centroid float, residual, and MSE is bit-for-bit identical.
+- `_kmeans_pp_init` screens candidate distances with `math.dist` and skips `_sq_dist` whenever `md * md > cur * sq_margin` within `[1e-150, 1e150]`, preserving bit-for-bit identical `min_dists` and RNG draws.
+- `_assign_balanced` scores `(item, centroid)` pairs with `math.dist`, sorts, and resolves any contiguous window of pairs within `margin` using exact `(_sq_dist, item_index, centroid_index)` sorting (with full `_sq_dist` fallback outside `[1e-150, 1e150]` or on non-finite distances).
+
+**Before/after comparison (single-machine synthetic, CPU-only, pure Python):**
+
+Measured on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x86_64`, `cpu_count=4`), interleaved median of `3` timed repeats with `gc.collect()` between repeats (single interleaved pair for `n = 3,000, dim = 384`; synthetic Gaussian clusters only; wall-clock timings vary across machines and CPU load; no downstream retrieval quality or tool comparison claims):
+
+| Workload (`L=3, K=24, max_iter=20, seed=42`) | `n` | `dim` | Repeats | Before Median (s) | After Median (s) | Speedup | Reduction |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `RKMeansTokenizer` (`balanced=False`) | `1,000` | `64` | `3` | `3.6822` | `0.6450` | `5.71x` | `82.5%` |
+| `RKMeansTokenizer` (`balanced=False`) | `3,000` | `64` | `3` | `17.8878` | `3.0150` | `5.93x` | `83.1%` |
+| `RKMeansTokenizer` (`balanced=False`) | `1,000` | `384` | `3` | `17.4771` | `2.5287` | `6.91x` | `85.5%` |
+| `RKMeansTokenizer` (`balanced=False`) | `3,000` | `384` | `1` | `92.8159` | `11.6306` | `7.98x` | `87.5%` |
+| `RKMeansTokenizer` (`balanced=True`) | `1,000` | `64` | `3` | `6.0922` | `2.6184` | `2.33x` | `57.0%` |
+| `ProductQuantizationTokenizer` | `1,000` | `384` | `3` | `3.5958` | `0.5674` | `6.34x` | `84.2%` |
+| `ProductQuantizationTokenizer` | `3,000` | `384` | `3` | `22.2595` | `2.4075` | `9.25x` | `89.2%` |
+
+After optimization, profiled function calls at `n = 1,000, dim = 384` (`RKMeansTokenizer`) dropped from `677,265` to `283,824` (`_sq_dist` calls dropped from `672,000` to `13,558`), and bit-for-bit identical `base_codes`, `full_codes`, `codebooks`, `level_mse`, `initial_mse`, and `diagnose()` outputs were verified against the pre-change implementation across all benchmarked workloads and 16 additional edge-case configs (including balanced, PQ, identical vectors, equidistant ties, and extreme float scales).
+
 
 
 

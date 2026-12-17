@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import math
 import random
 from dataclasses import dataclass
 
 from .data import Dataset
+
+# Safe Euclidean norm range where math.dist(a, b)**2 neither underflows to
+# subnormal/zero nor overflows IEEE-754 float64. Outside this range (including
+# 0.0, subnormals, huge values, inf, or NaN), helpers fall back to exact _sq_dist.
+_MIN_SAFE_DIST = 1e-150
+_MAX_SAFE_DIST = 1e150
 
 
 @dataclass(frozen=True)
@@ -52,8 +59,13 @@ def _kmeans_pp_init(
 ) -> list[list[float]]:
     """Seeded k-means++-style initialization."""
     n = len(vectors)
-    centroids: list[list[float]] = [list(vectors[rng.randrange(n)])]
-    min_dists = [_sq_dist(v, centroids[0]) for v in vectors]
+    dim = len(vectors[0])
+    mdist = math.dist
+    sq_margin = 1.0 + max(1e-9, dim * 1e-12)
+
+    c0 = list(vectors[rng.randrange(n)])
+    centroids: list[list[float]] = [c0]
+    min_dists = [_sq_dist(v, c0) for v in vectors]
 
     for _ in range(1, k):
         total_dist = sum(min_dists)
@@ -73,8 +85,14 @@ def _kmeans_pp_init(
         centroids.append(chosen)
 
         for idx, vec in enumerate(vectors):
+            cur = min_dists[idx]
+            if cur <= 0.0:
+                continue
+            md = mdist(vec, chosen)
+            if _MIN_SAFE_DIST <= md <= _MAX_SAFE_DIST and md * md > cur * sq_margin:
+                continue
             d = _sq_dist(vec, chosen)
-            if d < min_dists[idx]:
+            if d < cur:
                 min_dists[idx] = d
 
     return centroids
@@ -96,23 +114,79 @@ def _assign_balanced(
     Per-call complexity: O(n * k * (d + log(n * k))) time, O(n * k) extra space.
     """
     n = len(residuals)
+    dim = len(residuals[0])
     cap = (n + k - 1) // k
+    mdist = math.dist
+    isfinite = math.isfinite
+    margin = 1.0 + max(1e-9, dim * 1e-12)
+
     pairs: list[tuple[float, int, int]] = []
+    use_exact_fallback = False
     for i, vec in enumerate(residuals):
         for c_idx in range(k):
-            pairs.append((_sq_dist(vec, centroids[c_idx]), i, c_idx))
-    pairs.sort()
+            md = mdist(vec, centroids[c_idx])
+            if not isfinite(md) or (md != 0.0 and (md < _MIN_SAFE_DIST or md > _MAX_SAFE_DIST)):
+                use_exact_fallback = True
+                break
+            pairs.append((md, i, c_idx))
+        if use_exact_fallback:
+            break
 
+    if use_exact_fallback:
+        pairs = [
+            (_sq_dist(vec, centroids[c_idx]), i, c_idx)
+            for i, vec in enumerate(residuals)
+            for c_idx in range(k)
+        ]
+        pairs.sort()
+        assignments = [-1] * n
+        counts = [0] * k
+        assigned = 0
+        for _, i, c_idx in pairs:
+            if assignments[i] == -1 and counts[c_idx] < cap:
+                assignments[i] = c_idx
+                counts[c_idx] += 1
+                assigned += 1
+                if assigned == n:
+                    break
+        return assignments
+
+    pairs.sort()
     assignments = [-1] * n
     counts = [0] * k
     assigned = 0
-    for _, i, c_idx in pairs:
-        if assignments[i] == -1 and counts[c_idx] < cap:
-            assignments[i] = c_idx
-            counts[c_idx] += 1
-            assigned += 1
-            if assigned == n:
-                break
+    total_pairs = len(pairs)
+    pos = 0
+    while pos < total_pairs and assigned < n:
+        md0 = pairs[pos][0]
+        end = pos + 1
+        thresh = md0 * margin
+        while end < total_pairs and pairs[end][0] <= thresh:
+            next_thresh = pairs[end][0] * margin
+            if next_thresh > thresh:
+                thresh = next_thresh
+            end += 1
+
+        if end == pos + 1:
+            _, i, c_idx = pairs[pos]
+            if assignments[i] == -1 and counts[c_idx] < cap:
+                assignments[i] = c_idx
+                counts[c_idx] += 1
+                assigned += 1
+        else:
+            exact_window = [
+                (_sq_dist(residuals[i], centroids[c_idx]), i, c_idx)
+                for _, i, c_idx in pairs[pos:end]
+            ]
+            exact_window.sort()
+            for _, i, c_idx in exact_window:
+                if assignments[i] == -1 and counts[c_idx] < cap:
+                    assignments[i] = c_idx
+                    counts[c_idx] += 1
+                    assigned += 1
+                    if assigned == n:
+                        break
+        pos = end
 
     return assignments
 
@@ -125,25 +199,207 @@ def _fit_kmeans_level(
     balanced: bool = False,
 ) -> tuple[list[int], list[list[float]]]:
     """Run Lloyd's k-means on residual vectors for a single quantization level."""
+    n = len(residuals)
     dim = len(residuals[0])
     centroids = _kmeans_pp_init(residuals, k, rng)
-    assignments = [-1] * len(residuals)
+    assignments = [-1] * n
+
+    if balanced:
+        for _ in range(max_iter):
+            new_assignments = _assign_balanced(residuals, centroids, k)
+            if new_assignments == assignments:
+                break
+            assignments = new_assignments
+
+            # Update centroids; empty clusters keep their previous centroid (dead code).
+            sums = [[0.0] * dim for _ in range(k)]
+            counts = [0] * k
+            for vec, c_idx in zip(residuals, assignments):
+                counts[c_idx] += 1
+                acc = sums[c_idx]
+                for d in range(dim):
+                    acc[d] += vec[d]
+
+            for c_idx in range(k):
+                count = counts[c_idx]
+                if count > 0:
+                    inv = 1.0 / count
+                    centroids[c_idx] = [val * inv for val in sums[c_idx]]
+        return assignments, centroids
+
+    mdist = math.dist
+    isfinite = math.isfinite
+    inf = math.inf
+    dist_margin = 1.0 + max(1e-9, dim * 1e-12)
+    tri_margin = 1.0 + max(1e-7, dim * 1e-11)
+    two_tri_margin = 2.0 * tri_margin
+    lb_shrink = 1.0 - 1e-12
+    drift_inflate = 1.0 + 1e-12
+
+    upper = [0.0] * n
+    lower = [[0.0] * k for _ in range(n)]
+    cc_dists = [[0.0] * k for _ in range(k)]
+    has_bounds = False
 
     for _ in range(max_iter):
-        if balanced:
-            new_assignments = _assign_balanced(residuals, centroids, k)
-            changed = new_assignments != assignments
-            assignments = new_assignments
-        else:
-            changed = False
-            for i, vec in enumerate(residuals):
+        changed = False
+
+        # Pairwise centroid distances and half-min-distances s[c].
+        s = [inf] * k
+        cc_safe = True
+        for c1 in range(k):
+            c1_vec = centroids[c1]
+            row1 = cc_dists[c1]
+            row1[c1] = 0.0
+            s1 = s[c1]
+            for c2 in range(c1 + 1, k):
+                d12 = mdist(c1_vec, centroids[c2])
+                if not isfinite(d12) or d12 > _MAX_SAFE_DIST:
+                    cc_safe = False
+                row1[c2] = d12
+                cc_dists[c2][c1] = d12
+                if d12 < s1:
+                    s1 = d12
+                if d12 < s[c2]:
+                    s[c2] = d12
+            s[c1] = s1
+        for c in range(k):
+            s[c] *= 0.5
+
+        if not cc_safe:
+            has_bounds = False
+
+        for i, vec in enumerate(residuals):
+            l_row = lower[i]
+            if has_bounds:
+                best_c = assignments[i]
+                u_i = upper[i]
+                if (
+                    _MIN_SAFE_DIST <= u_i <= _MAX_SAFE_DIST
+                    and u_i * tri_margin < s[best_c]
+                ):
+                    continue
+
+                tightened = False
+                non_safe = not (_MIN_SAFE_DIST <= u_i <= _MAX_SAFE_DIST)
+                if not non_safe:
+                    cc_row = cc_dists[best_c]
+                    need_exact = False
+                    for c_idx in range(k):
+                        if c_idx == best_c:
+                            continue
+                        u_m = u_i * tri_margin
+                        if u_m < l_row[c_idx] or u_m < 0.5 * cc_row[c_idx]:
+                            continue
+                        if not tightened:
+                            u_i = mdist(vec, centroids[best_c])
+                            l_row[best_c] = u_i
+                            tightened = True
+                            if not (_MIN_SAFE_DIST <= u_i <= _MAX_SAFE_DIST):
+                                non_safe = True
+                                break
+                            u_m = u_i * tri_margin
+                            if u_m < l_row[c_idx] or u_m < 0.5 * cc_row[c_idx]:
+                                continue
+                        d = mdist(vec, centroids[c_idx])
+                        l_row[c_idx] = d
+                        if not (_MIN_SAFE_DIST <= d <= _MAX_SAFE_DIST):
+                            non_safe = True
+                            break
+                        if d < u_i:
+                            need_exact = u_i <= d * dist_margin
+                            u_i = d
+                            best_c = c_idx
+                            cc_row = cc_dists[best_c]
+                        elif d <= u_i * dist_margin:
+                            need_exact = True
+
+                if non_safe:
+                    best_c = 0
+                    best_sq = _sq_dist(vec, centroids[0])
+                    for c_idx in range(1, k):
+                        sq = _sq_dist(vec, centroids[c_idx])
+                        if sq < best_sq:
+                            best_sq = sq
+                            best_c = c_idx
+                    upper[i] = 0.0
+                    for c_idx in range(k):
+                        l_row[c_idx] = 0.0
+                else:
+                    if need_exact:
+                        cutoff = u_i * dist_margin
+                        best_c_exact = -1
+                        best_sq = inf
+                        for c_idx in range(k):
+                            if l_row[c_idx] <= cutoff:
+                                d = mdist(vec, centroids[c_idx])
+                                l_row[c_idx] = d
+                                if d <= cutoff:
+                                    sq = _sq_dist(vec, centroids[c_idx])
+                                    if sq < best_sq:
+                                        best_sq = sq
+                                        best_c_exact = c_idx
+                        best_c = best_c_exact
+                        u_i = l_row[best_c]
+                    upper[i] = u_i
+
+                if assignments[i] != best_c:
+                    assignments[i] = best_c
+                    changed = True
+            else:
                 best_c = 0
-                best_d = _sq_dist(vec, centroids[0])
-                for c_idx in range(1, k):
-                    d = _sq_dist(vec, centroids[c_idx])
-                    if d < best_d:
-                        best_d = d
-                        best_c = c_idx
+                best_d = mdist(vec, centroids[0])
+                l_row[0] = best_d
+                non_safe = not (cc_safe and _MIN_SAFE_DIST <= best_d <= _MAX_SAFE_DIST)
+                need_exact = False
+                if not non_safe:
+                    cc_row = cc_dists[0]
+                    for c_idx in range(1, k):
+                        if cc_row[c_idx] > best_d * two_tri_margin:
+                            l_row[c_idx] = (cc_row[c_idx] - best_d) * lb_shrink
+                            continue
+                        d = mdist(vec, centroids[c_idx])
+                        l_row[c_idx] = d
+                        if not (_MIN_SAFE_DIST <= d <= _MAX_SAFE_DIST):
+                            non_safe = True
+                            break
+                        if d < best_d:
+                            need_exact = best_d <= d * dist_margin
+                            best_d = d
+                            best_c = c_idx
+                            cc_row = cc_dists[best_c]
+                        elif d <= best_d * dist_margin:
+                            need_exact = True
+
+                if non_safe:
+                    best_c = 0
+                    best_sq = _sq_dist(vec, centroids[0])
+                    for c_idx in range(1, k):
+                        sq = _sq_dist(vec, centroids[c_idx])
+                        if sq < best_sq:
+                            best_sq = sq
+                            best_c = c_idx
+                    upper[i] = 0.0
+                    for c_idx in range(k):
+                        l_row[c_idx] = 0.0
+                else:
+                    if need_exact:
+                        cutoff = best_d * dist_margin
+                        best_c_exact = -1
+                        best_sq = inf
+                        for c_idx in range(k):
+                            if l_row[c_idx] <= cutoff:
+                                d = mdist(vec, centroids[c_idx])
+                                l_row[c_idx] = d
+                                if d <= cutoff:
+                                    sq = _sq_dist(vec, centroids[c_idx])
+                                    if sq < best_sq:
+                                        best_sq = sq
+                                        best_c_exact = c_idx
+                        best_c = best_c_exact
+                        best_d = l_row[best_c]
+                    upper[i] = best_d
+
                 if assignments[i] != best_c:
                     assignments[i] = best_c
                     changed = True
@@ -160,11 +416,29 @@ def _fit_kmeans_level(
             for d in range(dim):
                 acc[d] += vec[d]
 
+        drifts = [0.0] * k
+        bounds_ok = True
         for c_idx in range(k):
             count = counts[c_idx]
             if count > 0:
                 inv = 1.0 / count
-                centroids[c_idx] = [val * inv for val in sums[c_idx]]
+                new_c = [val * inv for val in sums[c_idx]]
+                dr = mdist(centroids[c_idx], new_c)
+                if not isfinite(dr) or dr > _MAX_SAFE_DIST:
+                    bounds_ok = False
+                drifts[c_idx] = dr * drift_inflate if dr > 0.0 else 0.0
+                centroids[c_idx] = new_c
+
+        if bounds_ok:
+            for i in range(n):
+                upper[i] += drifts[assignments[i]]
+                l_row = lower[i]
+                for c_idx in range(k):
+                    v = l_row[c_idx] - drifts[c_idx]
+                    l_row[c_idx] = v if v > 0.0 else 0.0
+            has_bounds = True
+        else:
+            has_bounds = False
 
     return assignments, centroids
 
