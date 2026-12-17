@@ -280,8 +280,9 @@ footer h3 { color: #fff; margin-top: 0; }
     <li><a href="#sec-e7">12. E7: Real Retail Baskets</a></li>
     <li><a href="#sec-e8">13. E8: Collaborative vs. Text SIDs</a></li>
     <li><a href="#sec-e9">14. E9: Hybrid Text + Collab SIDs</a></li>
-    <li><a href="#sec-plan">15. Codebook Size Planner</a></li>
-    <li><a href="#sec-audit">16. Paste &amp; Audit SIDs</a></li>
+    <li><a href="#sec-e10">15. E10: Trained Linear SID Model</a></li>
+    <li><a href="#sec-plan">16. Codebook Size Planner</a></li>
+    <li><a href="#sec-audit">17. Paste &amp; Audit SIDs</a></li>
   </ul>
 </nav>
 
@@ -962,10 +963,70 @@ footer h3 { color: #fff; margin-top: 0; }
   </div>
 </section>
 
-<!-- SECTION 15: CODEBOOK SIZE PLANNER -->
-<section id="sec-plan" class="card" style="--accent: var(--violet);">
+<!-- SECTION 15: PREREGISTERED E10 TRAINED LINEAR AUTOREGRESSIVE SID MODEL -->
+<section id="sec-e10" class="card" style="--accent: var(--rose);">
   <div class="sec-head">
     <span class="badge">15</span>
+    <h2>Preregistered E10: Trained Linear Autoregressive SID Model vs. E8 Zero-Parameter Scorer <span class="tag">Real Baskets &middot; FALSIFIED</span></h2>
+  </div>
+  <p>Experiments E7&ndash;E9 all used a zero-parameter residual-centroid beam scorer. Preregistered experiment <strong>E10</strong> introduces the first trained model in the series on the identical UCI Online Retail II temporal split, train-only catalog (<strong><code>N=4,230</code></strong>, <code>33,930</code> train incidence invoices, <code>1,437</code> eligible test invoices), E8 train-only <code>128</code>-dim collaborative vectors, RK-Means <code>K=24, L=3</code> tokenizers (seeds <code>0, 1, 2</code>), and <strong><code>500</code> held-out test basket queries</strong> (Chen 2012, DOI <code>10.24432/C5CG6D</code>, CC BY 4.0; never bundled).</p>
+  <p>For each seed, E10 trains three independent <code>numpy</code>-only <code>float64</code> linear softmax heads (<code>P_1(c_0 | x_ctx)</code>, <code>P_2(c_1 | x_ctx, c_0)</code>, <code>P_3(c_2 | x_ctx, c_0, c_1)</code>; <strong><code>11,016</code></strong> parameters/seed) from zero initialization on <strong><code>8,000</code></strong> deterministic train-split basket pairs using full-batch gradient descent (<code>lr=0.5</code>, <code>lambda=1e-4</code>, <code>300</code> epochs, no tuning), decodes by exact log-probability scoring over all trie-valid catalog SIDs (<code>0.0000</code> duplicates), and compares against the reused E8 zero-parameter baseline (<code>reused_from_e8</code>) under per-query context-excluded <strong>Collision-Corrected Evaluation</strong> (CCE; Zhang et al., <code>arXiv:2605.25330v2</code>).</p>
+
+  <div class="stat-grid">
+    <div class="stat"><div class="k">Preregistered Verdict</div><div class="v" style="color:var(--rose);">FALSIFIED</div></div>
+    <div class="stat"><div class="k">E10 Linear K=24 CCE ItemHit@10</div><div class="v" style="color:var(--rose);">0.0472</div></div>
+    <div class="stat"><div class="k">E8 Zero-Param K=24 CCE ItemHit@10</div><div class="v" style="color:var(--emerald);">0.1233</div></div>
+    <div class="stat"><div class="k">Delta (E10 &minus; E8)</div><div class="v" style="color:var(--rose);">-0.0761</div></div>
+    <div class="stat"><div class="k">E10 Hit Inflation@10 (Descriptive)</div><div class="v" style="color:var(--amber);">3.7225&times; (E8: 1.8209&times;)</div></div>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Method (<code>N=4,230</code> catalog, <code>8,000</code> train pairs, <code>500</code> queries, <code>k=10</code>)</th>
+        <th>Source</th>
+        <th>CCE <code>item_hit@10</code></th>
+        <th>Unadjusted <code>sid_hit@10</code></th>
+        <th>CCE <code>item_ndcg@10</code></th>
+        <th><code>hit_infl@10</code></th>
+        <th><code>invalid@10</code></th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td><strong><code>linear_autoregressive_sid</code> (<code>K=24, L=3</code>, mean)</strong></td><td>E10</td><td><code>0.0472 &plusmn; 0.0034</code></td><td><code>0.1760 &plusmn; 0.0223</code></td><td><code>0.0243 &plusmn; 0.0030</code></td><td><code>3.7225&times;</code></td><td><code>0.0050</code> (<code>0.50%</code>)</td></tr>
+      <tr><td>&nbsp;&nbsp;Seed <code>0</code> (<code>1,840</code> unique SIDs; loss <code>9.5342 &rarr; 6.9264</code>)</td><td>E10</td><td><code>0.0511</code></td><td><code>0.1960</code></td><td><code>0.0277</code></td><td><code>3.8363&times;</code></td><td><code>0.0040</code> (<code>0.40%</code>)</td></tr>
+      <tr><td>&nbsp;&nbsp;Seed <code>1</code> (<code>1,790</code> unique SIDs; loss <code>9.5342 &rarr; 6.9439</code>)</td><td>E10</td><td><code>0.0457</code></td><td><code>0.1800</code></td><td><code>0.0230</code></td><td><code>3.9416&times;</code></td><td><code>0.0078</code> (<code>0.78%</code>)</td></tr>
+      <tr><td>&nbsp;&nbsp;Seed <code>2</code> (<code>1,643</code> unique SIDs; loss <code>9.5342 &rarr; 6.8597</code>)</td><td>E10</td><td><code>0.0448</code></td><td><code>0.1520</code></td><td><code>0.0223</code></td><td><code>3.3894&times;</code></td><td><code>0.0032</code> (<code>0.32%</code>)</td></tr>
+      <tr><td><strong><code>collab_rkmeans_constrained</code> (<code>K=24, L=3</code>, mean)</strong></td><td><code>reused_from_e8</code></td><td><code>0.1233 &plusmn; 0.0162</code></td><td><code>0.2213 &plusmn; 0.0175</code></td><td><code>0.0611 &plusmn; 0.0085</code></td><td><code>1.8209&times;</code></td><td><code>0.0239</code> (<code>2.39%</code>)</td></tr>
+      <tr><td><strong><code>collab_exact_cosine</code></strong> (<code>128</code>-dim)</td><td><code>reused_from_e8</code></td><td><code>0.1980</code></td><td>&mdash;</td><td><code>0.1307</code></td><td>&mdash;</td><td>&mdash;</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout bad">
+    <strong>Negative Result Stated Plainly (<code>FALSIFIED</code>) &mdash; Measured Findings vs. Interpretation:</strong>
+    <ul>
+      <li><strong>Primary hypothesis falsified (measured):</strong> Mean per-query context-excluded CCE <code>item_hit@10</code> for E10's trained linear autoregressive SID model was <code>0.0472 &plusmn; 0.0034</code> (exact <code>0.047200714957557066</code>), well below reused E8's zero-parameter baseline of <code>0.1233 &plusmn; 0.0162</code> (exact <code>0.12333745175205219</code>; delta <code>-0.0761</code>), trailing E8 on all three seeds (<code>0.0511</code>, <code>0.0457</code>, <code>0.0448</code> vs. E8 <code>0.1317</code>, <code>0.1337</code>, <code>0.1047</code>). At <code>k=5</code> (descriptive only), E10 scored <code>0.0308 &plusmn; 0.0029</code> vs. E8 <code>0.0728 &plusmn; 0.0095</code>.</li>
+      <li><strong>Higher collision inflation on identical tokenizers (measured, descriptive only):</strong> On the exact same <code>K=24</code> tokenizers (<code>58.45%</code> pre-suffix collisions, <code>82.47%</code> colliding target queries), E10's unadjusted <code>sid_hit@10</code> (<code>0.1760</code>) was inflated by <code>3.7225&times;</code> relative to CCE <code>item_hit@10</code> (<code>0.0472</code>), compared with E8's <code>1.8209&times;</code> (<code>0.2213</code> vs. <code>0.1233</code>).</li>
+      <li><strong>Context-excluded CCE <code>invalid@10</code> (protocol definition):</strong> Every emitted SID is trie-valid (<code>dup@10 = 0.0000</code>). Under per-query context-excluded CCE, removing <code>context(q_i)</code> from the catalog leaves <code>group_sizes_excl[sid] == 0</code> when all items sharing a predicted SID appeared in <code>context(q_i)</code>, so that prediction counts as invalid under CCE (<code>0.50%</code> for E10 vs. <code>2.39%</code> for E8).</li>
+      <li><strong>Interpretation (not a measured finding):</strong> Plausible, untested explanations include underfitting under <code>300</code> un-preconditioned full-batch GD epochs, probability mass concentrating on larger/more-frequent collision buckets (inflating <code>sid_hit@10</code> while diluting fractional CCE item credit), and the lack of nonlinear sequence modeling capacity. Because E10 tested only one untuned recipe, these are interpretations rather than measured findings.</li>
+    </ul>
+    Artifacts: <a href="https://github.com/deep1blue/sid-doctor/blob/main/experiments/E10_PROTOCOL.md">Protocol (<code>E10_PROTOCOL.md</code>)</a> &middot; <a href="https://github.com/deep1blue/sid-doctor/blob/main/experiments/results/e10_online_retail_ii_linear_sid.json">Raw JSON Results</a> &middot; <a href="https://github.com/deep1blue/sid-doctor/blob/main/examples/e10-linear-sid-retail.svg">E10 SVG Visual</a> &middot; <a href="https://github.com/deep1blue/sid-doctor/blob/main/experiments/README.md#preregistered-experiment-e10">Full E10 Tables</a>.
+  </div>
+
+  <div class="callout warn">
+    <strong>Honest Limits (Read Before Interpreting):</strong>
+    <ul>
+      <li><strong>One untuned linear recipe, not a transformer or seq2seq model:</strong> E10 tests three small linear softmax heads trained for <code>300</code> full-batch GD epochs (<code>lr=0.5</code>, <code>lambda=1e-4</code>, zero init, <code>8,000</code> train pairs) without tuning. It does <strong>not</strong> suggest that trained models in general lose to zero-parameter scorers.</li>
+      <li><strong>Single UK wholesale corpus &amp; basket proxy:</strong> UCI Online Retail II covers one UK wholesale/gift retailer (2009&ndash;2011) with a deterministically hashed basket target (<code>500</code> held-out queries, <code>3</code> seeds); results do not generalize across domains or interaction regimes.</li>
+      <li><strong>No novelty &amp; no general downstream claim:</strong> CCE is due to Zhang et al. (<code>arXiv:2605.25330v2</code>, CIKM 2026) and assumes uniform target likelihood within unordered effective collision groups. E10 makes no novelty claim and no general downstream recommendation quality claim.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- SECTION 16: CODEBOOK SIZE PLANNER -->
+<section id="sec-plan" class="card" style="--accent: var(--violet);">
+  <div class="sec-head">
+    <span class="badge">16</span>
     <h2>What Codebook Size Do I Need? <span class="tag">Uniform-Random Reference</span></h2>
   </div>
   <p>Before running a tokenizer on your catalog, use the exact <strong>uniform-random occupancy</strong> model (the same formulas as <code>sid-doctor plan</code>) as a <strong>reference baseline</strong> to compute the codebook size <code>K</code> needed for <code>N</code> items across <code>L</code> levels to stay under a target expected collision rate.</p>
@@ -1041,10 +1102,10 @@ footer h3 { color: #fff; margin-top: 0; }
   </div>
 </section>
 
-<!-- SECTION 16: BROWSER-LOCAL PASTE YOUR SEMANTIC IDS AUDITOR -->
+<!-- SECTION 17: BROWSER-LOCAL PASTE YOUR SEMANTIC IDS AUDITOR -->
 <section id="sec-audit" class="card" style="--accent: var(--sky);">
   <div class="sec-head">
-    <span class="badge">16</span>
+    <span class="badge">17</span>
     <h2>Paste &amp; Audit Your Semantic IDs <span class="tag">100% Local in Browser</span></h2>
   </div>
   <p>Already have semantic IDs from an RQ-VAE, TIGER, RK-Means, or custom tokenizer? Paste them below for an instant, zero-install exact audit using the same metric definitions as <code>sid-doctor audit</code>. <strong>All computation runs locally in your browser &mdash; nothing is uploaded or sent to any server.</strong></p>

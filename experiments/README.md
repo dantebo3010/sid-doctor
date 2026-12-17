@@ -701,6 +701,94 @@ Because Conjunct 2 failed, the preregistered primary hypothesis is **`FALSIFIED`
 - **CCE uniform-within-collision-group assumption:** Fractional item credit under CCE assumes the target item is uniformly likely within its unordered effective collision group.
 - **No novelty & no general downstream claim:** CCE is due to Zhang et al. (`arXiv:2605.25330v2`, CIKM 2026); E9 makes no novelty claim and no general downstream recommendation quality claim.
 
+---
+
+## Preregistered Experiment E10
+
+### Research Question
+
+On the identical UCI Online Retail II temporal split, train-only catalog (`N = 4,230`), E8 train-only `128`-dim collaborative vectors, RK-Means `K=24, L=3` tokenizers (seeds `0, 1, 2`), and `500` held-out test basket queries, does a small trained linear autoregressive SID model (three `numpy`-only `float64` linear softmax heads trained with deterministic full-batch gradient descent on train-split baskets, decoded by exact scoring of all trie-valid catalog SIDs) beat the E8 zero-parameter residual-centroid beam scorer on quantized SID retrieval (mean per-query context-excluded CCE `item_hit@10 > 0.12333745175205219`)?
+
+### Fixed Protocol, Provenance & Counts
+
+- **Protocol:** [`E10_PROTOCOL.md`](E10_PROTOCOL.md) (preregistered prior to any E10 code or execution; run once to completion with zero threshold, recipe, hyperparameter, split, or query-selection changes; `bug_fix_log: []`).
+- **Dataset Provenance & License (Identical to E7/E8/E9):** **UCI Online Retail II** — Chen, D. (2012), *Online Retail II*, UCI Machine Learning Repository, DOI `10.24432/C5CG6D`, <https://archive.ics.uci.edu/dataset/502/online+retail+ii>, **CC BY 4.0**. Never bundled or redistributed in this repository; verified in gitignored `.cache/` (`online+retail+ii.zip`: `45,622,418` bytes, SHA-256 `572e36277c2390fbfde10664750731e0a86f55e33470d91919085f0408e67bfb`; `online_retail_II.xlsx`: `45,622,278` bytes, SHA-256 `bcbe73b35f5b7babf197fb0cb983a11f5d9ff929078d4aa53d171b1f2df2e980`).
+- **Exact E8 Alignment Verified:** Identical cleaning (`1,067,371` raw rows, `30,494` dropped, `1,036,877` retained), temporal split (`2011-10-01 00:00:00`; `0` cross-boundary invoices excluded), train-only catalog (`N_catalog = 4,230`, `train_invoices_in_incidence = 33,930`, `catalog_fingerprint_sha256 = 1ddcab7b933a59565ee23291be6a3289c322c5ee9ab2533276dd15e8dd4220a8`, `collab_fingerprint_sha256 = 2b332e88cb880af09460347de21e77c6b224f9c35281e6114b989fd71a793320`), reused cached E8 collaborative `.npy` (`e8_catalog_collab_svd128.npy`, `2,165,888` bytes, shape `[4230, 128]`, `float32`, SHA-256 `f7cf59297097b354edb3383685acb93a29f79a762c7173aaabcedfc81815900e`, `reused_cache = true`, `max_abs_norm_error = 2.83e-08`), identical RK-Means `K=24, L=3` `unique_catalog_sids` (`1,840`, `1,790`, `1,643` for seeds `0, 1, 2`), and identical held-out test queries (`1,437` eligible test invoices, `500` selected queries).
+- **Training Pairs, Model & Exact Trie-Valid Decoding:** From `8,439` eligible train-split invoices (`3 <= n_items <= 10`, strictly before `2011-10-01 00:00:00`), E10 deterministically selects the first `8,000` by SHA-256 invoice hash (`n_train_pairs = 8,000`) with the same `":target"` hash rule and L2-normalized mean-pooled `128`-dim context vector `x_ctx`. For each seed `0, 1, 2`, three independent `float64` linear softmax heads (`P_1(c_0 | x_ctx)` `[128->24]`, `P_2(c_1 | x_ctx, one_hot(c_0))` `[152->24]`, `P_3(c_2 | x_ctx, one_hot(c_0), one_hot(c_1))` `[176->24]`; `11,016` parameters total: `10,944` regularized weights + `72` unregularized biases) are trained from zero initialization with deterministic full-batch gradient descent (`lr = 0.5`, `l2_lambda = 1e-4`, `300` epochs, no validation split or tuning). At test time, every distinct trie-valid catalog SID (`1,840` / `1,790` / `1,643` SIDs) is scored exactly by summing the three head log-probabilities, emitting the top `10` distinct trie-valid SIDs unchanged.
+- **Reused E8 Baseline & Evaluation:** The E8 zero-parameter baseline (`collab_rkmeans_constrained_k24` and descriptive `collab_exact_cosine`) is **reused directly** without rerunning from [`results/e8_online_retail_ii_collab.json`](results/e8_online_retail_ii_collab.json) (`41,710` bytes, SHA-256 `2914fab925709398eff93b3039a0407a7560db9a2aa03db6d23f0a623cbff02b`, labeled `reused_from_e8`). Evaluated at `ks = [5, 10]` (primary **`k = 10`**) using per-query context-excluded Collision-Corrected Evaluation (CCE; Zhang et al., `arXiv:2605.25330v2`, CIKM 2026).
+
+### Reproduction Commands (Offline From Cache)
+
+The dataset archive and `.npy` vector cache are **not bundled** in the repository. Place the verified UCI Online Retail II zip (and cached E8 `.npy` collaborative vectors) in gitignored `.cache/` and install optional `numpy` in an isolated gitignored `.venv` (core `sid_doctor` remains strictly stdlib-only):
+
+```bash
+PYTHONPATH=src .venv/bin/python experiments/run_e10.py --offline --output experiments/results/e10_online_retail_ii_linear_sid.json
+python3 experiments/make_e10_svg.py --input experiments/results/e10_online_retail_ii_linear_sid.json --output examples/e10-linear-sid-retail.svg
+```
+
+Raw per-seed metrics, aggregates, provenance hashes, training-loss diagnostics, cleaning/split verification counts, collision diagnostics, reused E8 reference metrics, stage runtimes, and verdict are recorded in [`results/e10_online_retail_ii_linear_sid.json`](results/e10_online_retail_ii_linear_sid.json).
+
+![sid-doctor E10 trained linear autoregressive SID model vs E8 zero-parameter residual-centroid scorer visual](../examples/e10-linear-sid-retail.svg)
+
+### Measured Results (`N = 4,230` train catalog items, `8,000` train pairs, `500` held-out test basket queries, `3` seeds)
+
+*This-machine measured offline CPU runtime from JSON: **`213.81 s`** (`213,813.56 ms`: parse/clean `91.54 s`, collab vectors `0.12 s`, train pair construction `0.28 s`, tokenize `47.73 s`, train `70.80 s`, decode `1.44 s`, evaluate `0.13 s`). Decoder duplicate check passed (`0.0000` duplicates on all runs).*
+
+**Preregistered Hypothesis Verdict: `FALSIFIED`**
+
+- **Primary test** (`H_trained_rk24 > H_e8_rk24`, where `H_trained_rk24` is E10 `linear_autoregressive_sid` `K=24, L=3` mean per-query context-excluded CCE `item_hit@10` and `H_e8_rk24` is `reused_from_e8` `collab_rkmeans_constrained` `K=24, L=3` mean CCE `item_hit@10`): **False** — `0.0472 <= 0.1233` (`-0.0761` delta; exact `0.047200714957557066 <= 0.12333745175205219`, exact delta `-0.07613673679449512`).
+
+The trained linear autoregressive SID model did **not** beat the E8 zero-parameter residual-centroid beam scorer on any of the three seeds (`0.0511`, `0.0457`, `0.0448` vs. E8 `0.1317`, `0.1337`, `0.1047`). All other metrics — per-seed values, `k=5`, NDCG, unadjusted SID metrics, inflation ratios, invalid rates, and training losses — are **descriptive only** with no secondary winner claim.
+
+#### Exact Retrieval Metrics at `k = 10` (Primary Cutoff)
+
+*RK-Means aggregate rows report `mean ± std` (`ddof = 1`) across seeds `0, 1, 2` under per-query context-excluded CCE. Rows marked `reused_from_e8` are copied directly from E8's committed JSON without rerunning.*
+
+| Method | Source | `item_hit@10` | `sid_hit@10` | `item_ndcg@10` | `sid_ndcg@10` | `hit_infl@10` | `ndcg_infl@10` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `linear_autoregressive_sid` (`K=24, L=3`, mean) | E10 | `0.0472 ± 0.0034` | `0.1760 ± 0.0223` | `0.0243 ± 0.0030` | `0.0950 ± 0.0159` | `3.7225 ± 0.2932` | `3.8929 ± 0.2702` |
+| `linear_autoregressive_sid` (seed `0`) | E10 | `0.0511` | `0.1960` | `0.0277` | `0.1115` | `3.8363` | `4.0174` |
+| `linear_autoregressive_sid` (seed `1`) | E10 | `0.0457` | `0.1800` | `0.0230` | `0.0938` | `3.9416` | `4.0784` |
+| `linear_autoregressive_sid` (seed `2`) | E10 | `0.0448` | `0.1520` | `0.0223` | `0.0798` | `3.3894` | `3.5830` |
+| `collab_rkmeans_constrained` (`K=24, L=3`, mean) | `reused_from_e8` | `0.1233 ± 0.0162` | `0.2213 ± 0.0175` | `0.0611 ± 0.0085` | `0.1297 ± 0.0061` | `1.8209 ± 0.3251` | `2.1519 ± 0.3301` |
+| `collab_exact_cosine` (`128`-dim) | `reused_from_e8` | `0.1980` | `—` | `0.1307` | `—` | `—` | `—` |
+
+#### Exact Retrieval Metrics at `k = 5` (Descriptive Only)
+
+| Method | Source | `item_hit@5` | `sid_hit@5` | `item_ndcg@5` | `sid_ndcg@5` | `hit_infl@5` | `ndcg_infl@5` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `linear_autoregressive_sid` (`K=24, L=3`, mean) | E10 | `0.0308 ± 0.0029` | `0.1107 ± 0.0181` | `0.0191 ± 0.0028` | `0.0740 ± 0.0139` | `3.5878 ± 0.3783` | `3.8740 ± 0.2923` |
+| `collab_rkmeans_constrained` (`K=24, L=3`, mean) | `reused_from_e8` | `0.0728 ± 0.0095` | `0.1587 ± 0.0058` | `0.0449 ± 0.0064` | `0.1094 ± 0.0025` | `2.2087 ± 0.3419` | `2.4709 ± 0.3429` |
+| `collab_exact_cosine` (`128`-dim) | `reused_from_e8` | `0.1540` | `—` | `0.1164` | `—` | `—` | `—` |
+
+#### Per-Seed Training & Collision Diagnostics (Descriptive Only; `K=24, L=3`)
+
+*Tokenizers are identical to E8 `K=24` (`mean unique SIDs = 1757.7 ± 102.4`, `pre_suffix_collision_rate = 0.5845 ± 0.0242`, `max_group = 45.0 ± 8.2`, `mean_group = 2.4122 ± 0.1442`, `colliding_target_query_rate = 0.8247 ± 0.0219`).*
+
+| Run | Unique SIDs | Pre-Suffix Collision | Max Group | Colliding Target Queries | Train Loss (`ep 0 -> 300`) | `invalid@10` | `dup@10` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| E10 Seed `0` | `1,840` | `0.5650` | `43` | `0.8420` | `9.5342 -> 6.9264` | `0.0040` | `0.0000` |
+| E10 Seed `1` | `1,790` | `0.5768` | `38` | `0.8000` | `9.5342 -> 6.9439` | `0.0078` | `0.0000` |
+| E10 Seed `2` | `1,643` | `0.6116` | `54` | `0.8320` | `9.5342 -> 6.8597` | `0.0032` | `0.0000` |
+| E10 Mean ± Std | `1757.7 ± 102.4` | `0.5845 ± 0.0242` | `45.0 ± 8.2` | `0.8247 ± 0.0219` | `9.5342 -> 6.9100 ± 0.0444` | `0.0050 ± 0.0025` | `0.0000` |
+| E8 `K=24` (`reused_from_e8`) | `1757.7 ± 102.4` | `0.5845 ± 0.0242` | `45.0 ± 8.2` | `0.8247 ± 0.0219` | `—` | `0.0239 ± 0.0015` | `0.0000` |
+
+**Reading E10 accurately:**
+
+- **Negative result stated plainly (`FALSIFIED`):** On this single untuned linear recipe (`3` linear softmax heads, `11,016` parameters/seed, `300` full-batch GD epochs, `lr = 0.5`, `lambda = 1e-4`, `8,000` train pairs, zero init) and single UK wholesale corpus, mean per-query context-excluded CCE `item_hit@10` was `0.0472 ± 0.0034` vs. E8's zero-parameter `0.1233 ± 0.0162` (delta `-0.0761`). This does **not** suggest that trained models in general lose to zero-parameter scorers; it falsifies only the preregistered hypothesis for this specific untuned linear model and optimization recipe.
+- **Measured descriptive contrast in collision inflation:** On the exact same `K=24` tokenizers, E10's unadjusted `sid_hit@10` (`0.1760`) was much closer to E8's (`0.2213`) than its CCE `item_hit@10` (`0.0472` vs. `0.1233`), yielding a `3.7225×` hit inflation ratio (`3.8929×` NDCG inflation) compared to E8's `1.8209×` (`2.1519×` NDCG inflation).
+- **Why `invalid@10` is non-zero despite exact trie-valid decoding:** Every emitted prediction is a distinct trie-valid catalog SID (`dup@10 = 0.0000`). Under per-query context-excluded CCE (as defined in `E10_PROTOCOL.md`), removing `context(q_i)` from the catalog leaves `group_sizes_excl[sid] == 0` whenever all catalog items sharing a predicted SID appeared in `context(q_i)`, so that prediction counts as invalid under CCE (occupying a rank slot and expanding to `0` items; `0.50%` for E10 vs. `2.39%` for E8).
+- **Interpretation (not a measured finding):** Two plausible, untested reasons for the large gap and high `3.72×` hit inflation are (1) linear softmax heads over discrete SID tokens with `300` un-preconditioned full-batch GD steps may underfit fine-grained item-level distinctions and shift probability mass toward high-frequency / large-collision-group SIDs (which inflate `sid_hit@10` while diluting fractional CCE item credit), and (2) mean-pooled linear projections lack the nonlinear capacity of a seq2seq neural network or transformer. E10 did not test alternative optimizers, learning rates, epochs, or nonlinear architectures, so these remain interpretations rather than measured findings.
+
+### Prominent Limitations (Unchanged From `E10_PROTOCOL.md`)
+
+- **Linear model, not a seq2seq neural network or transformer:** The trained predictor consists of three small teacher-forced linear softmax heads over mean-pooled collaborative context vectors and one-hot prefix tokens, not a nonlinear seq2seq encoder-decoder or transformer generative recommender.
+- **Single UK wholesale corpus:** UCI Online Retail II reflects one UK online wholesale/gift retailer (`2009–2011`); results do not generalize across domains, catalogs, or interaction regimes.
+- **Single fixed recipe without tuning:** E10 tests one untuned model and optimization recipe (`lr=0.5`, `lambda=1e-4`, `300` full-batch GD epochs, `<= 8,000` train pairs, zero init, `128`-dim E8 collaborative vectors); neither positive nor negative results imply optimality for linear or nonlinear SID models.
+- **Basket proxy with hashed target & small evaluation scale (`500` queries, `3` seeds):** Holding out one deterministically hashed item from a basket measures within-basket completion rather than chronological next-item prediction, and `500` queries with `3` tokenizer seeds limit statistical precision for small differences.
+- **CCE uniform-within-collision-group assumption:** Fractional item credit under CCE assumes the target item is uniformly likely within its unordered effective collision group.
+- **No novelty & no general downstream claim:** CCE is due to Zhang et al. (`arXiv:2605.25330v2`, CIKM 2026); E10 makes no novelty claim and no general downstream recommendation quality claim.
+
 ## Next Steps
 
 1. Expand capacity and stability checks across additional corpora, embedding models, and larger seed counts before drawing any broader conclusions about `K` vs. `L` tradeoffs.
