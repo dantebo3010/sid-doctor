@@ -355,6 +355,14 @@ Raw per-seed outputs, pairwise ARI tables, hashes, validation checks, runtimes, 
 
 - **E5 Limitations:** Single corpus (CLINC150 `val`, `3,000` short utterances), single dense neural embedding model (`all-MiniLM-L6-v2`, `384`-dim), small seed count (`3` seeds `0, 1, 2`, yielding only `3` pairwise ARI comparisons per configuration), baseline `K=24, L=3` reused from E4 rather than rerun, no downstream retrieval model trained and no Recall@K, NDCG@K, or MRR@K claim. Replication and resource-evidence check only; cross-seed assignment churn is not claimed as a novel theme.
 
+---
+
+## Preregistered Experiment E6 (Not Yet Run)
+
+- **Protocol:** [`E6_PROTOCOL.md`](E6_PROTOCOL.md) — **preregistered, not run** (no experiment executed, no outcome metrics generated).
+- **Design Verdict:** `GO` (CPU-small proxy-retrieval instrumentation check). Rejects circular/ill-posed utterance-level CLINC150 retrieval designs in favor of a non-leaky `train`-derived `N = 150` intent-prototype catalog evaluated on `4,500` held-out `test` utterances (`val` unused, `oos_*` excluded) using `sid-doctor`'s `RKMeansTokenizer`, `PrefixTrie`, `decode.py`, and `evaluate.py` (CCE).
+- **Scope:** Tests whether CCE `ndcg_inflation_ratio@10` of a zero-parameter stdlib residual-centroid beam-search predictor tracks catalog pre-suffix collision rate across `L = 3, K in {2, 3, 4, 6, 8}` (`5` seeds `0..4`) against `rkmeans_unconstrained`, `random_constrained`, and `majority_bucket` baselines. Not a trained seq2seq retriever, hashed TF-IDF (not neural embeddings), no novelty claim (CCE is Zhang et al., `arXiv:2605.25330v2`, CIKM 2026), and no downstream retrieval quality claim.
+
 ## Next Steps
 
 1. Expand capacity and stability checks across additional corpora, embedding models, and larger seed counts before drawing any broader conclusions about `K` vs. `L` tradeoffs.

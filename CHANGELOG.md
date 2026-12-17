@@ -9,6 +9,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Preregistered E6 CCE proxy-retrieval protocol (`experiments/E6_PROTOCOL.md`, `experiments/README.md`)**:
+  - Scoped and preregistered (**not yet run**, no outcome metrics generated) a CPU-small, stdlib-only Collision-Corrected Evaluation (CCE) instrumentation protocol on CLINC150. Explicitly rejects circular/ill-posed utterance-level CLINC150 retrieval designs in favor of a non-leaky `train`-derived `N = 150` intent-prototype catalog evaluated on `4,500` held-out `test` utterances (`val` unused, `oos_*` excluded) with a zero-parameter telescoping residual-centroid scorer over `RKMeansTokenizer` (`L = 3, K in {2, 3, 4, 6, 8}`, seeds `0..4`) and `decode.py` beam search (`beam_width = 16`, `ks = [1, 5, 10]`).
+  - Fixes a 3-conjunct falsifiable hypothesis with numeric thresholds, baselines (`rkmeans_unconstrained`, `random_constrained`, `majority_bucket`), E1-grounded CPU runtime estimate (`~4.5–6.0 min`), stopping rules, and honest limitations (hashed TF-IDF not neural embeddings, not a trained seq2seq retriever, small supervised proxy catalog, no novelty claim beyond Zhang et al. `arXiv:2605.25330v2`, and no downstream retrieval quality claim).
+
 - **TSV and gzipped TSV semantic-ID input (`src/sid_doctor/sidfiles.py`, `src/sid_doctor/cli.py`, `tests/test_sidfiles.py`, `tests/test_cli.py`)**:
   - Added `.tsv` and `.tsv.gz` support to `sidfiles.load_sids`, `GZIP_TEXT_EXTENSIONS`, and `SUPPORTED_EXTENSIONS` (propagating automatically to `audit`, `compare`, `repair`, `evaluate`, `trie`, and `lookup`), mirroring existing `.csv`/`.csv.gz` semantics with a tab delimiter (same header rules: `id`/`item_id` plus a single code column or per-level integer columns, same validation, explicit-ID/sidecar rejection, and `MAX_SID_ITEMS` cap).
   - Reuses the bounded stdlib `gzip` reader (`MAX_GZIP_DECOMPRESSED_BYTES = 256 MiB`) for `.tsv.gz` and sets honest source labels (`tsv:<name>`, `tsv.gz:<name>`) while keeping all defaults and existing behavior unchanged.
