@@ -57,20 +57,20 @@ Raw JSON output (including per-repeat timings and min/max) is saved to [`results
 
 ## Measured Results (CPU-Only, Pure Python, Synthetic CSV Catalogs)
 
-Measured on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x86_64`, `cpu_count=4`; pure-Python `load_sids` and `audit_sids` are single-threaded). Median of `3` repeats per size; wall-clock timings vary across machines and CPU load. All 4 sizes completed and none were skipped.
+Measured on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x86_64`, `cpu_count=4`; pure-Python `load_sids` and `audit_sids` are single-threaded) after the streamed delimited-loader optimization in `src/sid_doctor/sidfiles.py`. Median of `3` repeats per size; wall-clock timings vary across machines and CPU load. All 4 sizes completed and none were skipped.
 
 | `n` | `L` | `K` | Repeats | Collision Rate | Max Bucket | CSV Load Median (s) | Audit Median (s) | Audit Throughput (items/s) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `10,000` | `3` | `128` | `3` | `0.0044` | `2` | `0.0619` | `0.0141` | `711,687.7` |
-| `100,000` | `3` | `128` | `3` | `0.0398` | `4` | `0.5880` | `0.1368` | `730,898.9` |
-| `500,000` | `3` | `128` | `3` | `0.1685` | `12` | `3.4936` | `0.7300` | `684,971.0` |
-| `1,000,000` | `3` | `128` | `3` | `0.2883` | `22` | `7.2510` | `1.6423` | `608,885.3` |
+| `10,000` | `3` | `128` | `3` | `0.0044` | `2` | `0.0120` | `0.0130` | `771,687.0` |
+| `100,000` | `3` | `128` | `3` | `0.0398` | `4` | `0.1217` | `0.1422` | `703,248.8` |
+| `500,000` | `3` | `128` | `3` | `0.1685` | `12` | `0.6213` | `0.7539` | `663,242.6` |
+| `1,000,000` | `3` | `128` | `3` | `0.2883` | `22` | `1.4275` | `1.6492` | `606,367.6` |
 
 ## Honest Caveats
 
 - **Synthetic, CPU-only, single machine:** These timings measure synthetic CSV catalogs on one Linux `x86_64` host running pure Python `3.12.3`. Wall-clock timings vary with hardware, Python version, OS cache, and concurrent CPU load. No GPU is used, no downstream retrieval quality is measured, and no comparison to other tools is made.
-- **CSV parsing dominates end-to-end time:** Across `10,000` to `1,000,000` items, `load_sids` on CSV takes ~4.4x–4.8x longer than in-memory `audit_sids` (`7.2510 s` vs. `1.6423 s` at `n=1,000,000`). Other input formats (`.json`, `.jsonl`, `.npy`, `.npz`, `.gz`) and different level counts `L` or item-ID string lengths will have different I/O and parsing profiles.
-- **Linear-regime audit scaling:** In-memory `audit_sids` scaled from `0.0141 s` (`10,000` items) to `1.6423 s` (`1,000,000` items) on this machine (`~609k–731k` items/s). No library performance bugs were observed.
+- **CSV load vs. in-memory audit share:** After the streamed delimited-loader optimization, CSV `load_sids` and in-memory `audit_sids` take comparable wall-clock time across `10,000` to `1,000,000` items (`1.4275 s` vs. `1.6492 s` at `n=1,000,000`, total median `3.0766 s`). Other input formats (`.json`, `.jsonl`, `.npy`, `.npz`, `.gz`) and different level counts `L` or item-ID string lengths will have different I/O and parsing profiles.
+- **Linear-regime audit scaling:** In-memory `audit_sids` scaled from `0.0130 s` (`10,000` items) to `1.6492 s` (`1,000,000` items) on this machine (`~606k–772k` items/s).
 
 ## CSV Load Profiling & Optimization Note (Single-Machine Synthetic)
 
@@ -82,11 +82,11 @@ Profiling `sid_doctor.sidfiles.load_sids` with `cProfile` on a temporary `500,00
 
 **Stdlib optimization applied (`src/sid_doctor/sidfiles.py`):** `_parse_delimited_stream` now streams rows directly from `csv.reader` without upfront materialization, skips blank-row scans when `raw_row[id_col].strip()` is non-empty, validates ASCII-digit multi-column tokens via a bounded (`4,096`-entry) validated-token cache with full fallback to `_parse_non_negative_int` (including identical error messages and row/item/column contexts) on any whitespace or invalid token, and uses a fast `set(item_ids)` uniqueness check in multi-column mode (scanning with exact row numbers on duplicates). All validation rules, `MAX_SID_ITEMS`/`MAX_GZIP_DECOMPRESSED_BYTES` caps, header semantics, error messages/contexts, and `.csv`/`.tsv`/`.csv.gz`/`.tsv.gz` behavior are preserved unchanged.
 
-**Measured before/after (`load_sids` on temporary synthetic CSV, single-machine synthetic, CPU-only, pure Python):**
+**Earlier before/after comparison (`load_sids` on temporary synthetic CSV, single-machine synthetic, CPU-only, pure Python):**
 
-Measured on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x86_64`, `cpu_count=4`), median of `3` timed repeats with `gc.collect()` between repeats (same generator and parameters as `benchmarks/audit_scaling.py`; table above remains the pre-optimization baseline matching `results/audit_scaling.json`):
+Measured during the optimization pass on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x86_64`, `cpu_count=4`), median of `3` timed repeats with `gc.collect()` between repeats (same generator and parameters as `benchmarks/audit_scaling.py`). These earlier "Before" and "After" numbers are from that separate before/after comparison run and are distinct from the full post-optimization `benchmarks/audit_scaling.py` rerun reported in the Measured Results table above and saved in `results/audit_scaling.json` (which replaced the pre-optimization `audit_scaling.json` CSV load medians of `0.0619 s`, `0.5880 s`, `3.4936 s`, and `7.2510 s` with `0.0120 s`, `0.1217 s`, `0.6213 s`, and `1.4275 s` at `n = 10k, 100k, 500k, 1M`):
 
-| `n` | CSV Size (bytes) | Before Median (s) | After Median (s) | Speedup |
+| `n` | CSV Size (bytes) | Earlier Before Median (s) | Earlier After Median (s) | Speedup |
 | ---: | ---: | ---: | ---: | ---: |
 | `100,000` | `1,978,953` | `0.5961` | `0.1259` | `4.73x` |
 | `500,000` | `10,339,618` | `3.5921` | `0.6843` | `5.25x` |

@@ -9,6 +9,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Post-optimization audit scaling benchmark rerun (`benchmarks/results/audit_scaling.json`, `benchmarks/README.md`)**:
+  - Reran `benchmarks/audit_scaling.py` unchanged after the delimited-loader optimization on the same single-machine CPU-only Linux `x86_64` environment (`Python 3.12.3`, synthetic CSVs, median of `3` repeats): CSV load / audit medians updated to `0.0120 s` / `0.0130 s` (`10k`), `0.1217 s` / `0.1422 s` (`100k`), `0.6213 s` / `0.7539 s` (`500k`), and `1.4275 s` / `1.6492 s` (`1M`), with `benchmarks/README.md` distinguishing the earlier pre-optimization baseline and before/after microbenchmark from this rerun.
+
 - **Streamed CSV/TSV semantic-ID loading (`src/sid_doctor/sidfiles.py`, `tests/test_sidfiles.py`, `benchmarks/README.md`)**:
   - Profiled `load_sids` on synthetic CSV catalogs (`cProfile`) and optimized `_parse_delimited_stream` using stdlib only: streams rows directly from `csv.reader` instead of materializing all rows upfront, avoids redundant `any(cell.strip() ...)` / `isinstance()` / eager error-context formatting on valid rows, caches validated ASCII-digit tokens in a bounded (`4,096`-entry) dict with full fallback to `_parse_non_negative_int`, and uses a C-level `set(item_ids)` fast path for multi-column duplicate checks while preserving all validation, caps, error messages/row contexts, header rules, and `.csv`/`.tsv`/`.csv.gz`/`.tsv.gz` semantics.
   - Measured on single-machine synthetic CSVs (`L=3, K=128`, median of `3` repeats, Python `3.12.3` on Linux `x86_64`): `100,000` rows `0.5961 s -> 0.1259 s` (`4.73x`), `500,000` rows `3.5921 s -> 0.6843 s` (`5.25x`), `1,000,000` rows `7.5126 s -> 1.3633 s` (`5.51x`); added regression tests in `tests/test_sidfiles.py` and recorded findings in `benchmarks/README.md`.
