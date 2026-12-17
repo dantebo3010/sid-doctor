@@ -258,6 +258,47 @@ class TestE6Experiment(unittest.TestCase):
                 )
             self.assertEqual(rc_missing, 1)
 
+    def test_readme_e6_hook_matches_results_json(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        readme_lines = (repo_root / "README.md").read_text(encoding="utf-8").splitlines()
+        top_section = "\n".join(readme_lines[:60])
+        data = json.loads(
+            (repo_root / "experiments" / "results" / "e6_clinc150_proxy.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        hyp = data["hypothesis"]
+        c2 = hyp["conjunct_2_monotonic_inflation_tracking"]
+        c3 = hyp["conjunct_3_substantial_inflation_gap"]
+
+        k2_coll = c2["pre_suffix_collision_rate_means"][0]
+        k8_coll = c2["pre_suffix_collision_rate_means"][-1]
+        k2_infl = c3["mean_ndcg_inflation_ratio_at_low_k"]
+        k8_infl = c3["mean_ndcg_inflation_ratio_at_high_k"]
+        rho = c2["spearman_rho"]
+
+        expected_snippets = [
+            hyp["status"].upper(),
+            f"{k2_infl:.4f}",
+            f"{k2_coll:.4f}",
+            f"K={c3['low_capacity_k']}",
+            f"{k8_infl:.4f}",
+            f"{k8_coll:.4f}",
+            f"K={c3['high_capacity_k']}",
+            f"Spearman `{rho:.1f}`",
+            f"N={data['config']['n_catalog_items']}",
+            "CLINC150 proxy",
+            "hashed TF-IDF",
+            "Zhang et al.",
+            "experiments/E6_PROTOCOL.md",
+            "experiments/results/e6_clinc150_proxy.json",
+            "examples/e6-cce-inflation.svg",
+            "https://deep1blue.github.io/sid-doctor/#sec-e6",
+        ]
+        for snippet in expected_snippets:
+            with self.subTest(snippet=snippet):
+                self.assertIn(snippet, top_section)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,6 +9,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **README first-screen E6 proxy hook (`README.md`, `tests/test_e6.py`)**:
+  - Added a concise first-screen E6 summary callout in `README.md` right after the demo/CLI commands with exact JSON-derived metrics (`ndcg_inflation_ratio@10` `8.3916` at collision `0.9467` for `K=2` vs. `1.1617` at `0.2067` for `K=8`, Spearman `1.0`, `SUPPORTED`), immediate scope caveats (CLINC150 proxy, `N=150`, hashed TF-IDF, zero-parameter centroid scorer not seq2seq, no novelty beyond Zhang et al.), links to the protocol, results JSON, SVG visual, and Pages explainer, and a unit test in `tests/test_e6.py` verifying the README E6 numbers against `experiments/results/e6_clinc150_proxy.json`.
+
 - **GitHub Pages explainer synced with E6 and current input formats (`docs/index.html`, `tests/test_browser_audit.py`)**:
   - Added Section 11 (`#sec-e6`) summarizing preregistered experiment E6 in first-principles language (`N=150` CLINC150 `train` intent prototypes, `4,500` held-out `test` queries, zero-parameter residual-centroid scorer not seq2seq, hashed TF-IDF not neural), reporting exact JSON-derived metrics (`K=2` vs `K=8` collision rate and `ndcg_inflation_ratio@10`, Spearman `rho = 1.0000`, `K=8` `item_hit@10` vs `majority_bucket`, `SUPPORTED` verdict), honest limits, and links to `experiments/E6_PROTOCOL.md`, `experiments/results/e6_clinc150_proxy.json`, and `examples/e6-cce-inflation.svg`.
   - Updated CLI input-format lists on the page to include `.tsv`, gzipped UTF-8 text inputs (`.json.gz`, `.jsonl.gz`, `.ndjson.gz`, `.csv.gz`, `.tsv.gz`), and `.npz`, and added a static test in `tests/test_browser_audit.py` verifying the page's E6 metrics directly against `experiments/results/e6_clinc150_proxy.json`.
