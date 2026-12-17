@@ -874,6 +874,42 @@ class TestE8VisualAndDocsConsistency(unittest.TestCase):
         for snippet in exp_snippets:
             with self.subTest(exp_readme_snippet=snippet):
                 self.assertIn(snippet, exp_readme_text)
+
+        html_text = (repo_root / "docs" / "index.html").read_text(encoding="utf-8")
+        html_snippets = [
+            'id="sec-e8"',
+            'href="#sec-e8"',
+            str(hyp["verdict"]).upper(),
+            f"{hyp['H_collab_exact']:.4f}",
+            f"{hyp['H_e7_exact']:.4f}",
+            f"{hyp['H_collab_rk24']:.4f}",
+            f"{hyp['H_e7_rk24']:.4f}",
+            f"{e8_exact_10['item_ndcg']:.4f}",
+            f"{e8_k24_10['sid_hit']['mean']:.4f}",
+            f"{e8_k24_10['item_ndcg']['mean']:.4f}",
+            f"{e8_k24_10['hit_inflation_ratio']['mean']:.4f}",
+            f"{e8_k24_diag['pre_suffix_collision_rate']['mean']:.4f}",
+            f"{e8_k12_10['item_hit']['mean']:.4f}",
+            f"{e8_k12_10['sid_hit']['mean']:.4f}",
+            f"{e8_k12_10['item_ndcg']['mean']:.4f}",
+            f"{e8_k12_10['hit_inflation_ratio']['mean']:.4f}",
+            f"{e8_k12_diag['pre_suffix_collision_rate']['mean']:.4f}",
+            f"{hyp['descriptive_retention_ratio_vs_collab_exact'] * 100:.1f}%",
+            f"N={cs['n_catalog']:,}",
+            f"{cs['n_eligible_test_invoices']:,}",
+            f"{cs['train_invoices_in_incidence']:,}",
+            "reused_from_e7",
+            "descriptive only",
+            "experiments/E8_PROTOCOL.md",
+            "experiments/results/e8_online_retail_ii_collab.json",
+            "examples/e8-collab-retail.svg",
+            "experiments/README.md#preregistered-experiment-e8",
+            "10.24432/C5CG6D",
+            "arXiv:2605.25330v2",
+        ]
+        for snippet in html_snippets:
+            with self.subTest(html_snippet=snippet):
+                self.assertIn(snippet, html_text)
         self.assertTrue((repo_root / "examples" / "e8-collab-retail.svg").is_file())
 
 

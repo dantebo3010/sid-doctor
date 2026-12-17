@@ -278,8 +278,9 @@ footer h3 { color: #fff; margin-top: 0; }
     <li><a href="#sec-10">10. Real Data: CLINC150</a></li>
     <li><a href="#sec-e6">11. E6: Collision-Inflated Metrics</a></li>
     <li><a href="#sec-e7">12. E7: Real Retail Baskets</a></li>
-    <li><a href="#sec-plan">13. Codebook Size Planner</a></li>
-    <li><a href="#sec-audit">14. Paste &amp; Audit SIDs</a></li>
+    <li><a href="#sec-e8">13. E8: Collaborative vs. Text SIDs</a></li>
+    <li><a href="#sec-plan">14. Codebook Size Planner</a></li>
+    <li><a href="#sec-audit">15. Paste &amp; Audit SIDs</a></li>
   </ul>
 </nav>
 
@@ -835,10 +836,71 @@ footer h3 { color: #fff; margin-top: 0; }
   </div>
 </section>
 
-<!-- SECTION 13: CODEBOOK SIZE PLANNER -->
-<section id="sec-plan" class="card" style="--accent: var(--violet);">
+<!-- SECTION 13: PREREGISTERED E8 COLLABORATIVE VS TEXT EXPERIMENT -->
+<section id="sec-e8" class="card" style="--accent: var(--emerald);">
   <div class="sec-head">
     <span class="badge">13</span>
+    <h2>Preregistered E8: Collaborative vs. Text Embeddings Under RK-Means SIDs <span class="tag">Real Baskets &middot; FALSIFIED</span></h2>
+  </div>
+  <p>Does replacing E7's description-only text embeddings with a <strong>train-only collaborative signal</strong> improve <strong>both</strong> exact retrieval and RK-Means semantic-ID retrieval? Preregistered experiment <strong>E8</strong> tests this on the <strong>exact same UCI Online Retail II split, catalog, and queries</strong> as E7 (Chen 2012, DOI <code>10.24432/C5CG6D</code>, CC BY 4.0; never bundled): <code>1,067,371</code> raw rows, <code>1,036,877</code> retained, <code>2011-10-01</code> temporal split (<code>0</code> cross-boundary invoices), <strong><code>N=4,230</code></strong> train-only catalog items, <code>1,437</code> eligible test invoices, and <strong><code>500</code> held-out test basket queries</strong> (alignment verified against E7 before modeling).</p>
+  <p>Collaborative vectors (<code>128</code>-dim) are computed strictly from the <code>33,930</code> cleaned train invoices containing at least one catalog item via normalized incidence-matrix eigendecomposition (<code>X[i, j] = 1 / &radic;m<sub>j</sub></code>, <code>G = X X<sup>T</sup></code>, top-<code>128</code> eigenpairs capturing <code>32.09%</code> of Gram trace, L2-normalized). We run exact cosine and RK-Means (<code>L=3</code>, <code>K &isin; {12, 24}</code>, seeds <code>0..2</code>) with the same zero-parameter telescoping residual-centroid <code>PrefixTrie</code> beam decoder (<code>beam_width=16</code>, <code>0.0000</code> duplicates) and per-query context-excluded <strong>Collision-Corrected Evaluation</strong> (CCE; Zhang et al., <code>arXiv:2605.25330v2</code>). E7 text and popularity baselines are copied directly without rerunning (<code>reused_from_e7</code>).</p>
+
+  <div class="stat-grid">
+    <div class="stat"><div class="k">Preregistered Verdict</div><div class="v" style="color:var(--rose);">FALSIFIED</div></div>
+    <div class="stat"><div class="k">Collab Exact ItemHit@10</div><div class="v" style="color:var(--rose);">0.1980</div></div>
+    <div class="stat"><div class="k">Collab K=24 CCE ItemHit@10</div><div class="v" style="color:var(--emerald);">0.1233</div></div>
+    <div class="stat"><div class="k">E7 Text K=24 CCE ItemHit@10</div><div class="v" style="color:var(--amber);">0.0642</div></div>
+    <div class="stat"><div class="k">Descriptive Retention (Own Exact)</div><div class="v" style="color:var(--indigo);">62.3% (E7: 31.8%)</div></div>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Method (<code>N=4,230</code> catalog, <code>500</code> queries, <code>k=10</code>)</th>
+        <th>Source</th>
+        <th>CCE <code>item_hit@10</code></th>
+        <th>Unadjusted <code>sid_hit@10</code></th>
+        <th>CCE <code>item_ndcg@10</code></th>
+        <th><code>hit_infl@10</code></th>
+        <th>Pre-Suffix Collisions</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td><strong><code>collab_exact_cosine</code></strong> (<code>128</code>-dim)</td><td>E8</td><td><code>0.1980</code></td><td>&mdash;</td><td><code>0.1307</code></td><td>&mdash;</td><td>&mdash;</td></tr>
+      <tr><td><strong><code>exact_cosine</code></strong> (<code>384</code>-dim text)</td><td><code>reused_from_e7</code></td><td><code>0.2020</code></td><td>&mdash;</td><td><code>0.1232</code></td><td>&mdash;</td><td>&mdash;</td></tr>
+      <tr><td><strong><code>collab_rkmeans_constrained</code> (<code>K=24, L=3</code>)</strong></td><td>E8</td><td><code>0.1233 &plusmn; 0.0162</code></td><td><code>0.2213 &plusmn; 0.0175</code></td><td><code>0.0611 &plusmn; 0.0085</code></td><td><code>1.8209&times;</code></td><td><code>0.5845</code> (<code>58.45%</code>)</td></tr>
+      <tr><td><strong><code>rkmeans_constrained</code> (<code>K=24, L=3</code>)</strong></td><td><code>reused_from_e7</code></td><td><code>0.0642 &plusmn; 0.0024</code></td><td><code>0.1060 &plusmn; 0.0040</code></td><td><code>0.0315 &plusmn; 0.0016</code></td><td><code>1.6524&times;</code></td><td><code>0.4970</code> (<code>49.70%</code>)</td></tr>
+      <tr><td><strong><code>collab_rkmeans_constrained</code> (<code>K=12, L=3</code>)</strong></td><td>E8</td><td><code>0.0994 &plusmn; 0.0107</code></td><td><code>0.2700 &plusmn; 0.0174</code></td><td><code>0.0482 &plusmn; 0.0043</code></td><td><code>2.7328&times;</code></td><td><code>0.8195</code> (<code>81.95%</code>)</td></tr>
+      <tr><td><strong><code>rkmeans_constrained</code> (<code>K=12, L=3</code>)</strong></td><td><code>reused_from_e7</code></td><td><code>0.0564 &plusmn; 0.0074</code></td><td><code>0.1753 &plusmn; 0.0212</code></td><td><code>0.0262 &plusmn; 0.0026</code></td><td><code>3.1594&times;</code></td><td><code>0.7721</code> (<code>77.21%</code>)</td></tr>
+      <tr><td><strong><code>train_popularity</code></strong> <em>(baseline)</em></td><td><code>reused_from_e7</code></td><td><code>0.0380</code></td><td>&mdash;</td><td><code>0.0211</code></td><td>&mdash;</td><td>&mdash;</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout bad">
+    <strong>Why the Primary Hypothesis Was <code>FALSIFIED</code> &mdash; and What Was Observed Descriptively:</strong>
+    <ul>
+      <li><strong>Conjunct 1 failed (exact cosine):</strong> Preregistration required collaborative vectors to strictly beat E7 on <em>both</em> exact cosine and <code>K=24</code> CCE <code>item_hit@10</code>. Collaborative exact cosine (<code>0.1980</code>) did <strong>not</strong> exceed E7 text exact cosine (<code>0.2020</code>, delta <code>-0.0040</code>), falsifying the primary hypothesis.</li>
+      <li><strong>Conjunct 2 passed &amp; descriptive retention (descriptive only):</strong> Collaborative RK-Means <code>K=24</code> CCE <code>item_hit@10</code> (<code>0.1233 &plusmn; 0.0162</code>) was higher than E7 text <code>K=24</code> (<code>0.0642 &plusmn; 0.0024</code>, delta <code>+0.0591</code>), descriptively retaining <strong><code>62.3%</code></strong> (<code>0.6229</code>) of its own collaborative exact baseline vs. E7's <code>31.8%</code> (<code>0.3180</code>) &mdash; <strong>descriptive only</strong>, with no secondary preregistered winner claim &mdash; even though pre-suffix collisions were higher on collaborative vectors (<code>58.45%</code> vs. <code>49.70%</code> at <code>K=24</code>; <code>82.47%</code> vs. <code>69.73%</code> colliding target queries).</li>
+      <li><strong>SID-hit vs. item-hit rank inversion persists:</strong> Just as in E7, unadjusted <code>sid_hit@10</code> ranks collaborative <code>K=12</code> (<code>0.2700</code>, <code>sid_ndcg@10 = 0.1744</code>) above <code>K=24</code> (<code>0.2213</code>, <code>sid_ndcg@10 = 0.1297</code>), driven by <code>81.95%</code> pre-suffix collisions at <code>K=12</code> (<code>95.07%</code> colliding target queries; <code>2.7328&times;</code> hit inflation and <code>3.6262&times;</code> NDCG inflation vs. <code>1.8209&times;</code> and <code>2.1519&times;</code> at <code>K=24</code>). Under CCE item-level scoring, <code>K=24</code> (<code>0.1233</code>) beats <code>K=12</code> (<code>0.0994</code>).</li>
+    </ul>
+    Artifacts: <a href="https://github.com/deep1blue/sid-doctor/blob/main/experiments/E8_PROTOCOL.md">Protocol (<code>E8_PROTOCOL.md</code>)</a> &middot; <a href="https://github.com/deep1blue/sid-doctor/blob/main/experiments/results/e8_online_retail_ii_collab.json">Raw JSON Results</a> &middot; <a href="https://github.com/deep1blue/sid-doctor/blob/main/examples/e8-collab-retail.svg">E8 SVG Visual</a> &middot; <a href="https://github.com/deep1blue/sid-doctor/blob/main/experiments/README.md#preregistered-experiment-e8">Full E8 Tables</a>.
+  </div>
+
+  <div class="callout warn">
+    <strong>Honest Limits (Read Before Interpreting):</strong>
+    <ul>
+      <li><strong>Zero-parameter scorer, not a trained seq2seq model:</strong> E8 uses zero-parameter telescoping residual-centroid beam search over RK-Means codebooks, not a trained autoregressive seq2seq model or generative recommender.</li>
+      <li><strong>Unmatched dimensions (<code>128</code> vs. <code>384</code>) &amp; one untuned train-only collaborative recipe:</strong> Collaborative vectors are <code>128</code>-dim from a single fixed train-only normalized incidence-matrix eigendecomposition recipe (no text, price, quantity, or customer IDs), whereas E7's <code>all-MiniLM-L6-v2</code> vectors are <code>384</code>-dim. E8 compares two complete pipelines rather than isolating collaborative vs. text signal at matched dimensionality.</li>
+      <li><strong>Single wholesale retail corpus &amp; basket proxy:</strong> UCI Online Retail II covers one UK wholesale/gift retailer (2009&ndash;2011) with a deterministically hashed basket target capped at <code>500</code> held-out queries and <code>3</code> seeds; results do not generalize across domains or to trained generative recommenders.</li>
+      <li><strong>No novelty &amp; no general downstream claim:</strong> CCE is due to Zhang et al. (<code>arXiv:2605.25330v2</code>, CIKM 2026) and assumes uniform target likelihood within unordered effective collision groups. E8 makes no novelty claim and no general downstream recommendation quality claim.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- SECTION 14: CODEBOOK SIZE PLANNER -->
+<section id="sec-plan" class="card" style="--accent: var(--violet);">
+  <div class="sec-head">
+    <span class="badge">14</span>
     <h2>What Codebook Size Do I Need? <span class="tag">Uniform-Random Reference</span></h2>
   </div>
   <p>Before running a tokenizer on your catalog, use the exact <strong>uniform-random occupancy</strong> model (the same formulas as <code>sid-doctor plan</code>) as a <strong>reference baseline</strong> to compute the codebook size <code>K</code> needed for <code>N</code> items across <code>L</code> levels to stay under a target expected collision rate.</p>
@@ -914,10 +976,10 @@ footer h3 { color: #fff; margin-top: 0; }
   </div>
 </section>
 
-<!-- SECTION 14: BROWSER-LOCAL PASTE YOUR SEMANTIC IDS AUDITOR -->
+<!-- SECTION 15: BROWSER-LOCAL PASTE YOUR SEMANTIC IDS AUDITOR -->
 <section id="sec-audit" class="card" style="--accent: var(--sky);">
   <div class="sec-head">
-    <span class="badge">14</span>
+    <span class="badge">15</span>
     <h2>Paste &amp; Audit Your Semantic IDs <span class="tag">100% Local in Browser</span></h2>
   </div>
   <p>Already have semantic IDs from an RQ-VAE, TIGER, RK-Means, or custom tokenizer? Paste them below for an instant, zero-install exact audit using the same metric definitions as <code>sid-doctor audit</code>. <strong>All computation runs locally in your browser &mdash; nothing is uploaded or sent to any server.</strong></p>
