@@ -57,20 +57,20 @@ Raw JSON output (including per-repeat timings and min/max) is saved to [`results
 
 ## Measured Results (CPU-Only, Pure Python, Synthetic CSV Catalogs)
 
-Measured on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x86_64`, `cpu_count=4`; pure-Python `load_sids` and `audit_sids` are single-threaded) after the streamed delimited-loader optimization in `src/sid_doctor/sidfiles.py`. Median of `3` repeats per size; wall-clock timings vary across machines and CPU load. All 4 sizes completed and none were skipped.
+Measured on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x86_64`, `cpu_count=4`; pure-Python `load_sids` and `audit_sids` are single-threaded) after both the streamed delimited-loader optimization in `src/sid_doctor/sidfiles.py` and the in-memory `audit_sids` optimization in `src/sid_doctor/audit.py`. Median of `3` repeats per size; wall-clock timings vary across machines and CPU load. All 4 sizes completed and none were skipped.
 
 | `n` | `L` | `K` | Repeats | Collision Rate | Max Bucket | CSV Load Median (s) | Audit Median (s) | Audit Throughput (items/s) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `10,000` | `3` | `128` | `3` | `0.0044` | `2` | `0.0120` | `0.0130` | `771,687.0` |
-| `100,000` | `3` | `128` | `3` | `0.0398` | `4` | `0.1217` | `0.1422` | `703,248.8` |
-| `500,000` | `3` | `128` | `3` | `0.1685` | `12` | `0.6213` | `0.7539` | `663,242.6` |
-| `1,000,000` | `3` | `128` | `3` | `0.2883` | `22` | `1.4275` | `1.6492` | `606,367.6` |
+| `10,000` | `3` | `128` | `3` | `0.0044` | `2` | `0.0139` | `0.0063` | `1,590,352.5` |
+| `100,000` | `3` | `128` | `3` | `0.0398` | `4` | `0.1308` | `0.0576` | `1,734,701.3` |
+| `500,000` | `3` | `128` | `3` | `0.1685` | `12` | `0.6595` | `0.3229` | `1,548,382.2` |
+| `1,000,000` | `3` | `128` | `3` | `0.2883` | `22` | `1.4032` | `0.7087` | `1,410,951.2` |
 
 ## Honest Caveats
 
 - **Synthetic, CPU-only, single machine:** These timings measure synthetic CSV catalogs on one Linux `x86_64` host running pure Python `3.12.3`. Wall-clock timings vary with hardware, Python version, OS cache, and concurrent CPU load. No GPU is used, no downstream retrieval quality is measured, and no comparison to other tools is made.
-- **CSV load vs. in-memory audit share:** After the streamed delimited-loader optimization, CSV `load_sids` and in-memory `audit_sids` take comparable wall-clock time across `10,000` to `1,000,000` items (`1.4275 s` vs. `1.6492 s` at `n=1,000,000`, total median `3.0766 s`). Other input formats (`.json`, `.jsonl`, `.npy`, `.npz`, `.gz`) and different level counts `L` or item-ID string lengths will have different I/O and parsing profiles.
-- **Linear-regime audit scaling:** In-memory `audit_sids` scaled from `0.0130 s` (`10,000` items) to `1.6492 s` (`1,000,000` items) on this machine (`~606k–772k` items/s).
+- **CSV load vs. in-memory audit share:** After both the streamed delimited-loader and in-memory `audit_sids` optimizations, CSV `load_sids` takes roughly twice as long as in-memory `audit_sids` across `10,000` to `1,000,000` items (`1.4032 s` vs. `0.7087 s` at `n=1,000,000`, total median `2.1045 s`). Other input formats (`.json`, `.jsonl`, `.npy`, `.npz`, `.gz`) and different level counts `L` or item-ID string lengths will have different I/O and parsing profiles.
+- **Linear-regime audit scaling:** In-memory `audit_sids` scaled from `0.0063 s` (`10,000` items) to `0.7087 s` (`1,000,000` items) on this machine (`~1.41M–1.73M` items/s).
 
 ## CSV Load Profiling & Optimization Note (Single-Machine Synthetic)
 
@@ -84,7 +84,7 @@ Profiling `sid_doctor.sidfiles.load_sids` with `cProfile` on a temporary `500,00
 
 **Earlier before/after comparison (`load_sids` on temporary synthetic CSV, single-machine synthetic, CPU-only, pure Python):**
 
-Measured during the optimization pass on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x86_64`, `cpu_count=4`), median of `3` timed repeats with `gc.collect()` between repeats (same generator and parameters as `benchmarks/audit_scaling.py`). These earlier "Before" and "After" numbers are from that separate before/after comparison run and are distinct from the full post-optimization `benchmarks/audit_scaling.py` rerun reported in the Measured Results table above and saved in `results/audit_scaling.json` (which replaced the pre-optimization `audit_scaling.json` CSV load medians of `0.0619 s`, `0.5880 s`, `3.4936 s`, and `7.2510 s` with `0.0120 s`, `0.1217 s`, `0.6213 s`, and `1.4275 s` at `n = 10k, 100k, 500k, 1M`):
+Measured during the optimization pass on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x86_64`, `cpu_count=4`), median of `3` timed repeats with `gc.collect()` between repeats (same generator and parameters as `benchmarks/audit_scaling.py`). These earlier "Before" and "After" numbers are from that separate delimited-loader comparison run and are distinct from the latest full `benchmarks/audit_scaling.py` rerun reported in the Measured Results table above and saved in `results/audit_scaling.json` (the initial pre-optimization `audit_scaling.json` CSV load medians were `0.0619 s`, `0.5880 s`, `3.4936 s`, and `7.2510 s` at `n = 10k, 100k, 500k, 1M`, and the immediate post-loader rerun recorded `0.0120 s`, `0.1217 s`, `0.6213 s`, and `1.4275 s`):
 
 | `n` | CSV Size (bytes) | Earlier Before Median (s) | Earlier After Median (s) | Speedup |
 | ---: | ---: | ---: | ---: | ---: |
@@ -124,9 +124,9 @@ Profiling `sid_doctor.audit.audit_sids` with `cProfile` on an in-memory `500,000
 
 **Stdlib optimization applied (`src/sid_doctor/audit.py`):** `audit_sids` now computes per-level token counts once in C via `Counter(map(operator.itemgetter(lvl), codes))` (preserving exact key insertion order and bit-for-bit identical floating-point entropy sums), resolves inferred codebook sizes and validates explicit codebook bounds via per-level `max(counts)` (falling back to the exact item-by-item scan when any token is out of bounds so the first offending `(item_id, level, token)` error message is preserved), derives `colliding_items`, `max_bucket_size`, and prefix-length-`L` median directly from the sorted `bucket_size_histogram`, reuses `level_counters[0]` for prefix length `1` and `base_counts` for prefix length `L`, and uses `Counter(map(operator.itemgetter(*range(p_len)), codes))` for intermediate prefix lengths `1 < p_len < L`. All metric definitions, exact floats, ordering, quality gates, collision inspection behavior, and error cases are preserved unchanged.
 
-**Before/after comparison (`audit_sids` on in-memory synthetic `SidCatalog`, single-machine synthetic, CPU-only, pure Python):**
+**Earlier before/after comparison (`audit_sids` on in-memory synthetic `SidCatalog`, single-machine synthetic, CPU-only, pure Python):**
 
-Measured on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x86_64`, `cpu_count=4`), interleaved median of `3` timed repeats with `gc.collect()` between repeats (in-memory only; wall-clock timings vary across machines and CPU load; note that the Measured Results table above reflects the earlier `benchmarks/audit_scaling.py` run prior to this `audit_sids` optimization):
+Measured during the optimization pass on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x86_64`, `cpu_count=4`), interleaved median of `3` timed repeats with `gc.collect()` between repeats (in-memory only; wall-clock timings vary across machines and CPU load). These earlier "Before" and "After" numbers are from that separate interleaved comparison run and are distinct from the full post-optimization `benchmarks/audit_scaling.py` rerun reported in the Measured Results table above and saved in `results/audit_scaling.json` (which replaced the prior `audit_scaling.json` audit medians of `0.0130 s`, `0.1422 s`, `0.7539 s`, and `1.6492 s` with `0.0063 s`, `0.0576 s`, `0.3229 s`, and `0.7087 s` at `n = 10k, 100k, 500k, 1M`):
 
 | `n` | `codebook_sizes` | Before Median (s) | After Median (s) | Speedup | Reduction |
 | ---: | --- | ---: | ---: | ---: | ---: |
