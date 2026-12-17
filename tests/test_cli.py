@@ -1146,6 +1146,52 @@ class TestCLI(unittest.TestCase):
             self.assertIn(".npy.gz", erru)
             self.assertNotIn("Traceback", erru)
 
+    def test_tsv_and_tsv_gz_cli_audit(self) -> None:
+        csv_body = "id,l0,l1,l2\na,0,0,1\nb,0,0,1\nc,0,1,2\nd,1,0,0\n"
+        tsv_body = csv_body.replace(",", "\t")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_csv = Path(tmp) / "sids.csv"
+            p_tsv = Path(tmp) / "sids.tsv"
+            p_tsv_gz = Path(tmp) / "sids.tsv.gz"
+            p_csv.write_text(csv_body, encoding="utf-8")
+            p_tsv.write_text(tsv_body, encoding="utf-8")
+            p_tsv_gz.write_bytes(gzip.compress(tsv_body.encode("utf-8")))
+
+            c_csv, out_csv, err_csv = _run_cli(
+                ["audit", str(p_csv), "--codebook-size", "4", "--json"]
+            )
+            c_tsv, out_tsv, err_tsv = _run_cli(
+                ["audit", str(p_tsv), "--codebook-size", "4", "--json"]
+            )
+            c_gz, out_gz, err_gz = _run_cli(
+                ["audit", str(p_tsv_gz), "--codebook-size", "4", "--json"]
+            )
+            self.assertEqual(c_csv, 0, msg=err_csv)
+            self.assertEqual(c_tsv, 0, msg=err_tsv)
+            self.assertEqual(c_gz, 0, msg=err_gz)
+            self.assertEqual(err_tsv, "")
+            self.assertEqual(err_gz, "")
+
+            d_csv = json.loads(out_csv)
+            d_tsv = json.loads(out_tsv)
+            d_gz = json.loads(out_gz)
+            self.assertEqual(d_tsv["source"], "tsv:sids.tsv")
+            self.assertEqual(d_gz["source"], "tsv.gz:sids.tsv.gz")
+            for d in (d_csv, d_tsv, d_gz):
+                d.pop("source")
+                d.pop("runtime_ms")
+            self.assertEqual(d_tsv, d_csv)
+            self.assertEqual(d_gz, d_csv)
+
+            # Corrupt .tsv.gz exits 1 cleanly without traceback
+            p_corrupt = Path(tmp) / "corrupt.tsv.gz"
+            p_corrupt.write_bytes(b"not gzip")
+            cb, _, errb = _run_cli(["audit", str(p_corrupt)])
+            self.assertEqual(cb, 1)
+            self.assertIn("Invalid, corrupt, or truncated gzip", errb)
+            self.assertNotIn("Traceback", errb)
+
     def test_tokenizer_pq_demo_check_reports_and_export_audit(self) -> None:
         # Default demo is rkmeans and matches explicit --tokenizer rkmeans
         c_def, out_def, err_def = _run_cli(["demo", "--seed", "42", "--json"])

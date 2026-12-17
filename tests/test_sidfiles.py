@@ -1082,6 +1082,20 @@ class TestGzipSids(unittest.TestCase):
                 "csv.gz:levels.csv.gz",
                 True,
             ),
+            (
+                "single.tsv",
+                "single.tsv.gz",
+                "id\tsid\nitem-1\t1-2-3\nitem-2\t4-5-6\n",
+                "tsv.gz:single.tsv.gz",
+                True,
+            ),
+            (
+                "levels.tsv",
+                "levels.tsv.gz",
+                "c0\titem_id\tc1\tc2\r\n1\ta\t2\t3\r\n4\tb\t5\t6\r\n",
+                "tsv.gz:levels.tsv.gz",
+                True,
+            ),
         ]
         with tempfile.TemporaryDirectory() as tmp:
             for plain_name, gz_name, content, expected_source, expected_explicit in cases:
@@ -1146,6 +1160,10 @@ class TestGzipSids(unittest.TestCase):
                 self._write_gz(
                     Path(tmp) / "sids.csv.gz",
                     "id,sid\na,0-1\nb,2-3\n",
+                ),
+                self._write_gz(
+                    Path(tmp) / "sids.tsv.gz",
+                    "id\tsid\na\t0-1\nb\t2-3\n",
                 ),
             ]
             for p_gz in explicit_files:
@@ -1239,7 +1257,6 @@ class TestGzipSids(unittest.TestCase):
                 ("codes.npy.gz", ".npy.gz"),
                 ("sids.txt.gz", ".txt.gz"),
                 ("archive.npz.gz", ".npz.gz"),
-                ("table.tsv.gz", ".tsv.gz"),
                 ("bundle.tar.gz", ".tar.gz"),
                 ("raw.gz", ".gz"),
             ):
@@ -1252,6 +1269,128 @@ class TestGzipSids(unittest.TestCase):
                     self.assertIn(expected_ext, msg)
                     self.assertIn("Unsupported gzipped SID file extension", msg)
                     self.assertIn(".json.gz", msg)
+
+
+class TestTsvSids(unittest.TestCase):
+    def _write(self, tmp: str, name: str, content: str) -> Path:
+        p = Path(tmp) / name
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def test_tsv_vs_csv_parity_single_code_and_per_level(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # Single code column variants
+            for id_col, code_col in (
+                ("id", "sid"),
+                ("item_id", "semantic_id"),
+                ("ID", "code"),
+                ("id", "codes"),
+            ):
+                with self.subTest(mode="single", id_col=id_col, code_col=code_col):
+                    p_csv = self._write(
+                        tmp,
+                        f"{id_col}_{code_col}.csv",
+                        f"{id_col},{code_col}\nitem-1,1-2-3\n\nitem-2,4:5:6\n",
+                    )
+                    p_tsv = self._write(
+                        tmp,
+                        f"{id_col}_{code_col}.tsv",
+                        f"{id_col}\t{code_col}\nitem-1\t1-2-3\n\nitem-2\t4:5:6\n",
+                    )
+                    cat_csv = load_sids(p_csv)
+                    cat_tsv = load_sids(p_tsv)
+                    self.assertEqual(cat_tsv.item_ids, cat_csv.item_ids)
+                    self.assertEqual(cat_tsv.codes, cat_csv.codes)
+                    self.assertEqual(cat_tsv.levels, cat_csv.levels)
+                    self.assertEqual(cat_tsv.has_explicit_ids, True)
+                    self.assertEqual(cat_tsv.source, f"tsv:{p_tsv.name}")
+
+            # Per-level integer columns in file order (with id column in the middle)
+            p_csv_lvl = self._write(
+                tmp,
+                "levels.csv",
+                "c0,item_id,c1,c2\n1,a,2,3\n4,b,5,6\n",
+            )
+            p_tsv_lvl = self._write(
+                tmp,
+                "levels.tsv",
+                "c0\titem_id\tc1\tc2\n1\ta\t2\t3\n4\tb\t5\t6\n",
+            )
+            cat_csv_lvl = load_sids(p_csv_lvl)
+            cat_tsv_lvl = load_sids(p_tsv_lvl)
+            self.assertEqual(cat_tsv_lvl.item_ids, cat_csv_lvl.item_ids)
+            self.assertEqual(cat_tsv_lvl.codes, cat_csv_lvl.codes)
+            self.assertEqual(cat_tsv_lvl.has_explicit_ids, True)
+            self.assertEqual(cat_tsv_lvl.source, "tsv:levels.tsv")
+
+            # Explicit-ID TSV rejects external sidecar
+            p_ids = self._write(tmp, "ids.txt", "x\ny\n")
+            with self.assertRaises(ValueError) as ctx:
+                load_sids(p_tsv_lvl, ids_path=p_ids)
+            self.assertIn("already contains explicit item IDs", str(ctx.exception))
+
+    def test_tsv_gz_parity_and_corrupt_gzip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tsv_single = "id\tsid\nitem-1\t0-1-2\nitem-2\t0-1-2\nitem-3\t1-2-3\n"
+            tsv_levels = "item_id\tl0\tl1\tl2\nitem-1\t0\t1\t2\nitem-2\t0\t1\t2\nitem-3\t1\t2\t3\n"
+
+            for name, content in (("single", tsv_single), ("levels", tsv_levels)):
+                with self.subTest(name=name):
+                    p_tsv = self._write(tmp, f"{name}.tsv", content)
+                    p_gz = Path(tmp) / f"{name}.tsv.gz"
+                    p_gz.write_bytes(gzip.compress(content.encode("utf-8")))
+
+                    cat_tsv = load_sids(p_tsv)
+                    cat_gz = load_sids(p_gz)
+                    self.assertEqual(cat_gz.item_ids, cat_tsv.item_ids)
+                    self.assertEqual(cat_gz.codes, cat_tsv.codes)
+                    self.assertEqual(cat_gz.has_explicit_ids, True)
+                    self.assertEqual(cat_gz.source, f"tsv.gz:{name}.tsv.gz")
+
+            # Corrupt / truncated / non-gzip .tsv.gz rejected cleanly
+            valid_gz = gzip.compress(tsv_single.encode("utf-8"))
+            for bad_name, raw_bytes in (
+                ("not_gzip.tsv.gz", tsv_single.encode("utf-8")),
+                ("truncated.tsv.gz", valid_gz[:-6]),
+                ("empty_bytes.tsv.gz", b""),
+            ):
+                with self.subTest(bad=bad_name):
+                    p_bad = Path(tmp) / bad_name
+                    p_bad.write_bytes(raw_bytes)
+                    with self.assertRaises(ValueError) as ctx:
+                        load_sids(p_bad)
+                    self.assertIn("Invalid, corrupt, or truncated gzip", str(ctx.exception))
+
+            # Oversized decompressed .tsv.gz rejected by bounded gzip cap
+            p_cap = Path(tmp) / "capped.tsv.gz"
+            p_cap.write_bytes(valid_gz)
+            with mock.patch.object(
+                sidfiles,
+                "MAX_GZIP_DECOMPRESSED_BYTES",
+                len(tsv_single.encode("utf-8")) - 1,
+            ):
+                with self.assertRaises(ValueError) as ctx:
+                    load_sids(p_cap)
+                self.assertIn("MAX_GZIP_DECOMPRESSED_BYTES", str(ctx.exception))
+
+    def test_tsv_bad_headers_empty_and_ragged(self) -> None:
+        cases = [
+            ("empty.tsv", "", "TSV file 'empty.tsv' is empty"),
+            ("header_only.tsv", "id\tsid\n", "only a header row"),
+            ("no_id.tsv", "c0\tc1\n0\t1\n", "requires a header row with an 'id' or 'item_id'"),
+            ("dup_id_cols.tsv", "id\titem_id\tc0\na\ta\t0\n", "multiple ID columns"),
+            ("id_only.tsv", "id\na\n", "no semantic ID columns"),
+            ("ragged.tsv", "id\tl0\tl1\na\t0\t1\nb\t0\n", "Ragged TSV row"),
+            # Comma-delimited content in a .tsv file fails header validation cleanly
+            ("commas_in_tsv.tsv", "id,sid\na,0-1\n", "requires a header row"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, body, expected_substr in cases:
+                with self.subTest(name=name):
+                    p = self._write(tmp, name, body)
+                    with self.assertRaises(ValueError) as ctx:
+                        load_sids(p)
+                    self.assertIn(expected_substr, str(ctx.exception))
 
 
 if __name__ == "__main__":

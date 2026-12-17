@@ -8,14 +8,14 @@ Supported formats (dispatched by file extension):
     * List of codes (item IDs are assigned as string indices "0", "1", ...).
 - .jsonl / .ndjson:
     * One JSON object per non-blank line with id key and code key as above.
-- .csv:
-    * Header row required.
+- .csv / .tsv:
+    * Comma-delimited (`.csv`) or tab-delimited (`.tsv`); header row required.
     * Either an id column (`id` or `item_id`) plus a single code column
       (`sid`, `semantic_id`, `code`, or `codes`), or an id column plus one
       integer column per level (any other column names, in file order).
-- .json.gz / .jsonl.gz / .ndjson.gz / .csv.gz:
-    * Gzip-compressed UTF-8 text forms of `.json`, `.jsonl`, `.ndjson`, and
-      `.csv`, decompressed in memory via stdlib `gzip` with bounded chunked
+- .json.gz / .jsonl.gz / .ndjson.gz / .csv.gz / .tsv.gz:
+    * Gzip-compressed UTF-8 text forms of `.json`, `.jsonl`, `.ndjson`, `.csv`,
+      and `.tsv`, decompressed in memory via stdlib `gzip` with bounded chunked
       reads capped at `MAX_GZIP_DECOMPRESSED_BYTES` (256 MiB) and parsed with
       the exact same validators, explicit-ID/sidecar rules, and `MAX_SID_ITEMS`
       cap as their uncompressed counterparts. Other `.gz` double extensions
@@ -69,16 +69,18 @@ MAX_SID_ITEMS = 2_000_000
 ID_KEYS = ("id", "item_id")
 CODE_KEYS = ("sid", "semantic_id", "code", "codes")
 JSONL_EXTENSIONS = (".jsonl", ".ndjson")
-GZIP_TEXT_EXTENSIONS = (".json.gz", ".jsonl.gz", ".ndjson.gz", ".csv.gz")
+GZIP_TEXT_EXTENSIONS = (".json.gz", ".jsonl.gz", ".ndjson.gz", ".csv.gz", ".tsv.gz")
 SUPPORTED_EXTENSIONS = (
     ".json",
     ".jsonl",
     ".ndjson",
     ".csv",
+    ".tsv",
     ".json.gz",
     ".jsonl.gz",
     ".ndjson.gz",
     ".csv.gz",
+    ".tsv.gz",
     ".npy",
     ".npz",
 )
@@ -419,8 +421,15 @@ def _load_jsonl_gz(path: Path) -> SidCatalog:
     )
 
 
-def _parse_csv_stream(stream: TextIO, *, filename: str, source: str) -> SidCatalog:
-    reader = csv.reader(stream)
+def _parse_delimited_stream(
+    stream: TextIO,
+    *,
+    filename: str,
+    source: str,
+    delimiter: str,
+    label: str,
+) -> SidCatalog:
+    reader = csv.reader(stream, delimiter=delimiter)
     numbered_rows = [
         (line_no, row)
         for line_no, row in enumerate(reader, start=1)
@@ -428,7 +437,7 @@ def _parse_csv_stream(stream: TextIO, *, filename: str, source: str) -> SidCatal
     ]
 
     if not numbered_rows:
-        raise ValueError(f"CSV file '{filename}' is empty.")
+        raise ValueError(f"{label} file '{filename}' is empty.")
 
     header_line, raw_header = numbered_rows[0]
     header = [c.strip() for c in raw_header]
@@ -437,12 +446,12 @@ def _parse_csv_stream(stream: TextIO, *, filename: str, source: str) -> SidCatal
     id_col_indices = [idx for idx, name in enumerate(header_lower) if name in ID_KEYS]
     if not id_col_indices:
         raise ValueError(
-            f"CSV file '{filename}' (line {header_line}) requires a header row with an "
+            f"{label} file '{filename}' (line {header_line}) requires a header row with an "
             f"'id' or 'item_id' column; got columns {header!r}."
         )
     if len(id_col_indices) > 1:
         raise ValueError(
-            f"CSV file '{filename}' (line {header_line}) has multiple ID columns: "
+            f"{label} file '{filename}' (line {header_line}) has multiple ID columns: "
             f"{[header[i] for i in id_col_indices]!r}."
         )
     id_col = id_col_indices[0]
@@ -450,13 +459,13 @@ def _parse_csv_stream(stream: TextIO, *, filename: str, source: str) -> SidCatal
     other_cols = [idx for idx in range(len(header)) if idx != id_col]
     if not other_cols:
         raise ValueError(
-            f"CSV file '{filename}' (line {header_line}) has an ID column but no semantic ID columns."
+            f"{label} file '{filename}' (line {header_line}) has an ID column but no semantic ID columns."
         )
 
     data_rows = numbered_rows[1:]
     if not data_rows:
         raise ValueError(
-            f"CSV file '{filename}' contains only a header row and no data rows."
+            f"{label} file '{filename}' contains only a header row and no data rows."
         )
 
     single_code_mode = (
@@ -472,7 +481,7 @@ def _parse_csv_stream(stream: TextIO, *, filename: str, source: str) -> SidCatal
         ctx = f"row {line_no}"
         if len(raw_row) != expected_ncols:
             raise ValueError(
-                f"Ragged CSV row in '{filename}' at {ctx}: "
+                f"Ragged {label} row in '{filename}' at {ctx}: "
                 f"got {len(raw_row)} columns, expected {expected_ncols}."
             )
         cells = [c.strip() for c in raw_row]
@@ -501,18 +510,54 @@ def _parse_csv_stream(stream: TextIO, *, filename: str, source: str) -> SidCatal
     )
 
 
-def _load_csv(path: Path) -> SidCatalog:
+def _load_delimited(
+    path: Path,
+    *,
+    delimiter: str,
+    label: str,
+    source_prefix: str,
+) -> SidCatalog:
     with path.open("r", encoding="utf-8", newline="") as f:
-        return _parse_csv_stream(f, filename=path.name, source=f"csv:{path.name}")
+        return _parse_delimited_stream(
+            f,
+            filename=path.name,
+            source=f"{source_prefix}:{path.name}",
+            delimiter=delimiter,
+            label=label,
+        )
+
+
+def _load_delimited_gz(
+    path: Path,
+    *,
+    delimiter: str,
+    label: str,
+    source_prefix: str,
+) -> SidCatalog:
+    raw_text = _read_gzip_text_bounded(path)
+    return _parse_delimited_stream(
+        io.StringIO(raw_text, newline=""),
+        filename=path.name,
+        source=f"{source_prefix}:{path.name}",
+        delimiter=delimiter,
+        label=label,
+    )
+
+
+def _load_csv(path: Path) -> SidCatalog:
+    return _load_delimited(path, delimiter=",", label="CSV", source_prefix="csv")
 
 
 def _load_csv_gz(path: Path) -> SidCatalog:
-    raw_text = _read_gzip_text_bounded(path)
-    return _parse_csv_stream(
-        io.StringIO(raw_text, newline=""),
-        filename=path.name,
-        source=f"csv.gz:{path.name}",
-    )
+    return _load_delimited_gz(path, delimiter=",", label="CSV", source_prefix="csv.gz")
+
+
+def _load_tsv(path: Path) -> SidCatalog:
+    return _load_delimited(path, delimiter="\t", label="TSV", source_prefix="tsv")
+
+
+def _load_tsv_gz(path: Path) -> SidCatalog:
+    return _load_delimited_gz(path, delimiter="\t", label="TSV", source_prefix="tsv.gz")
 
 
 def _unpack_npy_sid_codes(arr: _NpyArray2D) -> list[tuple[int, ...]]:
@@ -664,10 +709,10 @@ def load_sids(
 ) -> SidCatalog:
     """Load and validate pre-computed semantic IDs.
 
-    Supported formats: ``.json``, ``.jsonl``, ``.ndjson``, ``.csv``, their
-    gzip-compressed text forms (``.json.gz``, ``.jsonl.gz``, ``.ndjson.gz``,
-    ``.csv.gz``, bounded by ``MAX_GZIP_DECOMPRESSED_BYTES``), ``.npy``, and
-    ``.npz``.
+    Supported formats: ``.json``, ``.jsonl``, ``.ndjson``, ``.csv``, ``.tsv``,
+    their gzip-compressed text forms (``.json.gz``, ``.jsonl.gz``,
+    ``.ndjson.gz``, ``.csv.gz``, ``.tsv.gz``, bounded by
+    ``MAX_GZIP_DECOMPRESSED_BYTES``), ``.npy``, and ``.npz``.
 
     When ``ids_path`` is provided, loads an external UTF-8 item-ID sidecar (plain
     text one ID per line, or ``.json`` list of strings, capped at ``MAX_SID_ITEMS``)
@@ -690,6 +735,8 @@ def load_sids(
             catalog = _load_jsonl_gz(file_path)
         elif double_ext == ".csv.gz":
             catalog = _load_csv_gz(file_path)
+        elif double_ext == ".tsv.gz":
+            catalog = _load_tsv_gz(file_path)
         else:
             raise ValueError(
                 f"Unsupported gzipped SID file extension '{double_ext}' for '{file_path.name}'. "
@@ -702,6 +749,8 @@ def load_sids(
         catalog = _load_jsonl(file_path)
     elif suffix == ".csv":
         catalog = _load_csv(file_path)
+    elif suffix == ".tsv":
+        catalog = _load_tsv(file_path)
     elif suffix == ".npy":
         catalog = _load_npy(file_path)
     elif suffix == ".npz":

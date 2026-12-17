@@ -9,6 +9,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **TSV and gzipped TSV semantic-ID input (`src/sid_doctor/sidfiles.py`, `src/sid_doctor/cli.py`, `tests/test_sidfiles.py`, `tests/test_cli.py`)**:
+  - Added `.tsv` and `.tsv.gz` support to `sidfiles.load_sids`, `GZIP_TEXT_EXTENSIONS`, and `SUPPORTED_EXTENSIONS` (propagating automatically to `audit`, `compare`, `repair`, `evaluate`, `trie`, and `lookup`), mirroring existing `.csv`/`.csv.gz` semantics with a tab delimiter (same header rules: `id`/`item_id` plus a single code column or per-level integer columns, same validation, explicit-ID/sidecar rejection, and `MAX_SID_ITEMS` cap).
+  - Reuses the bounded stdlib `gzip` reader (`MAX_GZIP_DECOMPRESSED_BYTES = 256 MiB`) for `.tsv.gz` and sets honest source labels (`tsv:<name>`, `tsv.gz:<name>`) while keeping all defaults and existing behavior unchanged.
+
 - **Safe stdlib gzipped embedding text input (`src/sid_doctor/data.py`, `src/sid_doctor/sidfiles.py`, `src/sid_doctor/cli.py`, `tests/test_data.py`, `tests/test_cli.py`)**:
   - Added `.json.gz`, `.jsonl.gz`, `.ndjson.gz`, `.csv.gz`, and `.tsv.gz` support to `data.load_embeddings` (propagating automatically to `sid-doctor check` and `sid-doctor encode`), moving the shared bounded stdlib `gzip` reader and `MAX_GZIP_DECOMPRESSED_BYTES = 256 MiB` cap into `data.py` (with `sidfiles.py` delegating cleanly with no circular imports and unchanged SID/predictions behavior and error messages).
   - Reuses the existing JSON, JSONL/NDJSON, CSV, and TSV parsers, validation, explicit-ID / `--ids` sidecar rules, and `MAX_ITEMS` / `MAX_DIM` caps; sets honest gzip-aware `source` labels (`json.gz:<name>`, `jsonl.gz:<name>`, `csv.gz:<name>`, `tsv.gz:<name>`).
