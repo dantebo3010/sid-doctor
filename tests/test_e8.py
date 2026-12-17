@@ -15,6 +15,7 @@ import math
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -40,6 +41,10 @@ def _load_run_e8_module():
 
 def _load_run_e7_module():
     return _load_module("run_e7_script", "experiments/run_e7.py")
+
+
+def _load_make_e8_svg_module():
+    return _load_module("make_e8_svg_script", "experiments/make_e8_svg.py")
 
 
 def _xml_escape(text: str) -> str:
@@ -705,6 +710,171 @@ class TestE8CollaborativeMathAndEndToEnd(unittest.TestCase):
                         self.assertEqual(
                             run["per_k"][cutoff]["duplicate_prediction_rate"], 0.0
                         )
+
+
+class TestE8VisualAndDocsConsistency(unittest.TestCase):
+    def test_make_e8_svg_regenerates_valid_xml_from_json(self) -> None:
+        make_e8_svg = _load_make_e8_svg_module()
+        repo_root = Path(__file__).resolve().parent.parent
+        json_path = repo_root / "experiments" / "results" / "e8_online_retail_ii_collab.json"
+        committed_svg_path = repo_root / "examples" / "e8-collab-retail.svg"
+        self.assertTrue(json_path.exists())
+        self.assertTrue(committed_svg_path.exists())
+
+        data = json.loads(json_path.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            out_a = Path(tmp) / "e8_a.svg"
+            out_b = Path(tmp) / "e8_b.svg"
+            stdout_buf = io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf):
+                rc_a = make_e8_svg.main(["--input", str(json_path), "--output", str(out_a)])
+                rc_b = make_e8_svg.main(["--input", str(json_path), "--output", str(out_b)])
+            self.assertEqual(rc_a, 0)
+            self.assertEqual(rc_b, 0)
+
+            svg_a = out_a.read_text(encoding="utf-8")
+            svg_b = out_b.read_text(encoding="utf-8")
+            self.assertEqual(svg_a, svg_b)
+            self.assertEqual(svg_a, committed_svg_path.read_text(encoding="utf-8"))
+
+            root = ET.fromstring(svg_a)
+            ns = "{http://www.w3.org/2000/svg}"
+            self.assertEqual(root.tag, f"{ns}svg")
+            self.assertEqual(root.attrib.get("role"), "img")
+            self.assertEqual(root.attrib.get("aria-labelledby"), "e8-title e8-desc")
+            title_el = root.find(f"{ns}title")
+            desc_el = root.find(f"{ns}desc")
+            self.assertIsNotNone(title_el)
+            self.assertIsNotNone(desc_el)
+            self.assertTrue(bool(title_el.text and title_el.text.strip()))
+            self.assertTrue(bool(desc_el.text and desc_el.text.strip()))
+
+            lower_svg = svg_a.lower()
+            self.assertNotIn("<script", lower_svg)
+            self.assertNotIn("<image", lower_svg)
+            self.assertNotIn("https://", lower_svg)
+            self.assertNotIn("@import", lower_svg)
+
+            hyp = data["hypothesis"]
+            e8_rk = data["methods"]["collab_rkmeans_constrained"]["aggregates"]
+            e8_k24_10 = e8_rk["24"]["per_k"]["10"]
+            e8_k12_10 = e8_rk["12"]["per_k"]["10"]
+            e7_rk = data["reused_e7_baselines"]["rkmeans_constrained"]["aggregates"]
+            e7_k24_10 = e7_rk["24"]["per_k"]["10"]
+            e7_k12_10 = e7_rk["12"]["per_k"]["10"]
+            e7_pop_10 = data["reused_e7_baselines"]["train_popularity"]["per_k"]["10"]
+
+            expected_svg_snippets = [
+                str(hyp["verdict"]).upper(),
+                f"{hyp['H_collab_exact']:.4f}",
+                f"{hyp['H_e7_exact']:.4f}",
+                f"{hyp['H_collab_rk24']:.4f}",
+                f"{hyp['H_e7_rk24']:.4f}",
+                f"{e7_pop_10['item_hit']:.4f}",
+                f"{e8_k24_10['item_hit']['mean']:.4f} ± {e8_k24_10['item_hit']['std']:.4f}",
+                f"{e8_k12_10['item_hit']['mean']:.4f} ± {e8_k12_10['item_hit']['std']:.4f}",
+                f"{e7_k24_10['item_hit']['mean']:.4f} ± {e7_k24_10['item_hit']['std']:.4f}",
+                f"{e7_k12_10['item_hit']['mean']:.4f} ± {e7_k12_10['item_hit']['std']:.4f}",
+                f"SID: {e8_k24_10['sid_hit']['mean']:.4f}",
+                f"SID: {e8_k12_10['sid_hit']['mean']:.4f}",
+                f"SID: {e7_k24_10['sid_hit']['mean']:.4f}",
+                f"SID: {e7_k12_10['sid_hit']['mean']:.4f}",
+                f"{hyp['descriptive_retention_ratio_vs_collab_exact'] * 100:.1f}%",
+                "Zero-parameter scorer (not seq2seq)",
+                "unmatched dim",
+                "1 UK wholesale corpus",
+                f"{data['cleaning_and_split']['n_queries_selected']} queries",
+                "UCI Online Retail II (CC BY 4.0)",
+                "Zhang et al.",
+                "arXiv:2605.25330v2",
+            ]
+            for snippet in expected_svg_snippets:
+                with self.subTest(svg_snippet=snippet):
+                    self.assertIn(snippet, svg_a)
+
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf):
+                rc_missing = make_e8_svg.main(
+                    ["--input", str(Path(tmp) / "missing.json"), "--output", str(out_a)]
+                )
+            self.assertEqual(rc_missing, 1)
+
+    def test_docs_e8_numbers_match_results_json(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        data = json.loads(
+            (repo_root / "experiments" / "results" / "e8_online_retail_ii_collab.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        readme_text = (repo_root / "README.md").read_text(encoding="utf-8")
+        exp_readme_text = (repo_root / "experiments" / "README.md").read_text(encoding="utf-8")
+
+        hyp = data["hypothesis"]
+        cs = data["cleaning_and_split"]
+        eig = data["collaborative_vectors"]["eigenvalue_summary"]
+        e8_exact_10 = data["methods"]["collab_exact_cosine"]["per_k"]["10"]
+        e8_exact_5 = data["methods"]["collab_exact_cosine"]["per_k"]["5"]
+        e8_rk = data["methods"]["collab_rkmeans_constrained"]["aggregates"]
+        e8_k24_10 = e8_rk["24"]["per_k"]["10"]
+        e8_k12_10 = e8_rk["12"]["per_k"]["10"]
+        e8_k24_5 = e8_rk["24"]["per_k"]["5"]
+        e8_k12_5 = e8_rk["12"]["per_k"]["5"]
+        e8_k24_diag = e8_rk["24"]["diagnostics"]
+        e8_k12_diag = e8_rk["12"]["diagnostics"]
+        e7_exact_10 = data["reused_e7_baselines"]["exact_cosine"]["per_k"]["10"]
+        e7_rk = data["reused_e7_baselines"]["rkmeans_constrained"]["aggregates"]
+        e7_k24_10 = e7_rk["24"]["per_k"]["10"]
+
+        readme_snippets = [
+            str(hyp["verdict"]).upper(),
+            f"{hyp['H_collab_exact']:.4f}",
+            f"{hyp['H_e7_exact']:.4f}",
+            f"{hyp['H_collab_rk24']:.4f}",
+            f"{hyp['H_e7_rk24']:.4f}",
+            f"{e8_k12_10['item_hit']['mean']:.4f}",
+            f"{e8_k12_10['sid_hit']['mean']:.4f}",
+            f"{e8_k24_10['sid_hit']['mean']:.4f}",
+            f"{hyp['descriptive_retention_ratio_vs_collab_exact'] * 100:.1f}%",
+            "experiments/E8_PROTOCOL.md",
+            "experiments/results/e8_online_retail_ii_collab.json",
+            "examples/e8-collab-retail.svg",
+        ]
+        for snippet in readme_snippets:
+            with self.subTest(readme_snippet=snippet):
+                self.assertIn(snippet, readme_text)
+
+        exp_snippets = [
+            "## Preregistered Experiment E8",
+            str(hyp["verdict"]).upper(),
+            f"{cs['train_invoices_in_incidence']:,}",
+            f"N_catalog = {cs['n_catalog']:,}",
+            f"{eig['top_eigenvalue']:.4f}",
+            f"{eig['last_selected_eigenvalue']:.4f}",
+            f"{eig['captured_trace_fraction']:.4f}",
+            f"`{e8_exact_10['item_hit']:.4f}`",
+            f"`{e8_exact_10['item_ndcg']:.4f}`",
+            f"`{e8_exact_5['item_hit']:.4f}`",
+            f"`{e8_exact_5['item_ndcg']:.4f}`",
+            f"`{e7_exact_10['item_hit']:.4f}`",
+            f"`{e8_k24_10['item_hit']['mean']:.4f} ± {e8_k24_10['item_hit']['std']:.4f}`",
+            f"`{e8_k24_10['sid_hit']['mean']:.4f} ± {e8_k24_10['sid_hit']['std']:.4f}`",
+            f"`{e8_k12_10['item_hit']['mean']:.4f} ± {e8_k12_10['item_hit']['std']:.4f}`",
+            f"`{e8_k12_10['sid_hit']['mean']:.4f} ± {e8_k12_10['sid_hit']['std']:.4f}`",
+            f"`{e8_k24_5['item_hit']['mean']:.4f} ± {e8_k24_5['item_hit']['std']:.4f}`",
+            f"`{e8_k12_5['item_hit']['mean']:.4f} ± {e8_k12_5['item_hit']['std']:.4f}`",
+            f"`{e7_k24_10['item_hit']['mean']:.4f} ± {e7_k24_10['item_hit']['std']:.4f}`",
+            f"`{e8_k24_diag['pre_suffix_collision_rate']['mean']:.4f} ± {e8_k24_diag['pre_suffix_collision_rate']['std']:.4f}`",
+            f"`{e8_k12_diag['pre_suffix_collision_rate']['mean']:.4f} ± {e8_k12_diag['pre_suffix_collision_rate']['std']:.4f}`",
+            "reused_from_e7",
+            "Zhang et al.",
+            "arXiv:2605.25330v2",
+            "10.24432/C5CG6D",
+            "CC BY 4.0",
+        ]
+        for snippet in exp_snippets:
+            with self.subTest(exp_readme_snippet=snippet):
+                self.assertIn(snippet, exp_readme_text)
+        self.assertTrue((repo_root / "examples" / "e8-collab-retail.svg").is_file())
 
 
 if __name__ == "__main__":
