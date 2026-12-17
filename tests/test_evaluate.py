@@ -806,5 +806,165 @@ class TestEvaluateGzipPredictions(unittest.TestCase):
             self.assertIn("Unsupported gzipped predictions file extension", err_bad)
 
 
+class TestEvaluateOptimizedEquivalence(unittest.TestCase):
+    def test_single_pass_multi_k_matches_per_k_reference_bit_for_bit(self) -> None:
+        from collections import Counter
+        import random
+
+        rng = random.Random(2026)
+        n_items = 200
+        # Deliberately skewed small codes to create large collision groups (up to ~10+)
+        codes = [(rng.randrange(5), rng.randrange(5), rng.randrange(4)) for _ in range(n_items)]
+        item_ids = [f"item_{i}" for i in range(n_items)]
+        catalog = SidCatalog(item_ids=item_ids, codes=codes, source="test:equiv")
+        item_to_sid = dict(zip(item_ids, codes))
+        group_sizes = dict(Counter(codes))
+
+        invalid_a = (99, 99, 99)
+        invalid_b = (88, 88, 88)
+        queries: list[EvaluationQuery] = []
+        for qi in range(150):
+            target = item_ids[rng.randrange(n_items)]
+            target_sid = item_to_sid[target]
+            mode = qi % 6
+            if mode == 0:
+                preds: tuple[tuple[int, ...], ...] = ()
+            elif mode == 1:
+                # Duplicate invalid SIDs + target
+                preds = (invalid_a, invalid_a, target_sid, invalid_b)
+            elif mode == 2:
+                # Short list where m still grows at larger K
+                preds = (codes[rng.randrange(n_items)], target_sid)
+            else:
+                k_len = rng.randrange(1, 25)
+                plist = [codes[rng.randrange(n_items)] for _ in range(k_len)]
+                if rng.random() < 0.75:
+                    plist[rng.randrange(k_len)] = target_sid
+                if rng.random() < 0.25:
+                    plist[rng.randrange(k_len)] = invalid_a
+                if k_len >= 2 and rng.random() < 0.35:
+                    pos = rng.randrange(k_len - 1)
+                    plist[pos + 1] = plist[pos]
+                preds = tuple(plist)
+            queries.append(EvaluationQuery(query_id=f"q_{qi}", target=target, predictions=preds))
+
+        # Include a K above _INV_LOG2_TABLE_CAP to exercise fallback math.log2 path too
+        ks = [1, 3, 5, 10, 20, eval_mod._INV_LOG2_TABLE_CAP + 50]
+        rep = evaluate_predictions(catalog, queries, ks=ks)
+
+        for k_idx, k in enumerate(ks):
+            s_hit = s_ndcg = i_hit = i_ndcg = 0.0
+            t_preds = t_inv = t_dup = 0
+            for q in queries:
+                sh, sn, ih, in_, np_, ni, nd = eval_mod._evaluate_query_at_k(
+                    item_to_sid[q.target], q.predictions, group_sizes, k
+                )
+                s_hit += sh
+                s_ndcg += sn
+                i_hit += ih
+                i_ndcg += in_
+                t_preds += np_
+                t_inv += ni
+                t_dup += nd
+            m = rep.per_k[k_idx]
+            self.assertEqual(m.k, k)
+            self.assertEqual(m.sid_hit, s_hit / len(queries))
+            self.assertEqual(m.sid_ndcg, s_ndcg / len(queries))
+            self.assertEqual(m.item_hit, i_hit / len(queries))
+            self.assertEqual(m.item_ndcg, i_ndcg / len(queries))
+            self.assertEqual(m.total_predictions, t_preds)
+            self.assertEqual(m.invalid_predictions, t_inv)
+            self.assertEqual(m.duplicate_predictions, t_dup)
+
+    def test_loader_and_in_memory_validation_edge_cases(self) -> None:
+        catalog = SidCatalog(
+            item_ids=["item-1", "item-2"],
+            codes=[(0, 1, 2), (1, 0, 0)],
+            source="test:edge",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # Trailing data after valid JSON object -> Extra data error with line number
+            trailing = tmp_path / "trailing.jsonl"
+            trailing.write_text(
+                '{"query_id": "q1", "target": "item-1", "predictions": []} trailing\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, r"Invalid JSON.*line 1.*Extra data"):
+                load_predictions(trailing, catalog)
+
+            # UTF-8 BOM on line 1 -> rejected with line 1 JSON error
+            bom = tmp_path / "bom.jsonl"
+            bom.write_text(
+                '\ufeff{"query_id": "q1", "target": "item-1", "predictions": []}\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, r"Invalid JSON.*line 1"):
+                load_predictions(bom, catalog)
+
+            # Invalid token at non-zero prediction index reports exact prediction[2], level 1
+            bad_idx = _write_jsonl(
+                tmp_path / "bad_idx.jsonl",
+                [
+                    {
+                        "query_id": "q1",
+                        "target": "item-1",
+                        "predictions": [[0, 1, 2], [1, 0, 0], [0, True, 2]],
+                    }
+                ],
+            )
+            with self.assertRaisesRegex(
+                ValueError, r"Boolean token True.*prediction\[2\], level 1"
+            ):
+                load_predictions(bad_idx, catalog)
+
+            # Non-list prediction at non-zero index reports prediction[1]
+            bad_type = _write_jsonl(
+                tmp_path / "bad_type.jsonl",
+                [
+                    {
+                        "query_id": "q1",
+                        "target": "item-1",
+                        "predictions": [[0, 1, 2], "not-a-list"],
+                    }
+                ],
+            )
+            with self.assertRaisesRegex(ValueError, r"got str.*prediction\[1\]"):
+                load_predictions(bad_type, catalog)
+
+        # In-memory evaluate_predictions rejects bool/negative/non-int tokens with exact indices
+        with self.assertRaisesRegex(
+            ValueError, r"Invalid token True in prediction\[1\] level 2 for query 'q1'"
+        ):
+            evaluate_predictions(
+                catalog,
+                [EvaluationQuery("q1", "item-1", ((0, 1, 2), (1, 0, True)))],
+                ks=[5],
+            )
+        with self.assertRaisesRegex(
+            ValueError, r"Invalid token -3 in prediction\[0\] level 1 for query 'q1'"
+        ):
+            evaluate_predictions(
+                catalog,
+                [EvaluationQuery("q1", "item-1", ((0, -3, 2),))],
+                ks=[5],
+            )
+
+        # int/str subclasses remain accepted in evaluate_predictions
+        class MyInt(int):
+            pass
+
+        class MyStr(str):
+            pass
+
+        rep = evaluate_predictions(
+            catalog,
+            [EvaluationQuery(MyStr("q_sub"), "item-1", ((MyInt(0), MyInt(1), MyInt(2)),))],
+            ks=[5],
+        )
+        self.assertAlmostEqual(rep.per_k[0].item_hit, 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()

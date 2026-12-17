@@ -212,97 +212,130 @@ def _parse_predictions_stream(
 ) -> list[EvaluationQuery]:
     catalog_item_set = set(catalog.item_ids)
     expected_levels = catalog.levels
+    max_eval_queries = MAX_EVAL_QUERIES
+    max_preds_per_query = MAX_PREDICTIONS_PER_QUERY
+    raw_decode = json.JSONDecoder().raw_decode
+    loads = json.loads
     queries: list[EvaluationQuery] = []
+    append_query = queries.append
     seen_query_ids: dict[str, int] = {}
+    _int = int
+    _str = str
+    _list = list
+    _dict = dict
+    _tuple = tuple
+    _len = len
+    _EvaluationQuery = EvaluationQuery
 
     for line_no, raw_line in enumerate(stream, start=1):
         stripped = raw_line.strip()
         if not stripped:
             continue
 
-        if len(queries) >= MAX_EVAL_QUERIES:
+        if _len(queries) >= max_eval_queries:
             raise ValueError(
                 f"Predictions file '{filename}' exceeds safety cap "
-                f"MAX_EVAL_QUERIES={MAX_EVAL_QUERIES} (at line {line_no})."
+                f"MAX_EVAL_QUERIES={max_eval_queries} (at line {line_no})."
             )
 
-        ctx = f"line {line_no}"
         try:
-            obj = json.loads(stripped)
-        except json.JSONDecodeError as exc:
-            raise ValueError(
-                f"Invalid JSON in '{filename}' at {ctx}: {exc.msg}."
-            ) from exc
+            obj, end = raw_decode(stripped, 0)
+        except json.JSONDecodeError:
+            try:
+                obj = loads(stripped)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    f"Invalid JSON in '{filename}' at line {line_no}: {exc.msg}."
+                ) from exc
+        else:
+            if end != _len(stripped):
+                try:
+                    obj = loads(stripped)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        f"Invalid JSON in '{filename}' at line {line_no}: {exc.msg}."
+                    ) from exc
 
-        if not isinstance(obj, dict):
+        if type(obj) is not _dict:
             raise ValueError(
-                f"Expected JSON object in '{filename}' at {ctx}, "
+                f"Expected JSON object in '{filename}' at line {line_no}, "
                 f"got {type(obj).__name__}."
             )
 
         if "query_id" not in obj:
             raise ValueError(
-                f"Missing required field 'query_id' in '{filename}' at {ctx}."
+                f"Missing required field 'query_id' in '{filename}' at line {line_no}."
             )
         raw_qid = obj["query_id"]
-        if not isinstance(raw_qid, str) or not raw_qid.strip():
+        if type(raw_qid) is not _str or not raw_qid or raw_qid.isspace():
             raise ValueError(
                 f"Field 'query_id' must be a non-empty string in '{filename}' "
-                f"at {ctx}, got {raw_qid!r}."
+                f"at line {line_no}, got {raw_qid!r}."
             )
         if raw_qid in seen_query_ids:
             raise ValueError(
-                f"Duplicate query_id {raw_qid!r} in '{filename}' at {ctx} "
+                f"Duplicate query_id {raw_qid!r} in '{filename}' at line {line_no} "
                 f"(first seen at line {seen_query_ids[raw_qid]})."
             )
         seen_query_ids[raw_qid] = line_no
 
         if "target" not in obj:
             raise ValueError(
-                f"Missing required field 'target' in '{filename}' at {ctx}."
+                f"Missing required field 'target' in '{filename}' at line {line_no}."
             )
         raw_target = obj["target"]
-        if not isinstance(raw_target, str) or not raw_target.strip():
+        if type(raw_target) is not _str or not raw_target or raw_target.isspace():
             raise ValueError(
                 f"Field 'target' must be a non-empty string in '{filename}' "
-                f"at {ctx}, got {raw_target!r}."
+                f"at line {line_no}, got {raw_target!r}."
             )
         if raw_target not in catalog_item_set:
             raise ValueError(
                 f"Target item {raw_target!r} not found in catalog '{catalog.source}' "
-                f"('{filename}' at {ctx}, query_id={raw_qid!r})."
+                f"('{filename}' at line {line_no}, query_id={raw_qid!r})."
             )
 
         if "predictions" not in obj:
             raise ValueError(
-                f"Missing required field 'predictions' in '{filename}' at {ctx}."
+                f"Missing required field 'predictions' in '{filename}' at line {line_no}."
             )
         raw_preds = obj["predictions"]
-        if not isinstance(raw_preds, list):
+        if type(raw_preds) is not _list:
             raise ValueError(
-                f"Field 'predictions' must be a list in '{filename}' at {ctx}, "
+                f"Field 'predictions' must be a list in '{filename}' at line {line_no}, "
                 f"got {type(raw_preds).__name__}."
             )
-        if len(raw_preds) > MAX_PREDICTIONS_PER_QUERY:
+        if _len(raw_preds) > max_preds_per_query:
             raise ValueError(
-                f"Query {raw_qid!r} in '{filename}' at {ctx} has "
-                f"{len(raw_preds)} predictions, exceeding safety cap "
-                f"MAX_PREDICTIONS_PER_QUERY={MAX_PREDICTIONS_PER_QUERY}."
+                f"Query {raw_qid!r} in '{filename}' at line {line_no} has "
+                f"{_len(raw_preds)} predictions, exceeding safety cap "
+                f"MAX_PREDICTIONS_PER_QUERY={max_preds_per_query}."
             )
 
-        parsed_preds = tuple(
-            _parse_prediction_sid(
-                pred,
-                expected_levels=expected_levels,
-                context=f"'{filename}' {ctx}, query_id={raw_qid!r}, prediction[{idx}]",
+        parsed_list: list[tuple[int, ...]] = []
+        append_pred = parsed_list.append
+        for pred in raw_preds:
+            if type(pred) is _list and _len(pred) == expected_levels:
+                for tok in pred:
+                    if type(tok) is not _int or tok < 0:
+                        break
+                else:
+                    append_pred(_tuple(pred))
+                    continue
+            idx = _len(parsed_list)
+            append_pred(
+                _parse_prediction_sid(
+                    pred,
+                    expected_levels=expected_levels,
+                    context=f"'{filename}' line {line_no}, query_id={raw_qid!r}, prediction[{idx}]",
+                )
             )
-            for idx, pred in enumerate(raw_preds)
-        )
-        queries.append(
-            EvaluationQuery(
+
+        append_query(
+            _EvaluationQuery(
                 query_id=raw_qid,
                 target=raw_target,
-                predictions=parsed_preds,
+                predictions=_tuple(parsed_list),
             )
         )
 
@@ -416,15 +449,18 @@ def _safe_inflation_ratio(sid_val: float, item_val: float) -> float | None:
     return sid_val / item_val
 
 
-def evaluate_predictions(
+_INV_LOG2_TABLE_CAP = 8_192
+
+
+def _evaluate_predictions_impl(
     catalog: SidCatalog,
     queries: Sequence[EvaluationQuery],
     *,
     ks: Sequence[int] = DEFAULT_KS,
     predictions_source: str = "<memory>",
     runtime_ms: float = 0.0,
+    _skip_query_validation: bool = False,
 ) -> EvaluationReport:
-    """Compute collision-corrected and SID-level evaluation metrics across cutoffs K."""
     if catalog.n_items == 0:
         raise ValueError("Cannot evaluate against an empty SidCatalog.")
     if not queries:
@@ -436,70 +472,163 @@ def evaluate_predictions(
 
     validated_ks = _validate_ks(ks)
     item_to_sid = dict(zip(catalog.item_ids, catalog.codes))
-    group_sizes: dict[tuple[int, ...], int] = dict(Counter(catalog.codes))
+    group_sizes = Counter(catalog.codes)
+    group_sizes_get = group_sizes.get
     expected_levels = catalog.levels
+    max_preds_per_query = MAX_PREDICTIONS_PER_QUERY
 
+    n_ks = len(validated_ks)
+    k_segments: list[tuple[int, int, int]] = []
+    prev_k = 0
+    for k_idx, k in enumerate(validated_ks):
+        k_segments.append((k_idx, prev_k, k))
+        prev_k = k
+
+    max_k = validated_ks[-1]
+    table_max = max_k + 1 if max_k + 1 <= _INV_LOG2_TABLE_CAP else _INV_LOG2_TABLE_CAP
+    math_log2 = math.log2
+    inv_log2 = [0.0, 0.0] + [1.0 / math_log2(d) for d in range(2, table_max + 1)]
+
+    sum_sid_hit_k = [0.0] * n_ks
+    sum_sid_ndcg_k = [0.0] * n_ks
+    sum_item_hit_k = [0.0] * n_ks
+    sum_item_ndcg_k = [0.0] * n_ks
+    total_preds_k = [0] * n_ks
+    total_invalid_k = [0] * n_ks
+    total_dups_k = [0] * n_ks
+
+    _int = int
+    _str = str
+    _len = len
+    _sum = sum
     seen_qids: set[str] = set()
+    seen_qids_add = seen_qids.add
+    seen: set[tuple[int, ...]] = set()
+    seen_add = seen.add
+    seen_clear = seen.clear
     colliding_target_queries = 0
+
     for idx, q in enumerate(queries):
-        if not isinstance(q.query_id, str) or not q.query_id.strip():
-            raise ValueError(f"Query at index {idx} has an invalid query_id: {q.query_id!r}.")
-        if q.query_id in seen_qids:
-            raise ValueError(f"Duplicate query_id {q.query_id!r} at index {idx}.")
-        seen_qids.add(q.query_id)
-
-        if q.target not in item_to_sid:
-            raise ValueError(
-                f"Target item {q.target!r} for query {q.query_id!r} not found in catalog '{catalog.source}'."
-            )
-        if len(q.predictions) > MAX_PREDICTIONS_PER_QUERY:
-            raise ValueError(
-                f"Query {q.query_id!r} has {len(q.predictions)} predictions, exceeding "
-                f"MAX_PREDICTIONS_PER_QUERY={MAX_PREDICTIONS_PER_QUERY}."
-            )
-        for p_idx, pred in enumerate(q.predictions):
-            if len(pred) != expected_levels:
-                raise ValueError(
-                    f"Prediction[{p_idx}] for query {q.query_id!r} has length {len(pred)}, "
-                    f"expected {expected_levels}."
-                )
-            for lvl, tok in enumerate(pred):
-                if isinstance(tok, bool) or not isinstance(tok, int) or tok < 0:
+        if not _skip_query_validation:
+            qid = q.query_id
+            if type(qid) is _str:
+                if not qid or qid.isspace():
                     raise ValueError(
-                        f"Invalid token {tok!r} in prediction[{p_idx}] level {lvl} for query {q.query_id!r}."
+                        f"Query at index {idx} has an invalid query_id: {qid!r}."
                     )
+            elif not isinstance(qid, _str) or not qid.strip():
+                raise ValueError(
+                    f"Query at index {idx} has an invalid query_id: {qid!r}."
+                )
+            if qid in seen_qids:
+                raise ValueError(f"Duplicate query_id {qid!r} at index {idx}.")
+            seen_qids_add(qid)
 
-        if group_sizes[item_to_sid[q.target]] > 1:
+            target_sid = item_to_sid.get(q.target)
+            if target_sid is None:
+                raise ValueError(
+                    f"Target item {q.target!r} for query {qid!r} not found in catalog '{catalog.source}'."
+                )
+            preds = q.predictions
+            if _len(preds) > max_preds_per_query:
+                raise ValueError(
+                    f"Query {qid!r} has {_len(preds)} predictions, exceeding "
+                    f"MAX_PREDICTIONS_PER_QUERY={max_preds_per_query}."
+                )
+            for p_idx, pred in enumerate(preds):
+                if _len(pred) != expected_levels:
+                    raise ValueError(
+                        f"Prediction[{p_idx}] for query {qid!r} has length {_len(pred)}, "
+                        f"expected {expected_levels}."
+                    )
+                for tok in pred:
+                    if type(tok) is not _int or tok < 0:
+                        if isinstance(tok, bool) or not isinstance(tok, _int) or tok < 0:
+                            for lvl, t in enumerate(pred):
+                                if isinstance(t, bool) or not isinstance(t, _int) or t < 0:
+                                    raise ValueError(
+                                        f"Invalid token {t!r} in prediction[{p_idx}] level {lvl} for query {qid!r}."
+                                    )
+        else:
+            target_sid = item_to_sid[q.target]
+            preds = q.predictions
+
+        target_g = group_sizes[target_sid]
+        if target_g > 1:
             colliding_target_queries += 1
+
+        n_q_preds = _len(preds)
+        if not n_q_preds:
+            continue
+
+        seen_clear()
+        n_invalid = 0
+        n_dups = 0
+        target_rank = 0
+        q_sid_ndcg = 0.0
+        preceding_items = 0
+
+        for k_idx, start_idx, k in k_segments:
+            if start_idx < n_q_preds:
+                end_idx = k if k < n_q_preds else n_q_preds
+                rank = start_idx
+                for sid in preds[start_idx:end_idx]:
+                    rank += 1
+                    g_sid = group_sizes_get(sid, 0)
+                    if not g_sid:
+                        n_invalid += 1
+                    if sid in seen:
+                        n_dups += 1
+                    else:
+                        seen_add(sid)
+                        if not target_rank:
+                            if sid == target_sid:
+                                target_rank = rank
+                                q_sid_ndcg = (
+                                    inv_log2[rank + 1]
+                                    if rank + 1 <= table_max
+                                    else 1.0 / math_log2(rank + 1)
+                                )
+                            else:
+                                preceding_items += g_sid
+
+            total_preds_k[k_idx] += k if k < n_q_preds else n_q_preds
+            total_invalid_k[k_idx] += n_invalid
+            total_dups_k[k_idx] += n_dups
+            if target_rank:
+                sum_sid_hit_k[k_idx] += 1.0
+                sum_sid_ndcg_k[k_idx] += q_sid_ndcg
+                p = 1 + preceding_items
+                avail = k - p + 1
+                if avail > 0:
+                    m = target_g if target_g < avail else avail
+                    sum_item_hit_k[k_idx] += m / target_g
+                    if m == 1:
+                        sum_item_ndcg_k[k_idx] += (
+                            inv_log2[p + 1]
+                            if p + 1 <= table_max
+                            else 1.0 / math_log2(p + 1)
+                        ) / target_g
+                    elif p + m <= table_max:
+                        sum_item_ndcg_k[k_idx] += (
+                            _sum(inv_log2[p + 1 : p + m + 1]) / target_g
+                        )
+                    else:
+                        sum_item_ndcg_k[k_idx] += (
+                            _sum(1.0 / math_log2(p + e) for e in range(1, m + 1))
+                            / target_g
+                        )
 
     n_queries = len(queries)
     per_k: list[CutoffMetrics] = []
-    for k in validated_ks:
-        sum_sid_hit = 0.0
-        sum_sid_ndcg = 0.0
-        sum_item_hit = 0.0
-        sum_item_ndcg = 0.0
-        total_preds = 0
-        total_invalid = 0
-        total_dups = 0
-
-        for q in queries:
-            target_sid = item_to_sid[q.target]
-            s_hit, s_ndcg, i_hit, i_ndcg, n_p, n_inv, n_dup = _evaluate_query_at_k(
-                target_sid, q.predictions, group_sizes, k
-            )
-            sum_sid_hit += s_hit
-            sum_sid_ndcg += s_ndcg
-            sum_item_hit += i_hit
-            sum_item_ndcg += i_ndcg
-            total_preds += n_p
-            total_invalid += n_inv
-            total_dups += n_dup
-
-        mean_sid_hit = sum_sid_hit / n_queries
-        mean_sid_ndcg = sum_sid_ndcg / n_queries
-        mean_item_hit = sum_item_hit / n_queries
-        mean_item_ndcg = sum_item_ndcg / n_queries
+    for k_idx, k in enumerate(validated_ks):
+        mean_sid_hit = sum_sid_hit_k[k_idx] / n_queries
+        mean_sid_ndcg = sum_sid_ndcg_k[k_idx] / n_queries
+        mean_item_hit = sum_item_hit_k[k_idx] / n_queries
+        mean_item_ndcg = sum_item_ndcg_k[k_idx] / n_queries
+        total_preds = total_preds_k[k_idx]
+        total_invalid = total_invalid_k[k_idx]
+        total_dups = total_dups_k[k_idx]
 
         per_k.append(
             CutoffMetrics(
@@ -540,6 +669,25 @@ def evaluate_predictions(
     )
 
 
+def evaluate_predictions(
+    catalog: SidCatalog,
+    queries: Sequence[EvaluationQuery],
+    *,
+    ks: Sequence[int] = DEFAULT_KS,
+    predictions_source: str = "<memory>",
+    runtime_ms: float = 0.0,
+) -> EvaluationReport:
+    """Compute collision-corrected and SID-level evaluation metrics across cutoffs K."""
+    return _evaluate_predictions_impl(
+        catalog,
+        queries,
+        ks=ks,
+        predictions_source=predictions_source,
+        runtime_ms=runtime_ms,
+        _skip_query_validation=False,
+    )
+
+
 def evaluate_files(
     sids_path: str | Path,
     predictions_path: str | Path,
@@ -553,11 +701,12 @@ def evaluate_files(
     pred_path = Path(predictions_path)
     queries = load_predictions(pred_path, catalog)
     pred_fmt, _ = _resolve_predictions_format(pred_path)
-    report = evaluate_predictions(
+    report = _evaluate_predictions_impl(
         catalog,
         queries,
         ks=ks,
         predictions_source=f"{pred_fmt}:{pred_path.name}",
+        _skip_query_validation=True,
     )
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     return EvaluationReport(

@@ -191,6 +191,36 @@ Measured on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x8
 
 After optimization, profiled function calls at `n = 500,000` dropped from `2,139,749` to `1,000,011` in `repair_sids` (shuffled) and from `10,643,090` to `8,503,439` in end-to-end `repair_sid_file` (CSV -> JSONL).
 
+## CCE Evaluate Profiling & Optimization Note (Single-Machine Synthetic)
+
+Profiling `sid_doctor.evaluate.load_predictions`, `sid_doctor.evaluate.evaluate_predictions`, and end-to-end `sid_doctor.evaluate.evaluate_files` (CSV catalog + JSONL predictions, temporary files never committed) with `cProfile` on a deterministic synthetic `100,000`-item `L=3` catalog (`K=128, active_K=120, skew_exponent=1.35, seed=42`, same generator as `benchmarks/audit_scaling.py`) and synthetic JSONL query sets (`seed=123`, ~70% target hit rate, ~5% invalid SIDs, ~8% duplicate SIDs, ~2% empty and ~3% short prediction lists) identified four main hot spots at `100,000` queries (`n_preds=10`, `ks=(5, 10)`):
+
+1. **Per-prediction Python function/generator/f-string overhead in `_parse_predictions_stream` (`15,205,050` calls; `70.6%` of profiled `load_predictions` cumulative time):** `1,000,000` `_parse_prediction_sid` calls, `1,100,000` generator steps, `7,500,003` `isinstance` calls, `3,100,000` `list.append` calls, and `1,000,000` eagerly formatted error-context f-strings unused on valid rows, plus `json.loads` wrapper regex overhead on already-`.strip()`ped lines.
+2. **Per-token `isinstance` validation in `evaluate_predictions` (`6,100,005` `isinstance` calls at `100k × 10 × 3`):** running `isinstance(tok, bool) or not isinstance(tok, int)` on every token, and re-running the entire per-query/per-token validation a second time inside `evaluate_files` right after `load_predictions` had already validated the exact same invariants against the same catalog.
+3. **Repeated per-`K` scans of each query's predictions (`_evaluate_query_at_k` called `len(ks) × n_queries` times):** re-allocating `seen = set()` and re-querying `group_sizes.get(sid, 0)` across overlapping prefixes `predictions[:k]` for every cutoff `K` (e.g., `1 + 5 + 10 + 20 = 36` steps instead of `20` for `ks=(1, 5, 10, 20)`).
+4. **Per-hit `math.log2` and generator `sum(...)` calls:** recomputing `1.0 / math.log2(d)` for small integer ranks/positions `d` on every hit.
+
+**Stdlib optimization applied (`src/sid_doctor/evaluate.py`):** `_parse_predictions_stream` now binds `json.JSONDecoder().raw_decode` directly on stripped lines (falling back to `json.loads` on any error or trailing data so `JSONDecodeError` messages including UTF-8 BOM and extra-data errors remain identical), validates non-empty string fields without allocating stripped copies, and inline-validates list-of-exact-`int` SIDs directly via `type(tok) is int and tok >= 0` (delegating to `_parse_prediction_sid` with exact `prediction[idx]` context on any invalid element). `evaluate_predictions` now validates via `type(tok) is int` fast paths (preserving `int`/`str` subclass acceptance and exact error messages), scans each query's predictions once across sorted `ks` segments reusing a single `seen` set, uses a capped (`8,192`-entry) precomputed `inv_log2` table with exact left-to-right `sum(inv_log2[p+1:p+m+1])` (and `math.log2` fallback above the cap) to preserve bit-for-bit identical floats, and `evaluate_files` skips redundant re-validation of queries just validated by `load_predictions`. All validation rules, `MAX_EVAL_QUERIES`/`MAX_PREDICTIONS_PER_QUERY`/`MAX_GZIP_DECOMPRESSED_BYTES` caps, duplicate/invalid SID semantics, original-rank and distinct-group CCE definitions (`Zhang et al., arXiv:2605.25330v2`), and error messages remain unchanged.
+
+**Before/after comparison (single-machine synthetic, CPU-only, pure Python):**
+
+Measured on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x86_64`, `cpu_count=4`), interleaved median of `3` timed repeats with `gc.collect()` between repeats (synthetic temporary/in-memory catalogs and query sets only; wall-clock timings vary across machines and CPU load; no downstream retrieval quality or tool comparison claims):
+
+| Workload | `n_queries` | `n_preds` / `ks` | Before Median (s) | After Median (s) | Speedup | Reduction |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| `load_predictions` (JSONL, `16.7 MB`) | `50,000` | `20` / `(1,5,10,20)` | `1.8433` | `0.9710` | `1.90x` | `47.3%` |
+| `evaluate_predictions` (in-memory) | `50,000` | `20` / `(1,5,10,20)` | `1.5150` | `0.6786` | `2.23x` | `55.2%` |
+| `evaluate_files` (CSV + JSONL) | `50,000` | `20` / `(1,5,10,20)` | `3.5574` | `1.5264` | `2.33x` | `57.1%` |
+| `load_predictions` (JSONL, `19.9 MB`) | `100,000` | `10` / `(5,10)` | `2.1987` | `1.3239` | `1.66x` | `39.8%` |
+| `evaluate_predictions` (in-memory) | `100,000` | `10` / `(5,10)` | `1.5725` | `0.7825` | `2.01x` | `50.2%` |
+| `evaluate_files` (CSV + JSONL) | `100,000` | `10` / `(5,10)` | `3.9551` | `1.8448` | `2.14x` | `53.4%` |
+| `load_predictions` (JSONL, `40.0 MB`) | `200,000` | `10` / `(5,10)` | `4.3604` | `2.5286` | `1.72x` | `42.0%` |
+| `evaluate_predictions` (in-memory) | `200,000` | `10` / `(5,10)` | `3.1157` | `1.5047` | `2.07x` | `51.7%` |
+| `evaluate_files` (CSV + JSONL) | `200,000` | `10` / `(5,10)` | `7.6154` | `3.4492` | `2.21x` | `54.7%` |
+
+After optimization, profiled function calls at `n_queries = 100,000` (`n_preds=10`, `ks=(5, 10)`) dropped from `15,205,050` to `2,836,665` in `load_predictions` and from `11,499,065` to `3,492,576` in `evaluate_predictions`, with bit-for-bit identical `EvaluationReport` metrics verified across all three workloads.
+
+
 
 
 
