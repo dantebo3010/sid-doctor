@@ -380,13 +380,16 @@ On held-out CLINC150 `test` queries (`4,500` utterances) against a `train`-built
   - Spearman rank correlation uses standard average-rank tie handling and Pearson correlation of rank vectors (`null` if zero variance).
   - Per-`(method, K)` summaries use sample std (`ddof = 1`); inflation ratio summaries are `null` if any seed is undefined.
 
-### Reproduction Command
+### Reproduction Commands
 
 ```bash
 PYTHONPATH=src python3 experiments/run_e6.py --offline --output experiments/results/e6_clinc150_proxy.json
+python3 experiments/make_e6_svg.py --input experiments/results/e6_clinc150_proxy.json --output examples/e6-cce-inflation.svg
 ```
 
 Raw per-`(method, K, seed)` metrics, aggregates, Spearman correlations, provenance, stage runtimes, and verdict are recorded in [`results/e6_clinc150_proxy.json`](results/e6_clinc150_proxy.json).
+
+![sid-doctor E6 CCE metric inflation vs catalog collision rate visual](../examples/e6-cce-inflation.svg)
 
 ### Measured Results (CLINC150 `train` prototypes -> `test` queries, `N=150`, `4,500` queries, 5 seeds)
 

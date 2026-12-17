@@ -10,6 +10,7 @@ import math
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from sid_doctor.tokenizer import _sq_dist
@@ -18,6 +19,16 @@ from sid_doctor.tokenizer import _sq_dist
 def _load_run_e6_module():
     script_path = Path(__file__).resolve().parent.parent / "experiments" / "run_e6.py"
     spec = importlib.util.spec_from_file_location("run_e6_script", script_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _load_make_e6_svg_module():
+    script_path = Path(__file__).resolve().parent.parent / "experiments" / "make_e6_svg.py"
+    spec = importlib.util.spec_from_file_location("make_e6_svg_script", script_path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -175,6 +186,77 @@ class TestE6Experiment(unittest.TestCase):
                     for cutoff in ("1", "5"):
                         self.assertEqual(run["per_k"][cutoff]["invalid_prediction_rate"], 0.0)
                         self.assertEqual(run["per_k"][cutoff]["duplicate_prediction_rate"], 0.0)
+
+    def test_make_e6_svg_regenerates_valid_xml_from_json(self) -> None:
+        make_e6_svg = _load_make_e6_svg_module()
+        repo_root = Path(__file__).resolve().parent.parent
+        json_path = repo_root / "experiments" / "results" / "e6_clinc150_proxy.json"
+        committed_svg_path = repo_root / "examples" / "e6-cce-inflation.svg"
+        self.assertTrue(json_path.exists())
+        self.assertTrue(committed_svg_path.exists())
+
+        data = json.loads(json_path.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            out_a = Path(tmp) / "e6_a.svg"
+            out_b = Path(tmp) / "e6_b.svg"
+            stdout_buf = io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf):
+                rc_a = make_e6_svg.main(["--input", str(json_path), "--output", str(out_a)])
+                rc_b = make_e6_svg.main(["--input", str(json_path), "--output", str(out_b)])
+            self.assertEqual(rc_a, 0)
+            self.assertEqual(rc_b, 0)
+
+            svg_a = out_a.read_text(encoding="utf-8")
+            svg_b = out_b.read_text(encoding="utf-8")
+            self.assertEqual(svg_a, svg_b)
+            self.assertEqual(svg_a, committed_svg_path.read_text(encoding="utf-8"))
+
+            root = ET.fromstring(svg_a)
+            ns = "{http://www.w3.org/2000/svg}"
+            self.assertEqual(root.tag, f"{ns}svg")
+            self.assertEqual(root.attrib.get("role"), "img")
+            self.assertEqual(root.attrib.get("aria-labelledby"), "e6-title e6-desc")
+            title_el = root.find(f"{ns}title")
+            desc_el = root.find(f"{ns}desc")
+            self.assertIsNotNone(title_el)
+            self.assertIsNotNone(desc_el)
+            self.assertTrue(bool(title_el.text and title_el.text.strip()))
+            self.assertTrue(bool(desc_el.text and desc_el.text.strip()))
+
+            # No external scripts, images, or remote font/URL references
+            lower_svg = svg_a.lower()
+            self.assertNotIn("<script", lower_svg)
+            self.assertNotIn("<image", lower_svg)
+            self.assertNotIn("https://", lower_svg)
+            self.assertNotIn("@import", lower_svg)
+
+            # Verify values derived from JSON appear in the generated SVG
+            primary_k = str(data["hypothesis"]["primary_k"])
+            agg = data["aggregates"]["rkmeans_constrained"]
+            for k_val in data["config"]["codebook_sizes"]:
+                k_str = str(k_val)
+                coll = agg[k_str]["catalog_diagnostics"]["pre_suffix_collision_rate"]
+                infl = agg[k_str]["per_k"][primary_k]["ndcg_inflation_ratio"]
+                self.assertIn(f"K={k_val}", svg_a)
+                self.assertIn(f"{coll['mean']:.4f} ± {coll['std']:.4f}", svg_a)
+                self.assertIn(f"{infl['mean']:.4f} ± {infl['std']:.4f}", svg_a)
+
+            rho = data["spearman"]["rkmeans_constrained"]["spearman_rho"]
+            self.assertIn(f"{rho:.4f}", svg_a)
+            self.assertIn("CLINC150 proxy", svg_a)
+            self.assertIn("hashed TF-IDF", svg_a)
+            self.assertIn("zero-parameter centroid scorer (not seq2seq)", svg_a)
+            self.assertIn(f"N={data['config']['n_catalog_items']} intent prototypes", svg_a)
+            self.assertIn(f"{data['config']['n_queries']} held-out test queries", svg_a)
+            self.assertIn(f"preregistered {str(data['hypothesis']['status']).upper()}", svg_a)
+
+            # Missing input returns exit code 1 cleanly
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf):
+                rc_missing = make_e6_svg.main(
+                    ["--input", str(Path(tmp) / "missing.json"), "--output", str(out_a)]
+                )
+            self.assertEqual(rc_missing, 1)
 
 
 if __name__ == "__main__":
