@@ -163,6 +163,34 @@ Measured on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x8
 
 After optimization, profiled function calls in `compare_sids` at `n = 500,000` (churned + shuffled) dropped from `8,805,490` to `210,988` (`18 -> 9` `Counter` passes).
 
+## Semantic-ID Repair Profiling & Optimization Note (Single-Machine Synthetic)
+
+Profiling `sid_doctor.repair.repair_sids` and `sid_doctor.repair.repair_sid_file` (CSV -> JSONL, temporary files never committed) with `cProfile` on deterministic synthetic `L=3` catalogs (`K=128, active_K=120, skew_exponent=1.35, seed=42`, same token distribution as `benchmarks/audit_scaling.py`, pre-repair collision rate `7.48%` / max bucket `6` at `200,000` items and `16.85%` / max bucket `12` at `500,000` items) identified four main hot spots at `n = 500,000`:
+
+1. **`write_sids_jsonl` (`~57%` of end-to-end `repair_sid_file` wall time):** `500,000` per-row `dict` + `list(code)` allocations and `json.dumps` / `JSONEncoder.encode` / `iterencode` Python calls, followed by materializing all `500,000` lines and joining into a single `~22.8 MB` string.
+2. **Tuple-pair allocation and Python `lambda` sort key in `repair_sids`:** `sorted(zip(item_ids, codes), key=lambda pair: pair[0])` allocated `500,000` `(item_id, code)` 2-tuples and invoked a Python `lambda` `500,000` times (`2,139,749` total profiled calls on shuffled `500k`).
+3. **Per-item unpacking/copying and post-loop scans in `repair_sids`:** `(*base_code, suffix)` list-then-tuple unpacking on every item, `repaired_ids.append(item_id)` inside the loop, three post-loop passes over `seen_counts.values()` (`415,747` unique base codes at `500k`) for `colliding_buckets`, `max_bucket_size`, and `colliding_items`, and redundant `items_needing_nonzero_suffix` incrementing (identically equal to `n_items - unique_base_codes`).
+4. **Redundant `len(set(repaired_codes))` verification pass:** hashing all `500,000` repaired 4-tuples into a temporary `set` even though strictly increasing per-`base_code` suffixes (`0, 1, ..., c - 1`) guarantee uniqueness by construction.
+
+**Stdlib optimization applied (`src/sid_doctor/repair.py`, `src/sid_doctor/sidfiles.py`):** `repair_sids` now uses stable index-based sorting `sorted(range(n_items), key=item_ids.__getitem__)` with `list(map(item_ids.__getitem__, order))`, iterates `map(codes.__getitem__, order)` using tuple concatenation with preallocated small suffix tuples (`0..63`), tracks `colliding_buckets`, `colliding_items`, and `max_bucket_size` inline on colliding items only, sets `items_needing_nonzero_suffix = pre_repair_collision_count`, and omits the redundant `set(repaired_codes)` allocation. `write_sids_jsonl` now streams `16,384`-line chunks using `json.encoder.encode_basestring_ascii` and direct integer formatting for exact-`int` tuples (falling back to `json.dumps` for any non-tuple or non-`int` elements, including `bool`, preserving byte-for-byte identical UTF-8 output). All output ordering, exact `RepairReport` fields, error messages, and file-safety checks remain unchanged.
+
+**Before/after comparison (single-machine synthetic, CPU-only, pure Python):**
+
+Measured on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x86_64`, `cpu_count=4`), interleaved median of `3` timed repeats with `gc.collect()` between repeats (synthetic temporary/in-memory catalogs only; wall-clock timings vary across machines and CPU load; no downstream retrieval quality or tool comparison claims):
+
+| Workload | `n` | Before Median (s) | After Median (s) | Speedup | Reduction |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| In-memory `repair_sids` (`item_i` order) | `200,000` | `0.2229` | `0.1172` | `1.90x` | `47.4%` |
+| In-memory `repair_sids` (`item_i` order) | `500,000` | `0.5342` | `0.3413` | `1.56x` | `36.1%` |
+| In-memory `repair_sids` (shuffled order) | `200,000` | `0.3462` | `0.2391` | `1.45x` | `30.9%` |
+| In-memory `repair_sids` (shuffled order) | `500,000` | `1.0501` | `0.8034` | `1.31x` | `23.5%` |
+| Temp JSONL `write_sids_jsonl` (`L+1=4`) | `200,000` | `0.6215` | `0.1336` | `4.65x` | `78.5%` |
+| Temp JSONL `write_sids_jsonl` (`L+1=4`) | `500,000` | `1.5888` | `0.3430` | `4.63x` | `78.4%` |
+| End-to-end `repair_sid_file` (temp CSV -> JSONL) | `200,000` | `1.0727` | `0.5002` | `2.14x` | `53.4%` |
+| End-to-end `repair_sid_file` (temp CSV -> JSONL) | `500,000` | `2.8075` | `1.3635` | `2.06x` | `51.4%` |
+
+After optimization, profiled function calls at `n = 500,000` dropped from `2,139,749` to `1,000,011` in `repair_sids` (shuffled) and from `10,643,090` to `8,503,439` in end-to-end `repair_sid_file` (CSV -> JSONL).
+
 
 
 

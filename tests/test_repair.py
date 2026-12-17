@@ -110,6 +110,111 @@ class TestRepairCore(unittest.TestCase):
         with self.assertRaises(ValueError):
             repair_sids(cat)
 
+    def test_repair_sids_equivalence_reference_and_edge_cases(self) -> None:
+        def reference_repair(cat: SidCatalog) -> tuple[list[str], list[tuple[int, ...]], dict[str, object]]:
+            ordered = sorted(zip(cat.item_ids, cat.codes), key=lambda pair: pair[0])
+            seen: dict[tuple[int, ...], int] = {}
+            rep_ids: list[str] = []
+            rep_codes: list[tuple[int, ...]] = []
+            nonzero = 0
+            for item_id, base_code in ordered:
+                suffix = seen.get(base_code, 0)
+                seen[base_code] = suffix + 1
+                if suffix > 0:
+                    nonzero += 1
+                rep_ids.append(item_id)
+                rep_codes.append((*base_code, suffix))
+            n = cat.n_items
+            uniq = len(seen)
+            max_bkt = max(seen.values())
+            coll_items = sum(c for c in seen.values() if c >= 2)
+            return (
+                rep_ids,
+                rep_codes,
+                {
+                    "n_items": n,
+                    "levels_before": cat.levels,
+                    "levels_after": cat.levels + 1,
+                    "unique_base_codes": uniq,
+                    "pre_repair_collision_count": n - uniq,
+                    "pre_repair_collision_rate": (n - uniq) / n,
+                    "colliding_buckets": sum(1 for c in seen.values() if c >= 2),
+                    "max_bucket_size": max_bkt,
+                    "suffix_vocab_size": max_bkt,
+                    "items_needing_nonzero_suffix": nonzero,
+                    "colliding_items": coll_items,
+                    "colliding_item_fraction": coll_items / n,
+                    "extra_tokens_total": n,
+                    "unique_repaired_codes": len(set(rep_codes)),
+                    "post_repair_uniqueness": len(set(rep_codes)) / n,
+                },
+            )
+
+        rng = random.Random(42)
+        skew_ids = [f"item_{i}" for i in range(400)]
+        skew_codes = [
+            (
+                int(6 * (rng.random() ** 1.35)),
+                int(6 * (rng.random() ** 1.35)),
+                int(6 * (rng.random() ** 1.35)),
+            )
+            for _ in range(400)
+        ]
+        shuf_idx = list(range(400))
+        random.Random(43).shuffle(shuf_idx)
+
+        cases = [
+            (
+                "skewed_shuffled_L3",
+                SidCatalog(
+                    item_ids=[skew_ids[i] for i in shuf_idx],
+                    codes=[skew_codes[i] for i in shuf_idx],
+                    source="test:skew",
+                    has_explicit_ids=True,
+                ),
+            ),
+            (
+                "single_item",
+                SidCatalog(item_ids=["only"], codes=[(7,)], source="test:one"),
+            ),
+            (
+                "bucket_over_64_suffix_cache",
+                SidCatalog(
+                    item_ids=[f"k{i:03d}" for i in reversed(range(75))],
+                    codes=[(1, 2, 3)] * 75,
+                    source="test:bigbucket",
+                ),
+            ),
+            (
+                "duplicate_ids_timsort_stability",
+                SidCatalog(
+                    item_ids=["dup", "a", "dup", "dup"],
+                    codes=[(2, 0), (1, 0), (0, 0), (2, 0)],
+                    source="test:dupids",
+                ),
+            ),
+            (
+                "L5_codes",
+                SidCatalog(
+                    item_ids=["z", "m", "a", "b"],
+                    codes=[(0, 1, 2, 3, 4), (0, 1, 2, 3, 4), (9, 8, 7, 6, 5), (0, 1, 2, 3, 4)],
+                    source="test:L5",
+                ),
+            ),
+        ]
+
+        for name, cat in cases:
+            with self.subTest(case=name):
+                repaired, report = repair_sids(cat, output_path="out.jsonl")
+                ref_ids, ref_codes, ref_metrics = reference_repair(cat)
+                self.assertEqual(repaired.item_ids, ref_ids)
+                self.assertEqual(repaired.codes, ref_codes)
+                self.assertEqual(repaired.source, "jsonl:out.jsonl")
+                self.assertEqual(repaired.has_explicit_ids, cat.has_explicit_ids)
+                rep_dict = report.to_dict()
+                for key, expected_val in ref_metrics.items():
+                    self.assertEqual(rep_dict[key], expected_val, msg=f"field {key}")
+
 
 class TestRepairCli(unittest.TestCase):
     def test_cli_json_report_exact_values_and_audit_zero_collisions(self) -> None:

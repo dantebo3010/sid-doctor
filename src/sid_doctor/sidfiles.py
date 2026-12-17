@@ -49,6 +49,7 @@ import io
 import json
 import struct
 from dataclasses import dataclass
+from json.encoder import encode_basestring_ascii as _encode_json_str
 from pathlib import Path
 from typing import Any, Sequence, TextIO
 
@@ -975,11 +976,62 @@ def write_sids_jsonl(
         raise ValueError("Cannot export empty semantic IDs.")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    lines = [
-        json.dumps({"id": str(item_id), "sid": list(code)})
-        for item_id, code in zip(item_ids, codes)
-    ]
-    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    chunk_size = 16384
+    _int = int
+    _str = str
+    _tuple = tuple
+    _type = type
+    _int_set = {_int}
+    _encode = _encode_json_str
+    _dumps = json.dumps
+
+    with out_path.open("w", encoding="utf-8", newline="\n") as fh:
+        buf: list[str] = []
+        append = buf.append
+        for item_id, code in zip(item_ids, codes):
+            s_id = _encode(item_id if _type(item_id) is _str else _str(item_id))
+            if _type(code) is _tuple:
+                n_c = len(code)
+                if n_c == 4:
+                    c0, c1, c2, c3 = code
+                    if (
+                        _type(c0) is _int
+                        and _type(c1) is _int
+                        and _type(c2) is _int
+                        and _type(c3) is _int
+                    ):
+                        append(f'{{"id": {s_id}, "sid": [{c0}, {c1}, {c2}, {c3}]}}\n')
+                    else:
+                        append(_dumps({"id": _str(item_id), "sid": list(code)}) + "\n")
+                elif n_c == 3:
+                    c0, c1, c2 = code
+                    if _type(c0) is _int and _type(c1) is _int and _type(c2) is _int:
+                        append(f'{{"id": {s_id}, "sid": [{c0}, {c1}, {c2}]}}\n')
+                    else:
+                        append(_dumps({"id": _str(item_id), "sid": list(code)}) + "\n")
+                elif n_c == 2:
+                    c0, c1 = code
+                    if _type(c0) is _int and _type(c1) is _int:
+                        append(f'{{"id": {s_id}, "sid": [{c0}, {c1}]}}\n')
+                    else:
+                        append(_dumps({"id": _str(item_id), "sid": list(code)}) + "\n")
+                elif n_c == 1:
+                    c0 = code[0]
+                    if _type(c0) is _int:
+                        append(f'{{"id": {s_id}, "sid": [{c0}]}}\n')
+                    else:
+                        append(_dumps({"id": _str(item_id), "sid": list(code)}) + "\n")
+                elif n_c > 4 and set(map(_type, code)) == _int_set:
+                    append(f'{{"id": {s_id}, "sid": [{_str(code)[1:-1]}]}}\n')
+                else:
+                    append(_dumps({"id": _str(item_id), "sid": list(code)}) + "\n")
+            else:
+                append(_dumps({"id": _str(item_id), "sid": list(code)}) + "\n")
+            if len(buf) >= chunk_size:
+                fh.write("".join(buf))
+                buf.clear()
+        if buf:
+            fh.write("".join(buf))
     return out_path
 
 

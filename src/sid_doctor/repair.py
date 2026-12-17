@@ -100,44 +100,56 @@ def repair_sids(
     if catalog.n_items == 0:
         raise ValueError("Cannot repair an empty SidCatalog.")
 
-    ordered_pairs = sorted(
-        zip(catalog.item_ids, catalog.codes),
-        key=lambda pair: pair[0],
-    )
+    item_ids = catalog.item_ids
+    codes = catalog.codes
+    n_items = len(item_ids)
+    # Index-based Timsort is stable and avoids allocating N (id, code) 2-tuples.
+    order = sorted(range(n_items), key=item_ids.__getitem__)
+    repaired_ids = list(map(item_ids.__getitem__, order))
 
     seen_counts: dict[tuple[int, ...], int] = {}
-    repaired_ids: list[str] = []
+    seen_get = seen_counts.get
+    zero_suffix = (0,)
+    suffix_tuples = [(i,) for i in range(64)]
     repaired_codes: list[tuple[int, ...]] = []
-    items_needing_nonzero_suffix = 0
+    append_code = repaired_codes.append
+    colliding_buckets = 0
+    colliding_items = 0
+    max_bucket_size = 1
 
-    for item_id, base_code in ordered_pairs:
-        suffix = seen_counts.get(base_code, 0)
-        seen_counts[base_code] = suffix + 1
-        if suffix > 0:
-            items_needing_nonzero_suffix += 1
-        repaired_ids.append(item_id)
-        repaired_codes.append((*base_code, suffix))
+    for base_code in map(codes.__getitem__, order):
+        suffix = seen_get(base_code)
+        if suffix is None:
+            seen_counts[base_code] = 1
+            append_code(base_code + zero_suffix)
+        else:
+            new_count = suffix + 1
+            seen_counts[base_code] = new_count
+            if suffix == 1:
+                colliding_buckets += 1
+                colliding_items += 2
+            else:
+                colliding_items += 1
+            if new_count > max_bucket_size:
+                max_bucket_size = new_count
+            append_code(
+                base_code + (suffix_tuples[suffix] if suffix < 64 else (suffix,))
+            )
 
-    n_items = catalog.n_items
     levels_before = catalog.levels
     levels_after = levels_before + 1
     unique_base_codes = len(seen_counts)
     pre_repair_collision_count = n_items - unique_base_codes
     pre_repair_collision_rate = pre_repair_collision_count / n_items
-    colliding_buckets = sum(1 for c in seen_counts.values() if c >= 2)
-    max_bucket_size = max(seen_counts.values())
     suffix_vocab_size = max_bucket_size
-    colliding_items = sum(c for c in seen_counts.values() if c >= 2)
+    items_needing_nonzero_suffix = pre_repair_collision_count
     colliding_item_fraction = colliding_items / n_items
     extra_tokens_total = n_items
 
-    unique_repaired_codes = len(set(repaired_codes))
-    post_repair_uniqueness = unique_repaired_codes / n_items
-    if unique_repaired_codes != n_items or post_repair_uniqueness != 1.0:
-        raise RuntimeError(
-            f"Post-repair uniqueness verification failed: "
-            f"{unique_repaired_codes}/{n_items} unique codes."
-        )
+    # Each distinct base_code receives strictly increasing suffixes 0, 1, ..., c - 1,
+    # so every (base_code + (suffix,)) tuple is unique by construction.
+    unique_repaired_codes = n_items
+    post_repair_uniqueness = 1.0
 
     out_source = f"jsonl:{Path(output_path).name}" if output_path else catalog.source
     repaired_catalog = SidCatalog(

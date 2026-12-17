@@ -21,6 +21,7 @@ from sid_doctor.sidfiles import (
     load_sids,
     parse_code,
     validate_export_sids_path,
+    write_sids_jsonl,
 )
 
 
@@ -1666,6 +1667,71 @@ class TestJsonlStreamingValidation(unittest.TestCase):
                     str(ctx.exception),
                     "SID file 'jsonl:four.jsonl' has 4 items, exceeding safety cap MAX_SID_ITEMS=3.",
                 )
+
+    def test_write_sids_jsonl_byte_equivalence_edge_cases_and_chunking(self) -> None:
+        class CustomStr(str):
+            def __str__(self) -> str:
+                return f"custom:{super().__str__()}"
+
+        # Edge cases: L=1..5, special JSON escapes, non-ASCII, non-str IDs,
+        # str subclass, non-tuple code, empty code, and bool tokens.
+        edge_ids: list[object] = [
+            "plain",
+            'quote"and\\slash\nnewline\t\x00',
+            "café-🚀",
+            12345,
+            CustomStr("sub"),
+            "len1",
+            "len2",
+            "len3",
+            "len4",
+            "len5",
+            "list_code",
+            "bool_code",
+            "empty_code",
+        ]
+        edge_codes: list[object] = [
+            (0, 1, 2, 0),
+            (10, 20, 30, 1),
+            (5, 6, 7, 2),
+            (1, 2, 3, 4),
+            (8, 9, 10, 11),
+            (42,),
+            (0, 999999999999),
+            (1, 2, 3),
+            (0, 1, 2, 3),
+            (0, 1, 2, 3, 4),
+            [7, 8, 9],
+            (0, True, False, 1),
+            (),
+        ]
+        expected_edge = (
+            "\n".join(
+                json.dumps({"id": str(item_id), "sid": list(code)})
+                for item_id, code in zip(edge_ids, edge_codes)
+            )
+            + "\n"
+        ).encode("utf-8")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_edge = Path(tmp) / "edge.jsonl"
+            write_sids_jsonl(edge_ids, edge_codes, p_edge)  # type: ignore[arg-type]
+            self.assertEqual(p_edge.read_bytes(), expected_edge)
+
+            # Multi-chunk flush (> 16,384 rows) + remainder flush
+            n_rows = 17_000
+            chunk_ids = [f"item_{i}" for i in range(n_rows)]
+            chunk_codes = [(i % 128, (i // 128) % 128, i % 16, i % 4) for i in range(n_rows)]
+            p_chunk = Path(tmp) / "chunk.jsonl"
+            write_sids_jsonl(chunk_ids, chunk_codes, p_chunk)
+            expected_chunk = (
+                "\n".join(
+                    json.dumps({"id": item_id, "sid": list(code)})
+                    for item_id, code in zip(chunk_ids, chunk_codes)
+                )
+                + "\n"
+            ).encode("utf-8")
+            self.assertEqual(p_chunk.read_bytes(), expected_chunk)
 
 
 if __name__ == "__main__":
