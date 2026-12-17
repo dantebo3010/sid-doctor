@@ -9,6 +9,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Semantic-ID audit CPU scaling benchmark (`benchmarks/audit_scaling.py`, `benchmarks/results/audit_scaling.json`, `benchmarks/README.md`, `tests/test_benchmarks.py`)**:
+  - Added stdlib-only deterministic scaling benchmark script `benchmarks/audit_scaling.py` generating temporary synthetic skewed CSV SID catalogs (`L=3, K=128, active_K=120, skew_exponent=1.35, seed=42`; never committed) across `10,000`, `100,000`, `500,000`, and `1,000,000` items and measuring `load_sids` (CSV) and `audit_sids` separately over `3` repeats (medians recorded with exact Python/platform metadata in `benchmarks/results/audit_scaling.json`).
+  - Documented the measured CPU-only, single-machine table and honest caveats in `benchmarks/README.md` (`1,000,000` items: `7.2510 s` median CSV load, `1.6423 s` median audit, `28.83%` pre-suffix collision rate) and added smoke tests in `tests/test_benchmarks.py`.
+
 - **README first-screen E6 proxy hook (`README.md`, `tests/test_e6.py`)**:
   - Added a concise first-screen E6 summary callout in `README.md` right after the demo/CLI commands with exact JSON-derived metrics (`ndcg_inflation_ratio@10` `8.3916` at collision `0.9467` for `K=2` vs. `1.1617` at `0.2067` for `K=8`, Spearman `1.0`, `SUPPORTED`), immediate scope caveats (CLINC150 proxy, `N=150`, hashed TF-IDF, zero-parameter centroid scorer not seq2seq, no novelty beyond Zhang et al.), links to the protocol, results JSON, SVG visual, and Pages explainer, and a unit test in `tests/test_e6.py` verifying the README E6 numbers against `experiments/results/e6_clinc150_proxy.json`.
 

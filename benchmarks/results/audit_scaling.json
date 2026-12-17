@@ -1,0 +1,171 @@
+{
+  "benchmark": "audit_scaling",
+  "code_paths": {
+    "load": "sid_doctor.sidfiles.load_sids (CSV)",
+    "audit": "sid_doctor.audit.audit_sids"
+  },
+  "timing_scope": "Separate wall-clock timings for CSV load_sids and in-memory audit_sids (excludes temporary synthetic CSV generation); median over repeats",
+  "data_generator": {
+    "function": "benchmarks.audit_scaling.write_synthetic_sid_csv",
+    "format": "csv",
+    "distribution": "int(active_K * (u ** skew_exponent)), u ~ Uniform(0, 1)",
+    "synthetic": true
+  },
+  "environment": {
+    "python_version": "3.12.3",
+    "platform": "Linux-7.0.0-57-generic-x86_64-with-glibc2.39",
+    "machine": "x86_64",
+    "cpu_count": 4
+  },
+  "results": [
+    {
+      "n": 10000,
+      "L": 3,
+      "K": 128,
+      "active_K": 120,
+      "skew_exponent": 1.35,
+      "seed": 42,
+      "repeats": 3,
+      "csv_size_bytes": 187798,
+      "load_median_seconds": 0.0619,
+      "load_min_seconds": 0.0517,
+      "load_max_seconds": 0.0701,
+      "load_seconds_runs": [
+        0.0619,
+        0.0517,
+        0.0701
+      ],
+      "audit_median_seconds": 0.0141,
+      "audit_min_seconds": 0.0127,
+      "audit_max_seconds": 0.0167,
+      "audit_seconds_runs": [
+        0.0141,
+        0.0127,
+        0.0167
+      ],
+      "total_median_seconds": 0.076,
+      "audit_items_per_second": 711687.7,
+      "unique_base_codes": 9956,
+      "collision_count": 44,
+      "collision_rate": 0.0044,
+      "colliding_item_rate": 0.0088,
+      "max_bucket_size": 2,
+      "mean_codebook_utilization": 0.9375,
+      "level0_imbalance": 3.5455,
+      "python_version": "3.12.3",
+      "platform": "Linux-7.0.0-57-generic-x86_64-with-glibc2.39"
+    },
+    {
+      "n": 100000,
+      "L": 3,
+      "K": 128,
+      "active_K": 120,
+      "skew_exponent": 1.35,
+      "seed": 42,
+      "repeats": 3,
+      "csv_size_bytes": 1978953,
+      "load_median_seconds": 0.588,
+      "load_min_seconds": 0.5795,
+      "load_max_seconds": 0.6774,
+      "load_seconds_runs": [
+        0.6774,
+        0.588,
+        0.5795
+      ],
+      "audit_median_seconds": 0.1368,
+      "audit_min_seconds": 0.1352,
+      "audit_max_seconds": 0.1454,
+      "audit_seconds_runs": [
+        0.1454,
+        0.1368,
+        0.1352
+      ],
+      "total_median_seconds": 0.7248,
+      "audit_items_per_second": 730898.9,
+      "unique_base_codes": 96015,
+      "collision_count": 3985,
+      "collision_rate": 0.03985,
+      "colliding_item_rate": 0.07776,
+      "max_bucket_size": 4,
+      "mean_codebook_utilization": 0.9375,
+      "level0_imbalance": 3.8513,
+      "python_version": "3.12.3",
+      "platform": "Linux-7.0.0-57-generic-x86_64-with-glibc2.39"
+    },
+    {
+      "n": 500000,
+      "L": 3,
+      "K": 128,
+      "active_K": 120,
+      "skew_exponent": 1.35,
+      "seed": 42,
+      "repeats": 3,
+      "csv_size_bytes": 10339618,
+      "load_median_seconds": 3.4936,
+      "load_min_seconds": 3.4117,
+      "load_max_seconds": 3.5082,
+      "load_seconds_runs": [
+        3.5082,
+        3.4936,
+        3.4117
+      ],
+      "audit_median_seconds": 0.73,
+      "audit_min_seconds": 0.7255,
+      "audit_max_seconds": 0.7589,
+      "audit_seconds_runs": [
+        0.7589,
+        0.7255,
+        0.73
+      ],
+      "total_median_seconds": 4.2191,
+      "audit_items_per_second": 684971.0,
+      "unique_base_codes": 415754,
+      "collision_count": 84246,
+      "collision_rate": 0.168492,
+      "colliding_item_rate": 0.30822,
+      "max_bucket_size": 12,
+      "mean_codebook_utilization": 0.9375,
+      "level0_imbalance": 3.8977,
+      "python_version": "3.12.3",
+      "platform": "Linux-7.0.0-57-generic-x86_64-with-glibc2.39"
+    },
+    {
+      "n": 1000000,
+      "L": 3,
+      "K": 128,
+      "active_K": 120,
+      "skew_exponent": 1.35,
+      "seed": 42,
+      "repeats": 3,
+      "csv_size_bytes": 20790409,
+      "load_median_seconds": 7.251,
+      "load_min_seconds": 7.1981,
+      "load_max_seconds": 7.6463,
+      "load_seconds_runs": [
+        7.251,
+        7.6463,
+        7.1981
+      ],
+      "audit_median_seconds": 1.6423,
+      "audit_min_seconds": 1.592,
+      "audit_max_seconds": 1.6462,
+      "audit_seconds_runs": [
+        1.6423,
+        1.6462,
+        1.592
+      ],
+      "total_median_seconds": 8.8933,
+      "audit_items_per_second": 608885.3,
+      "unique_base_codes": 711675,
+      "collision_count": 288325,
+      "collision_rate": 0.288325,
+      "colliding_item_rate": 0.4955,
+      "max_bucket_size": 22,
+      "mean_codebook_utilization": 0.9375,
+      "level0_imbalance": 3.9437,
+      "python_version": "3.12.3",
+      "platform": "Linux-7.0.0-57-generic-x86_64-with-glibc2.39"
+    }
+  ],
+  "skipped": []
+}

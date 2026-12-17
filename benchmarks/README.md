@@ -36,3 +36,39 @@ Measured on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x8
 - **Multi-seed studies multiply single-fit time:** Running multiple seeds multiplies that cost proportionally—for example, by **arithmetic extrapolation (not measured)**, 5 seeds at `118.7581 s` per fit would take `5 × 118.7581 s = 593.7905 s` (~9.9 minutes).
 - **Run-to-run variance, iteration count & real-data caveats:** Each row is a single run per config, and wall-clock timings vary run to run. Actual Lloyd k-means iterations can stop early before `max_iter=20` (which can cause non-linear jumps across `n`), and real-world embedding distributions may converge in more or fewer iterations than these synthetic Gaussian clusters.
 - **Skipping RK-Means for pre-computed SIDs:** If you already have semantic IDs from an external tokenizer, `sid-doctor audit` and `sid-doctor compare` skip RK-Means entirely and run in `O(n)` time (up to `MAX_SID_ITEMS=2,000,000`).
+
+---
+
+# Semantic-ID Audit CPU Scaling Benchmark
+
+**Scope:** CPU-only, single-threaded pure Python (Python standard library only), single machine, measured on **deterministic synthetic semantic-ID catalogs** generated into a temporary CSV file (never committed) by `benchmarks/audit_scaling.py` (`L=3`, `K=128`, `active_K=120` leaving 8 dead codes per level, power-law token skew `int(active_K * (u ** 1.35))`, `seed=42`). Sizes `10,000`, `100,000`, `500,000`, and `1,000,000` span two orders of magnitude up to half of `MAX_SID_ITEMS=2,000,000` while exercising low-to-high pre-suffix collision regimes (`0.44%` to `28.83%`).
+
+**Timing scope:** Measures `sid_doctor.sidfiles.load_sids` (CSV) and `sid_doctor.audit.audit_sids` (with explicit `codebook_sizes=[128, 128, 128]`) **separately** (excludes temporary CSV generation), reporting the **median over 3 timed repeats** per size with `gc.collect()` between repeats.
+
+## Reproduce
+
+Run from the repository root:
+
+```bash
+PYTHONPATH=src python3 benchmarks/audit_scaling.py
+```
+
+Raw JSON output (including per-repeat timings and min/max) is saved to [`results/audit_scaling.json`](results/audit_scaling.json).
+
+## Measured Results (CPU-Only, Pure Python, Synthetic CSV Catalogs)
+
+Measured on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x86_64`, `cpu_count=4`; pure-Python `load_sids` and `audit_sids` are single-threaded). Median of `3` repeats per size; wall-clock timings vary across machines and CPU load. All 4 sizes completed and none were skipped.
+
+| `n` | `L` | `K` | Repeats | Collision Rate | Max Bucket | CSV Load Median (s) | Audit Median (s) | Audit Throughput (items/s) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `10,000` | `3` | `128` | `3` | `0.0044` | `2` | `0.0619` | `0.0141` | `711,687.7` |
+| `100,000` | `3` | `128` | `3` | `0.0398` | `4` | `0.5880` | `0.1368` | `730,898.9` |
+| `500,000` | `3` | `128` | `3` | `0.1685` | `12` | `3.4936` | `0.7300` | `684,971.0` |
+| `1,000,000` | `3` | `128` | `3` | `0.2883` | `22` | `7.2510` | `1.6423` | `608,885.3` |
+
+## Honest Caveats
+
+- **Synthetic, CPU-only, single machine:** These timings measure synthetic CSV catalogs on one Linux `x86_64` host running pure Python `3.12.3`. Wall-clock timings vary with hardware, Python version, OS cache, and concurrent CPU load. No GPU is used, no downstream retrieval quality is measured, and no comparison to other tools is made.
+- **CSV parsing dominates end-to-end time:** Across `10,000` to `1,000,000` items, `load_sids` on CSV takes ~4.4x–4.8x longer than in-memory `audit_sids` (`7.2510 s` vs. `1.6423 s` at `n=1,000,000`). Other input formats (`.json`, `.jsonl`, `.npy`, `.npz`, `.gz`) and different level counts `L` or item-ID string lengths will have different I/O and parsing profiles.
+- **Linear-regime audit scaling:** In-memory `audit_sids` scaled from `0.0141 s` (`10,000` items) to `1.6423 s` (`1,000,000` items) on this machine (`~609k–731k` items/s). No library performance bugs were observed.
+
