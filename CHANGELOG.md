@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Streamed CSV/TSV semantic-ID loading (`src/sid_doctor/sidfiles.py`, `tests/test_sidfiles.py`, `benchmarks/README.md`)**:
+  - Profiled `load_sids` on synthetic CSV catalogs (`cProfile`) and optimized `_parse_delimited_stream` using stdlib only: streams rows directly from `csv.reader` instead of materializing all rows upfront, avoids redundant `any(cell.strip() ...)` / `isinstance()` / eager error-context formatting on valid rows, caches validated ASCII-digit tokens in a bounded (`4,096`-entry) dict with full fallback to `_parse_non_negative_int`, and uses a C-level `set(item_ids)` fast path for multi-column duplicate checks while preserving all validation, caps, error messages/row contexts, header rules, and `.csv`/`.tsv`/`.csv.gz`/`.tsv.gz` semantics.
+  - Measured on single-machine synthetic CSVs (`L=3, K=128`, median of `3` repeats, Python `3.12.3` on Linux `x86_64`): `100,000` rows `0.5961 s -> 0.1259 s` (`4.73x`), `500,000` rows `3.5921 s -> 0.6843 s` (`5.25x`), `1,000,000` rows `7.5126 s -> 1.3633 s` (`5.51x`); added regression tests in `tests/test_sidfiles.py` and recorded findings in `benchmarks/README.md`.
+
 ### Added
 
 - **Semantic-ID audit CPU scaling benchmark (`benchmarks/audit_scaling.py`, `benchmarks/results/audit_scaling.json`, `benchmarks/README.md`, `tests/test_benchmarks.py`)**:

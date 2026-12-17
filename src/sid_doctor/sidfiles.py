@@ -430,16 +430,19 @@ def _parse_delimited_stream(
     label: str,
 ) -> SidCatalog:
     reader = csv.reader(stream, delimiter=delimiter)
-    numbered_rows = [
-        (line_no, row)
-        for line_no, row in enumerate(reader, start=1)
-        if any(cell.strip() for cell in row)
-    ]
+    row_iter = enumerate(reader, start=1)
 
-    if not numbered_rows:
+    header_line = 0
+    raw_header: list[str] | None = None
+    for line_no, row in row_iter:
+        if any(cell.strip() for cell in row):
+            header_line = line_no
+            raw_header = row
+            break
+
+    if raw_header is None:
         raise ValueError(f"{label} file '{filename}' is empty.")
 
-    header_line, raw_header = numbered_rows[0]
     header = [c.strip() for c in raw_header]
     header_lower = [c.lower() for c in header]
 
@@ -456,16 +459,10 @@ def _parse_delimited_stream(
         )
     id_col = id_col_indices[0]
 
-    other_cols = [idx for idx in range(len(header)) if idx != id_col]
+    other_cols = tuple(idx for idx in range(len(header)) if idx != id_col)
     if not other_cols:
         raise ValueError(
             f"{label} file '{filename}' (line {header_line}) has an ID column but no semantic ID columns."
-        )
-
-    data_rows = numbered_rows[1:]
-    if not data_rows:
-        raise ValueError(
-            f"{label} file '{filename}' contains only a header row and no data rows."
         )
 
     single_code_mode = (
@@ -474,37 +471,113 @@ def _parse_delimited_stream(
 
     item_ids: list[str] = []
     codes: list[tuple[int, ...]] = []
-    contexts: list[str] = []
+    row_lines: list[int] = []
     expected_ncols = len(header)
+    append_id = item_ids.append
+    append_code = codes.append
+    append_line = row_lines.append
 
-    for line_no, raw_row in data_rows:
-        ctx = f"row {line_no}"
-        if len(raw_row) != expected_ncols:
-            raise ValueError(
-                f"Ragged {label} row in '{filename}' at {ctx}: "
-                f"got {len(raw_row)} columns, expected {expected_ncols}."
-            )
-        cells = [c.strip() for c in raw_row]
-        item_id = _extract_item_id(cells[id_col], context=ctx)
-
-        if single_code_mode:
-            code = parse_code(cells[other_cols[0]], context=f"{ctx}, item {item_id!r}")
-        else:
-            code = tuple(
-                _parse_non_negative_int(
-                    cells[col_idx],
-                    context=f"{ctx}, item {item_id!r}, column {header[col_idx]!r}",
+    if single_code_mode:
+        code_col = other_cols[0]
+        for line_no, raw_row in row_iter:
+            if len(raw_row) != expected_ncols:
+                if not any(cell.strip() for cell in raw_row):
+                    continue
+                raise ValueError(
+                    f"Ragged {label} row in '{filename}' at row {line_no}: "
+                    f"got {len(raw_row)} columns, expected {expected_ncols}."
                 )
-                for col_idx in other_cols
-            )
-        item_ids.append(item_id)
-        codes.append(code)
-        contexts.append(ctx)
+            item_id = raw_row[id_col].strip()
+            if not item_id:
+                if not any(cell.strip() for cell in raw_row):
+                    continue
+                raise ValueError(f"Empty item ID (row {line_no}).")
 
-    return _validate_catalog(
-        item_ids,
-        codes,
-        contexts,
+            code = parse_code(
+                raw_row[code_col].strip(),
+                context=f"row {line_no}, item {item_id!r}",
+            )
+            append_id(item_id)
+            append_code(code)
+            append_line(line_no)
+    else:
+        # Bounded cache of already-validated ASCII digit strings (common for small codebooks).
+        token_cache: dict[str, int] = {}
+        cache_get = token_cache.get
+        to_int = int
+        for line_no, raw_row in row_iter:
+            if len(raw_row) != expected_ncols:
+                if not any(cell.strip() for cell in raw_row):
+                    continue
+                raise ValueError(
+                    f"Ragged {label} row in '{filename}' at row {line_no}: "
+                    f"got {len(raw_row)} columns, expected {expected_ncols}."
+                )
+            item_id = raw_row[id_col].strip()
+            if not item_id:
+                if not any(cell.strip() for cell in raw_row):
+                    continue
+                raise ValueError(f"Empty item ID (row {line_no}).")
+
+            row_vals: list[int] = []
+            for col_idx in other_cols:
+                raw_tok = raw_row[col_idx]
+                val = cache_get(raw_tok)
+                if val is None:
+                    if raw_tok.isascii() and raw_tok.isdigit():
+                        val = to_int(raw_tok)
+                        if len(token_cache) < 4096:
+                            token_cache[raw_tok] = val
+                    else:
+                        val = _parse_non_negative_int(
+                            raw_tok,
+                            context=f"row {line_no}, item {item_id!r}, column {header[col_idx]!r}",
+                        )
+                row_vals.append(val)
+            append_id(item_id)
+            append_code(tuple(row_vals))
+            append_line(line_no)
+
+    if not codes:
+        raise ValueError(
+            f"{label} file '{filename}' contains only a header row and no data rows."
+        )
+    if len(codes) > MAX_SID_ITEMS:
+        raise ValueError(
+            f"SID file '{source}' has {len(codes)} items, exceeding safety cap MAX_SID_ITEMS={MAX_SID_ITEMS}."
+        )
+
+    if single_code_mode:
+        expected_levels = len(codes[0])
+        if expected_levels < 1:
+            raise ValueError(
+                f"Semantic IDs must have at least 1 level (row {row_lines[0]})."
+            )
+        seen: dict[str, int] = {}
+        for item_id, code, line_no in zip(item_ids, codes, row_lines):
+            if item_id in seen:
+                raise ValueError(
+                    f"Duplicate item ID {item_id!r} at row {line_no} (first seen at row {seen[item_id]})."
+                )
+            seen[item_id] = line_no
+            if len(code) != expected_levels:
+                raise ValueError(
+                    f"Ragged semantic ID for item {item_id!r} at row {line_no}: "
+                    f"got {len(code)} levels, expected {expected_levels}."
+                )
+    else:
+        if len(set(item_ids)) != len(item_ids):
+            seen = {}
+            for item_id, line_no in zip(item_ids, row_lines):
+                if item_id in seen:
+                    raise ValueError(
+                        f"Duplicate item ID {item_id!r} at row {line_no} (first seen at row {seen[item_id]})."
+                    )
+                seen[item_id] = line_no
+
+    return SidCatalog(
+        item_ids=item_ids,
+        codes=codes,
         source=source,
         has_explicit_ids=True,
     )

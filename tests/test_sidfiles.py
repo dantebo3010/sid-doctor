@@ -1393,5 +1393,135 @@ class TestTsvSids(unittest.TestCase):
                     self.assertIn(expected_substr, str(ctx.exception))
 
 
+class TestDelimitedStreamingValidation(unittest.TestCase):
+    def _write(self, tmp: str, name: str, content: str) -> Path:
+        p = Path(tmp) / name
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def test_blank_lines_whitespace_rows_and_padded_tokens(self) -> None:
+        csv_body = (
+            "\n"
+            "   \n"
+            " , , , \n"
+            " id , l0 , l1 , l2 \n"
+            "\n"
+            " a , 0 , 12 , 3 \n"
+            " , , , \n"
+            "b, 4 ,5, 6\n"
+            "\n"
+        )
+        tsv_body = csv_body.replace(",", "\t")
+        with tempfile.TemporaryDirectory() as tmp:
+            p_csv = self._write(tmp, "padded.csv", csv_body)
+            p_tsv = self._write(tmp, "padded.tsv", tsv_body)
+            p_gz = Path(tmp) / "padded.csv.gz"
+            p_gz.write_bytes(gzip.compress(csv_body.encode("utf-8")))
+
+            for path in (p_csv, p_tsv, p_gz):
+                with self.subTest(path=path.name):
+                    cat = load_sids(path)
+                    self.assertEqual(cat.item_ids, ["a", "b"])
+                    self.assertEqual(cat.codes, [(0, 12, 3), (4, 5, 6)])
+                    self.assertTrue(cat.has_explicit_ids)
+
+    def test_exact_error_messages_and_row_contexts(self) -> None:
+        cases = [
+            (
+                "neg_token.csv",
+                "id,l0,l1\n\na,0,-3\n",
+                "Negative token '-3' is not allowed (row 3, item 'a', column 'l1').",
+            ),
+            (
+                "non_int_token.csv",
+                "id,l0,l1\na,0,abc\n",
+                "Non-integer token 'abc' in semantic ID (row 2, item 'a', column 'l1').",
+            ),
+            (
+                "plus_token.csv",
+                "id,l0,l1\na,0,+2\n",
+                "Non-integer token '+2' in semantic ID (row 2, item 'a', column 'l1').",
+            ),
+            (
+                "unicode_digit.csv",
+                "id,l0,l1\na,0,²\n",
+                "Non-integer token '²' in semantic ID (row 2, item 'a', column 'l1').",
+            ),
+            (
+                "empty_token.csv",
+                "id,l0,l1\na,0,  \n",
+                "Empty token in semantic ID (row 2, item 'a', column 'l1').",
+            ),
+            (
+                "empty_item_id.csv",
+                "id,l0,l1\n ,0,1\n",
+                "Empty item ID (row 2).",
+            ),
+            (
+                "ragged_after_blank.csv",
+                "\nid,l0,l1\n\na,0,1\nb,0\n",
+                "Ragged CSV row in 'ragged_after_blank.csv' at row 5: got 2 columns, expected 3.",
+            ),
+            (
+                "dup_multi_col.csv",
+                "id,l0,l1\na,0,1\n\nb,2,3\na,4,5\n",
+                "Duplicate item ID 'a' at row 5 (first seen at row 2).",
+            ),
+            (
+                "dup_single_code.csv",
+                "id,sid\na,0-1\n\na,2-3\n",
+                "Duplicate item ID 'a' at row 4 (first seen at row 2).",
+            ),
+            (
+                "ragged_single_code.csv",
+                "id,sid\na,0-1-2\n\nb,3-4\n",
+                "Ragged semantic ID for item 'b' at row 4: got 2 levels, expected 3.",
+            ),
+            (
+                "bad_header_after_blank.csv",
+                "\n\nc0,c1\n0,1\n",
+                "CSV file 'bad_header_after_blank.csv' (line 3) requires a header row",
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, body, expected_msg in cases:
+                with self.subTest(case=name):
+                    p = self._write(tmp, name, body)
+                    with self.assertRaises(ValueError) as ctx:
+                        load_sids(p)
+                    self.assertIn(expected_msg, str(ctx.exception))
+
+    def test_csv_max_sid_items_cap_and_large_token_vocabulary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p_cap = self._write(
+                tmp,
+                "four.csv",
+                "id,l0,l1\na,0,1\nb,0,2\nc,1,0\nd,1,1\n",
+            )
+            with mock.patch.object(sidfiles, "MAX_SID_ITEMS", 3):
+                with self.assertRaises(ValueError) as ctx:
+                    load_sids(p_cap)
+                self.assertEqual(
+                    str(ctx.exception),
+                    "SID file 'csv:four.csv' has 4 items, exceeding safety cap MAX_SID_ITEMS=3.",
+                )
+
+            # Exceed the 4096-entry token cache, then ensure validation still rejects bad tokens.
+            rows = ["id,l0"] + [f"i{i},{i}" for i in range(4200)]
+            p_vocab = self._write(tmp, "vocab.csv", "\n".join(rows) + "\n")
+            cat = load_sids(p_vocab)
+            self.assertEqual(cat.n_items, 4200)
+            self.assertEqual(cat.codes[-1], (4199,))
+
+            rows.append("bad_row,-1")
+            p_bad = self._write(tmp, "vocab_bad.csv", "\n".join(rows) + "\n")
+            with self.assertRaises(ValueError) as ctx:
+                load_sids(p_bad)
+            self.assertIn(
+                "Negative token '-1' is not allowed (row 4202, item 'bad_row', column 'l0').",
+                str(ctx.exception),
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
