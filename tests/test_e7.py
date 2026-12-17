@@ -16,6 +16,7 @@ import random
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
 from pathlib import Path
@@ -30,6 +31,16 @@ _HAS_NUMPY = importlib.util.find_spec("numpy") is not None
 def _load_run_e7_module():
     script_path = Path(__file__).resolve().parent.parent / "experiments" / "run_e7.py"
     spec = importlib.util.spec_from_file_location("run_e7_script", script_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _load_make_e7_svg_module():
+    script_path = Path(__file__).resolve().parent.parent / "experiments" / "make_e7_svg.py"
+    spec = importlib.util.spec_from_file_location("make_e7_svg_script", script_path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -586,6 +597,143 @@ class TestE7VerdictsAbortsAndSmoke(unittest.TestCase):
             for run in decoded["methods"]["rkmeans_constrained"]["per_k_codebook_runs"][cb_key]:
                 for cutoff in ("5", "10"):
                     self.assertEqual(run["per_k"][cutoff]["duplicate_prediction_rate"], 0.0)
+
+    def test_make_e7_svg_regenerates_valid_xml_from_json(self) -> None:
+        make_e7_svg = _load_make_e7_svg_module()
+        repo_root = Path(__file__).resolve().parent.parent
+        json_path = repo_root / "experiments" / "results" / "e7_online_retail_ii.json"
+        committed_svg_path = repo_root / "examples" / "e7-retail-basket.svg"
+        self.assertTrue(json_path.exists())
+        self.assertTrue(committed_svg_path.exists())
+
+        data = json.loads(json_path.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            out_a = Path(tmp) / "e7_a.svg"
+            out_b = Path(tmp) / "e7_b.svg"
+            stdout_buf = io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf):
+                rc_a = make_e7_svg.main(["--input", str(json_path), "--output", str(out_a)])
+                rc_b = make_e7_svg.main(["--input", str(json_path), "--output", str(out_b)])
+            self.assertEqual(rc_a, 0)
+            self.assertEqual(rc_b, 0)
+
+            svg_a = out_a.read_text(encoding="utf-8")
+            svg_b = out_b.read_text(encoding="utf-8")
+            self.assertEqual(svg_a, svg_b)
+            self.assertEqual(svg_a, committed_svg_path.read_text(encoding="utf-8"))
+
+            root = ET.fromstring(svg_a)
+            ns = "{http://www.w3.org/2000/svg}"
+            self.assertEqual(root.tag, f"{ns}svg")
+            self.assertEqual(root.attrib.get("role"), "img")
+            self.assertEqual(root.attrib.get("aria-labelledby"), "e7-title e7-desc")
+            title_el = root.find(f"{ns}title")
+            desc_el = root.find(f"{ns}desc")
+            self.assertIsNotNone(title_el)
+            self.assertIsNotNone(desc_el)
+            self.assertTrue(bool(title_el.text and title_el.text.strip()))
+            self.assertTrue(bool(desc_el.text and desc_el.text.strip()))
+
+            lower_svg = svg_a.lower()
+            self.assertNotIn("<script", lower_svg)
+            self.assertNotIn("<image", lower_svg)
+            self.assertNotIn("https://", lower_svg)
+            self.assertNotIn("@import", lower_svg)
+
+            hyp = data["hypothesis"]
+            rk = data["methods"]["rkmeans_constrained"]["aggregates"]
+            k24_10 = rk["24"]["per_k"]["10"]
+            k12_10 = rk["12"]["per_k"]["10"]
+
+            expected_svg_snippets = [
+                str(hyp["verdict"]).upper(),
+                f"{hyp['H_exact']:.4f}",
+                f"{hyp['H_pop']:.4f}",
+                f"{k24_10['item_hit']['mean']:.4f} ± {k24_10['item_hit']['std']:.4f}",
+                f"{k12_10['item_hit']['mean']:.4f} ± {k12_10['item_hit']['std']:.4f}",
+                f"SID hit: {k24_10['sid_hit']['mean']:.4f}",
+                f"SID hit: {k12_10['sid_hit']['mean']:.4f}",
+                f"{hyp['retention_ratio_vs_exact'] * 100:.1f}%",
+                "Zero-parameter scorer (not seq2seq)",
+                "description-only embeddings",
+                "one wholesale retailer",
+                f"{data['cleaning_and_split']['n_queries_selected']} queries",
+                "UCI Online Retail II (CC BY 4.0)",
+            ]
+            for snippet in expected_svg_snippets:
+                with self.subTest(svg_snippet=snippet):
+                    self.assertIn(snippet, svg_a)
+
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf):
+                rc_missing = make_e7_svg.main(
+                    ["--input", str(Path(tmp) / "missing.json"), "--output", str(out_a)]
+                )
+            self.assertEqual(rc_missing, 1)
+
+    def test_docs_e7_numbers_match_results_json(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        data = json.loads(
+            (repo_root / "experiments" / "results" / "e7_online_retail_ii.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        readme_text = (repo_root / "README.md").read_text(encoding="utf-8")
+        exp_readme_text = (repo_root / "experiments" / "README.md").read_text(encoding="utf-8")
+
+        hyp = data["hypothesis"]
+        cs = data["cleaning_and_split"]
+        exact_10 = data["methods"]["exact_cosine"]["per_k"]["10"]
+        pop_10 = data["methods"]["train_popularity"]["per_k"]["10"]
+        rk = data["methods"]["rkmeans_constrained"]["aggregates"]
+        k24_10 = rk["24"]["per_k"]["10"]
+        k12_10 = rk["12"]["per_k"]["10"]
+        k24_diag = rk["24"]["diagnostics"]
+        k12_diag = rk["12"]["diagnostics"]
+
+        readme_snippets = [
+            str(hyp["verdict"]).upper(),
+            f"{hyp['H_exact']:.4f}",
+            f"{hyp['H_rk24']:.4f}",
+            f"{hyp['H_pop']:.4f}",
+            f"{k12_10['item_hit']['mean']:.4f}",
+            f"{k12_10['sid_hit']['mean']:.4f}",
+            f"{k24_10['sid_hit']['mean']:.4f}",
+            f"{hyp['retention_ratio_vs_exact'] * 100:.1f}%",
+            f"N={cs['n_catalog']:,}",
+            f"`{cs['n_queries_selected']}` held-out test queries",
+            "experiments/E7_PROTOCOL.md",
+            "experiments/results/e7_online_retail_ii.json",
+            "examples/e7-retail-basket.svg",
+        ]
+        for snippet in readme_snippets:
+            with self.subTest(readme_snippet=snippet):
+                self.assertIn(snippet, readme_text)
+
+        exp_snippets = [
+            "## Preregistered Experiment E7",
+            str(hyp["verdict"]).upper(),
+            f"{cs['total_raw_rows']:,}",
+            f"{cs['total_retained_rows']:,}",
+            f"N_catalog = {cs['n_catalog']:,}",
+            f"{cs['n_eligible_test_invoices']:,}",
+            f"`{exact_10['item_hit']:.4f}`",
+            f"`{exact_10['item_ndcg']:.4f}`",
+            f"`{pop_10['item_hit']:.4f}`",
+            f"`{pop_10['item_ndcg']:.4f}`",
+            f"`{k24_10['item_hit']['mean']:.4f} ± {k24_10['item_hit']['std']:.4f}`",
+            f"`{k24_10['sid_hit']['mean']:.4f} ± {k24_10['sid_hit']['std']:.4f}`",
+            f"`{k12_10['item_hit']['mean']:.4f} ± {k12_10['item_hit']['std']:.4f}`",
+            f"`{k12_10['sid_hit']['mean']:.4f} ± {k12_10['sid_hit']['std']:.4f}`",
+            f"`{k24_diag['pre_suffix_collision_rate']['mean']:.4f} ± {k24_diag['pre_suffix_collision_rate']['std']:.4f}`",
+            f"`{k12_diag['pre_suffix_collision_rate']['mean']:.4f} ± {k12_diag['pre_suffix_collision_rate']['std']:.4f}`",
+            "Zhang et al.",
+            "10.24432/C5CG6D",
+            "CC BY 4.0",
+        ]
+        for snippet in exp_snippets:
+            with self.subTest(exp_readme_snippet=snippet):
+                self.assertIn(snippet, exp_readme_text)
 
 
 if __name__ == "__main__":

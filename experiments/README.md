@@ -424,6 +424,84 @@ Raw per-`(method, K, seed)` metrics, aggregates, Spearman correlations, provenan
 
 - **E6 Limitations (unchanged from `E6_PROTOCOL.md`):** Hashed TF-IDF (`dim = 64`), not neural embeddings; zero-parameter residual-centroid beam search, not a trained seq2seq retriever; small supervised proxy catalog (`N = 150` CLINC150 `train` intent centroids); single corpus and geometry (`L = 3`); no novelty claim (CCE is Zhang et al., `arXiv:2605.25330v2`, CIKM 2026); and no downstream retrieval quality claim.
 
+---
+
+## Preregistered Experiment E7
+
+### Research Question
+
+On real temporal held-out retail baskets (UCI Online Retail II), how much exact description-embedding retrieval signal survives RK-Means semantic-ID quantization with trie-constrained zero-parameter residual-centroid beam search, versus train popularity, under per-query context-excluded Collision-Corrected Evaluation (CCE)?
+
+### Fixed Protocol, Provenance & Counts
+
+- **Protocol:** [`E7_PROTOCOL.md`](E7_PROTOCOL.md) (preregistered prior to any E7 code or execution; run once to completion with zero threshold, hyperparameter, split, or query-selection changes).
+- **Dataset Provenance & License:** **UCI Online Retail II** — Chen, D. (2012), *Online Retail II*, UCI Machine Learning Repository, DOI `10.24432/C5CG6D`, <https://archive.ics.uci.edu/dataset/502/online+retail+ii>, **CC BY 4.0**. Never bundled or redistributed in this repository; fetched into gitignored `.cache/` from `https://archive.ics.uci.edu/static/public/502/online+retail+ii.zip`.
+  - Pre-verified source integrity: `online+retail+ii.zip` (`45,622,418` bytes, SHA-256 `572e36277c2390fbfde10664750731e0a86f55e33470d91919085f0408e67bfb`); contained `online_retail_II.xlsx` (`45,622,278` bytes, SHA-256 `bcbe73b35f5b7babf197fb0cb983a11f5d9ff929078d4aa53d171b1f2df2e980`).
+- **Description Embeddings:** Pinned [`sentence-transformers/all-MiniLM-L6-v2`](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) (`Apache-2.0`, revision `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`, `384`-dim mean-token pooling + L2 norm, `max_seq_length = 256`, ONNX `CPUExecutionProvider`): `onnx/model.onnx` (`90,405,214` bytes, SHA-256 `6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452`) and `tokenizer.json` (`466,247` bytes, SHA-256 `be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037`). Cached catalog `.npy` (`e7_catalog_minilm_l6_v2.npy`, shape `[4230, 384]`, `float32`, `6,497,408` bytes, SHA-256 `62ad66dc0f9b4fc174eef814450b5a387ef55185e5ba309cd2d06e90e72e4389`, `max_abs_norm_error = 9.07e-08`).
+- **Cleaning, Temporal Split & Query Counts:**
+  - Raw rows: **`1,067,371`** (`Year 2009-2010`: `525,461`; `Year 2010-2011`: `541,910`).
+  - Dropped sequentially: **`30,494`** (`invalid_date`: `0`, `cancellation_invoice`: `19,494`, `non_positive_quantity`: `3,457`, `non_positive_price`: `2,750`, `invalid_stock_code`: `4,793`); retained rows: **`1,036,877`**.
+  - Temporal split (`2011-10-01 00:00:00`): **train** `869,689` retained rows (`33,944` distinct invoices, `829,682` distinct `(invoice_id, stock_code)` pairs); **test** `167,188` retained rows (`5,572` distinct invoices, `162,228` distinct pairs); **`0`** cross-boundary invoices excluded.
+  - Train-only catalog (`train_invoice_count >= 5` and non-empty modal train description): **`N_catalog = 4,230`**.
+  - Held-out test queries (`3 <= n_items <= 10` in train catalog, ordered deterministically by `SHA-256(invoice_id)`): **`1,437`** eligible test invoices, **`500`** selected queries (context sizes `2..9`: `58, 65, 71, 62, 73, 69, 64, 38`). Each query vector is the L2-normalized mean of its `context` items' catalog embeddings (`target` never leaks into catalog, popularity, embeddings, tokenizer, trie, or query vector).
+- **Methods & Evaluation:** `exact_cosine` (upper reference, `Catalog \ context`), `train_popularity` (query-blind global train invoice count, `Catalog \ context`), and `rkmeans_constrained` (`RKMeansTokenizer(levels=3, codebook_size=K, max_iter=20, balanced=False)` for `K in {12, 24}`, seeds `0, 1, 2`, `PrefixTrie` + `constrained_beam_search(beam_width=16, num_results=10)` with the zero-parameter telescoping residual-centroid scorer). Evaluated at `ks = [5, 10]` (primary **`k = 10`**) using per-query context-excluded Collision-Corrected Evaluation (CCE; Zhang et al., `arXiv:2605.25330v2`, CIKM 2026), where removing `context(q_i)` from the effective catalog aligns the candidate pool with baselines and marks context-only predicted SIDs as invalid.
+
+### Reproduction Commands (Offline From Cache)
+
+The dataset and ONNX artifacts are **not bundled** in the repository. Place the verified UCI Online Retail II zip and pinned `all-MiniLM-L6-v2` ONNX artifacts in gitignored `.cache/`, and install the optional embedding/inference dependencies (`numpy`, `onnxruntime`, `tokenizers`) in an isolated gitignored `.venv` (core `sid_doctor` remains strictly stdlib-only):
+
+```bash
+PYTHONPATH=src .venv/bin/python experiments/run_e7.py --offline --output experiments/results/e7_online_retail_ii.json
+python3 experiments/make_e7_svg.py --input experiments/results/e7_online_retail_ii.json --output examples/e7-retail-basket.svg
+```
+
+Raw per-seed metrics, aggregates, provenance hashes, cleaning/split counts, collision diagnostics, stage runtimes, and verdict are recorded in [`results/e7_online_retail_ii.json`](results/e7_online_retail_ii.json).
+
+![sid-doctor E7 retail basket retrieval under RK-Means SID quantization visual](../examples/e7-retail-basket.svg)
+
+### Measured Results (`N = 4,230` train catalog items, `500` held-out test basket queries, `3` seeds)
+
+*This-machine measured offline CPU runtime from JSON: **`167.89 s`** (`167,889.16 ms`: parse/clean `50.39 s`, embed `0.24 s` with `reused_cache = true`, baselines `0.42 s`, tokenize `113.27 s`, decode `2.31 s`, evaluate `0.04 s`). Decoder duplicate check passed (`0.0000` duplicates on all runs).*
+
+**Preregistered Hypothesis Verdict: `FALSIFIED`**
+
+- **Conjunct 1** (`H_rk24 > H_pop`, where `H_rk24` is `K=24` mean CCE `item_hit@10` and `H_pop` is `train_popularity` `item_hit@10`): **True** — `0.0642 > 0.0380` (`+0.0262` margin).
+- **Conjunct 2** (`H_rk24 >= 0.50 * H_exact`, where `H_exact` is `exact_cosine` `item_hit@10 = 0.2020`, threshold `0.1010`): **False** — `0.0642 < 0.1010` (retention ratio **`0.3180`** = **`31.8%`**, roughly a third of exact cosine signal).
+
+#### Exact Retrieval Metrics at `k = 10` (Primary) and `k = 5`
+
+*RK-Means rows report `mean ± std` (`ddof = 1`) across seeds `0, 1, 2` under per-query context-excluded CCE.*
+
+| Method | `item_hit@10` | `sid_hit@10` | `item_ndcg@10` | `sid_ndcg@10` | `hit_infl@10` | `ndcg_infl@10` | `item_hit@5` | `item_ndcg@5` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `exact_cosine` *(upper ref)* | `0.2020` | `—` | `0.1232` | `—` | `—` | `—` | `0.1620` | `0.1108` |
+| `rkmeans_constrained` (`K=24, L=3`) | `0.0642 ± 0.0024` | `0.1060 ± 0.0040` | `0.0315 ± 0.0016` | `0.0572 ± 0.0040` | `1.6524 ± 0.1083` | `1.8197 ± 0.1528` | `0.0363 ± 0.0037` | `0.0225 ± 0.0016` |
+| `rkmeans_constrained` (`K=12, L=3`) | `0.0564 ± 0.0074` | `0.1753 ± 0.0212` | `0.0262 ± 0.0026` | `0.1021 ± 0.0064` | `3.1594 ± 0.7073` | `3.9100 ± 0.3488` | `0.0280 ± 0.0041` | `0.0171 ± 0.0015` |
+| `train_popularity` *(baseline)* | `0.0380` | `—` | `0.0211` | `—` | `—` | `—` | `0.0220` | `0.0156` |
+
+#### RK-Means Collision & Effective-Catalog Diagnostics (Mean ± Std across seeds `0, 1, 2`)
+
+| Config (`K^3`) | Unique Catalog SIDs | Pre-Suffix Collision | Max Group | Mean Group | Colliding Target Queries | `invalid@10` | `dup@10` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `K=12` (`1,728`) | `964.0 ± 59.3` [`899`, `1015`] | `0.7721 ± 0.0140` | `44.7 ± 4.5` [`40`, `49`] | `4.3993 ± 0.2764` | `0.9327 ± 0.0301` | `0.0053 ± 0.0019` | `0.0000` |
+| `K=24` (`13,824`) | `2127.7 ± 105.2` [`2033`, `2241`] | `0.4970 ± 0.0249` | `27.7 ± 6.4` [`23`, `35`] | `1.9913 ± 0.0974` | `0.6973 ± 0.0371` | `0.0327 ± 0.0022` | `0.0000` |
+
+**Reading E7 accurately:**
+
+- **Unadjusted SID-level hit looks much better than collision-corrected item hit — and inverts capacity order:** `K=12` achieves a *higher* unadjusted `sid_hit@10` (`0.1753`) and `sid_ndcg@10` (`0.1021`) than `K=24` (`0.1060` and `0.0572`), while its collision-corrected `item_hit@10` (`0.0564`) and `item_ndcg@10` (`0.0262`) are *lower* than `K=24` (`0.0642` and `0.0315`). Heavy collisions at `K=12` (`77.21%` pre-suffix collision rate; `93.27%` of queries have a colliding target) inflate `sid_hit@10` by `3.16×` (`3.91×` on NDCG), versus `1.65×` (`1.82×` on NDCG) at `K=24`.
+- **Roughly a third of exact cosine signal survived quantization under this scorer:** `K=24` CCE `item_hit@10` (`0.0642`) cleared `train_popularity` (`0.0380`) but retained only `31.8%` of `exact_cosine` (`0.2020`), falsifying the preregistered `>= 50%` retention threshold (`0.1010`). Context-excluded `invalid@10` (`3.27%` at `K=24`, `0.53%` at `K=12`) reflects predicted SIDs whose catalog members all appeared in the query's basket context.
+- **Do not overgeneralize:** This measures one zero-parameter residual-centroid beam scorer over RK-Means codebooks on description-only embeddings for one retailer. It does **not** generalize to trained seq2seq or generative recommenders.
+
+### Prominent Limitations (Unchanged From `E7_PROTOCOL.md`)
+
+- **Zero-parameter scorer, not a trained seq2seq model:** The SID predictor is a zero-parameter telescoping residual-centroid beam search over RK-Means codebooks, not a learned autoregressive seq2seq model or trained generative recommender.
+- **Description-only embeddings:** Items are represented solely by modal train text descriptions via `all-MiniLM-L6-v2` (no collaborative filtering, co-occurrence training, price, quantity, or customer history).
+- **Single wholesale gift retailer corpus:** UCI Online Retail II reflects one UK online wholesale/gift retailer (2009–2011); results do not generalize across domains or catalogs.
+- **Hash-selected basket target:** Holding out one deterministically hashed item from a basket measures basket-completion similarity, not chronological next-item prediction.
+- **Small query cap (`500` queries):** Evaluation is capped at `500` held-out test invoices, limiting statistical precision for small differences.
+- **CCE uniform-credit assumption:** Fractional item credit under CCE assumes the target item is uniformly likely within its unordered effective collision group.
+- **No novelty & no general downstream claim:** CCE is due to Zhang et al. (`arXiv:2605.25330v2`, CIKM 2026); E7 makes no novelty claim and no general downstream recommendation quality claim.
+
 ## Next Steps
 
 1. Expand capacity and stability checks across additional corpora, embedding models, and larger seed counts before drawing any broader conclusions about `K` vs. `L` tradeoffs.
