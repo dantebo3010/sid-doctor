@@ -41,6 +41,14 @@ from .gates import (
     build_evaluate_gates,
     evaluate_gates,
 )
+from .lookup import (
+    DEFAULT_LOOKUP_LIMIT,
+    MAX_LOOKUP_LIMIT,
+    lookup_file,
+    parse_prefix_arg,
+    validate_lookup_limit,
+    validate_prefix_len,
+)
 from .repair import repair_sid_file
 from .report import (
     format_audit_json,
@@ -60,6 +68,8 @@ from .report import (
     format_evaluate_terminal,
     format_gates_terminal,
     format_json,
+    format_lookup_json,
+    format_lookup_terminal,
     format_markdown,
     format_plan_json,
     format_plan_terminal,
@@ -1428,6 +1438,81 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output machine-readable encode summary as JSON to stdout.",
     )
 
+    # `sid-doctor lookup`
+    lookup_cmd = subparsers.add_parser(
+        "lookup",
+        help=(
+            "Exact prefix lookup in a pre-computed semantic ID file by --prefix "
+            "or by --item."
+        ),
+        description=(
+            "Look up all catalog items matching an exact semantic ID prefix "
+            "(via --prefix) or sharing an item's prefix (via --item). Reports "
+            "exact counts, unique full codes, catalog share, and matched items "
+            "sorted lexicographically by item_id. Prefix sharing reflects discrete "
+            "code structure only (no semantic similarity or downstream quality claim)."
+        ),
+    )
+    lookup_cmd.add_argument(
+        "file",
+        type=str,
+        help="Path to semantic ID file (.json, .jsonl, .ndjson, .csv, 2-D integer .npy, or .npz with codes.npy).",
+    )
+    lookup_target = lookup_cmd.add_mutually_exclusive_group(required=True)
+    lookup_target.add_argument(
+        "--prefix",
+        type=str,
+        default=None,
+        metavar="C0,C1,...",
+        help=(
+            "Comma-separated non-negative integer prefix tokens (length 1..levels, "
+            "e.g. 0,1)."
+        ),
+    )
+    lookup_target.add_argument(
+        "--item",
+        type=str,
+        default=None,
+        metavar="ITEM_ID",
+        help="Catalog item ID whose prefix is queried (must exist in the SID file).",
+    )
+    lookup_cmd.add_argument(
+        "--prefix-len",
+        type=int,
+        default=None,
+        metavar="K",
+        help=(
+            "Prefix length K in [1, levels] for --item mode "
+            "(default: levels - 1 if levels >= 2 else 1; only valid with --item)."
+        ),
+    )
+    lookup_cmd.add_argument(
+        "--ids",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help=(
+            "Path to UTF-8 item IDs sidecar (plain text: one ID per line; or .json: "
+            "JSON list of strings) for positional SID inputs (.npy, .npz without "
+            "ids.npy, or list-of-codes .json). Rejects inputs that already carry explicit IDs."
+        ),
+    )
+    lookup_cmd.add_argument(
+        "--limit",
+        type=int,
+        default=DEFAULT_LOOKUP_LIMIT,
+        metavar="N",
+        help=(
+            f"Maximum number of matched items to display (1..{MAX_LOOKUP_LIMIT}, "
+            f"default: {DEFAULT_LOOKUP_LIMIT})."
+        ),
+    )
+    lookup_cmd.add_argument(
+        "--json",
+        action="store_true",
+        help="Output machine-readable lookup result as JSON to stdout.",
+    )
+
     return parser
 
 
@@ -1783,6 +1868,30 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(format_encode_json(encode_report))
             else:
                 print(format_encode_terminal(encode_report))
+            return 0
+
+        if args.command == "lookup":
+            validate_lookup_limit(args.limit)
+            parsed_prefix: tuple[int, ...] | None = None
+            if args.prefix is not None:
+                if args.prefix_len is not None:
+                    raise ValueError("--prefix-len is only valid with --item, not --prefix.")
+                parsed_prefix = parse_prefix_arg(args.prefix)
+            else:
+                if args.prefix_len is not None:
+                    validate_prefix_len(args.prefix_len)
+            lookup_rep = lookup_file(
+                args.file,
+                prefix=parsed_prefix,
+                item_id=args.item,
+                prefix_len=args.prefix_len,
+                ids_path=args.ids,
+                limit=args.limit,
+            )
+            if args.json:
+                print(format_lookup_json(lookup_rep))
+            else:
+                print(format_lookup_terminal(lookup_rep))
             return 0
 
         parser.error(f"Unknown command: {args.command}")

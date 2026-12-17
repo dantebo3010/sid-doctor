@@ -15,6 +15,7 @@ from .diagnostics import DiagnosticReport
 from .diff import DiffReport, INT_SCALAR_METRICS
 from .evaluate import EvaluationReport
 from .gates import GateEvaluation
+from .lookup import LookupReport, MAX_LOOKUP_LIMIT
 from .repair import RepairReport
 from .trie import TrieExportReport
 
@@ -1859,6 +1860,64 @@ def format_encode_terminal(report: EncodeReport) -> str:
 
 def format_encode_json(report: EncodeReport) -> str:
     """Serialize EncodeReport summary as JSON."""
+    return json.dumps(report.to_dict(), indent=2)
+
+
+def format_lookup_terminal(report: LookupReport) -> str:
+    """Render a concise terminal summary for `sid-doctor lookup`."""
+    lines: list[str] = []
+    lines.append("=" * 68)
+    lines.append("  sid-doctor  |  Semantic ID Prefix Lookup")
+    lines.append("=" * 68)
+    lines.append(
+        f"Source: {report.source} | Items: {report.n_items:,} | "
+        f"Levels: {report.levels} | Runtime: {report.runtime_ms:.1f} ms"
+    )
+    lines.append("")
+    lines.append("Lookup Summary")
+    lines.append("-" * 68)
+    lines.append(f"  Mode                        : {report.mode}")
+    if report.mode == "item" and report.query_item_id is not None:
+        lines.append(
+            f"  Query item                  : {report.query_item_id}  "
+            f"code={report.query_item_code}"
+        )
+    prefix_label = f"Prefix (len {report.prefix_len}/{report.levels})"
+    lines.append(f"  {prefix_label:<28}: {report.prefix}")
+    lines.append(
+        f"  {'Matching items':<28}: {report.total_matches:,} / {report.n_items:,} "
+        f"({report.catalog_share * 100.0:.2f}% of catalog)"
+    )
+    lines.append(f"  {'Unique full codes':<28}: {report.unique_full_codes:,}")
+    shown_label = f"Shown / Omitted (limit {report.limit:,})"
+    lines.append(
+        f"  {shown_label:<28}: "
+        f"{report.shown:,} shown, {report.omitted:,} omitted (sorted by item_id)"
+    )
+    lines.append("")
+    lines.append("Matching Items (sorted by item_id)")
+    lines.append("-" * 68)
+    if not report.matches:
+        lines.append("  (no items match this prefix)")
+    else:
+        id_width = min(max(len(m.item_id) for m in report.matches), 36)
+        for m in report.matches:
+            lines.append(f"  {m.item_id:<{id_width}}  {m.code}")
+        if report.omitted > 0:
+            lines.append(
+                f"  ... {report.omitted:,} more matching item(s) omitted "
+                f"(limit={report.limit:,}; max --limit is {MAX_LOOKUP_LIMIT:,})"
+            )
+    lines.append("")
+    lines.append("Notes & Caveats")
+    lines.append("-" * 68)
+    lines.append(f"  * {report.honesty_caveat}")
+    lines.append("=" * 68)
+    return "\n".join(lines)
+
+
+def format_lookup_json(report: LookupReport) -> str:
+    """Serialize LookupReport as JSON."""
     return json.dumps(report.to_dict(), indent=2)
 
 
