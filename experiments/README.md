@@ -357,11 +357,69 @@ Raw per-seed outputs, pairwise ARI tables, hashes, validation checks, runtimes, 
 
 ---
 
-## Preregistered Experiment E6 (Not Yet Run)
+## Preregistered Experiment E6
 
-- **Protocol:** [`E6_PROTOCOL.md`](E6_PROTOCOL.md) — **preregistered, not run** (no experiment executed, no outcome metrics generated).
-- **Design Verdict:** `GO` (CPU-small proxy-retrieval instrumentation check). Rejects circular/ill-posed utterance-level CLINC150 retrieval designs in favor of a non-leaky `train`-derived `N = 150` intent-prototype catalog evaluated on `4,500` held-out `test` utterances (`val` unused, `oos_*` excluded) using `sid-doctor`'s `RKMeansTokenizer`, `PrefixTrie`, `decode.py`, and `evaluate.py` (CCE).
-- **Scope:** Tests whether CCE `ndcg_inflation_ratio@10` of a zero-parameter stdlib residual-centroid beam-search predictor tracks catalog pre-suffix collision rate across `L = 3, K in {2, 3, 4, 6, 8}` (`5` seeds `0..4`) against `rkmeans_unconstrained`, `random_constrained`, and `majority_bucket` baselines. Not a trained seq2seq retriever, hashed TF-IDF (not neural embeddings), no novelty claim (CCE is Zhang et al., `arXiv:2605.25330v2`, CIKM 2026), and no downstream retrieval quality claim.
+### Research Question
+
+On held-out CLINC150 `test` queries (`4,500` utterances) against a `train`-built 150-intent prototype catalog, does a stdlib-only, CPU-small residual-centroid SID predictor exhibit Collision-Corrected Evaluation (CCE) item-level vs. SID-level metric inflation (`ndcg_inflation_ratio@10`) that monotonically tracks catalog pre-suffix collision rate across a preregistered codebook-capacity sweep?
+
+### Fixed Protocol & Provenance
+
+- **Protocol:** [`E6_PROTOCOL.md`](E6_PROTOCOL.md) (preregistered prior to any E6 code or execution; run once to completion with zero design, threshold, seed, capacity, beam, cutoff, or stopping-rule changes).
+- **Dataset:** CLINC150 (`data_full.json`, Larson et al., 2019; CC BY 3.0), loaded strictly offline from `.cache/clinc150/data_full.json` and verified before tokenization (`2,495,390` bytes, SHA-256 `36923c3705a59e08fe9c3883d8bc2dd966ef93e22cb78ac41171782a698d56e0`).
+  - `train` (`15,000` utterances, `150` intents × `100`): smooth corpus IDF (`31,263` terms, word unigrams + bigrams) and `dim = 64` `blake2b` signed hashed TF-IDF vectors, aggregated into `N = 150` unit-L2-normalized intent prototypes (`intent:<name>`).
+  - `test` (`4,500` utterances, `150` intents × `30`): held-out evaluation queries embedded strictly with `train`-frozen IDF (`3` all-OOV queries mapped to `[0.0] * 64`).
+  - `val` (`3,000`) and `oos_*` (`1,200`) untouched/excluded.
+- **Sweep, Predictor & Baselines:** Fixed `L = 3`, `K in {2, 3, 4, 6, 8}`, `max_iter = 20`, seeds `0..4`, zero-parameter telescoping residual-centroid scorer (`||r_l||_2^2 - ||r_l - C_l[c]||_2^2`), `beam_width = 16`, `num_results = 10`, evaluated via `sid_doctor.evaluate.evaluate_predictions(..., ks=[1, 5, 10])` (primary cutoff `K_eval = 10`):
+  1. `rkmeans_constrained` (primary): `RKMeansTokenizer` + `constrained_beam_search`.
+  2. `rkmeans_unconstrained`: identical codebooks/scorer + `unconstrained_beam_search`.
+  3. `random_constrained`: `RandomCodeTokenizer` + sequential empirical residual centroids from `train` prototypes + `constrained_beam_search`.
+  4. `majority_bucket`: query-blind top-10 `RKMeansTokenizer` SIDs ranked by descending `train` collision-group size.
+- **Protocol Resolutions (documented literally):**
+  - `random_constrained` empirical centroids are computed sequentially across levels `l = 0..L-1` (mean of current `train`-catalog residuals assigned token `c`, or `[0.0] * 64` if unused, then subtracted before `l + 1`).
+  - Spearman rank correlation uses standard average-rank tie handling and Pearson correlation of rank vectors (`null` if zero variance).
+  - Per-`(method, K)` summaries use sample std (`ddof = 1`); inflation ratio summaries are `null` if any seed is undefined.
+
+### Reproduction Command
+
+```bash
+PYTHONPATH=src python3 experiments/run_e6.py --offline --output experiments/results/e6_clinc150_proxy.json
+```
+
+Raw per-`(method, K, seed)` metrics, aggregates, Spearman correlations, provenance, stage runtimes, and verdict are recorded in [`results/e6_clinc150_proxy.json`](results/e6_clinc150_proxy.json).
+
+### Measured Results (CLINC150 `train` prototypes -> `test` queries, `N=150`, `4,500` queries, 5 seeds)
+
+*This-machine measured CPU wall-clock runtime from JSON: **`258.35 s`** (`258,348.71 ms`: embed `0.64 s`, tokenize `2.26 s`, decode `248.73 s`, evaluate `6.68 s`; well below the `1,200 s` stopping cap). Decoder-invariant check passed (`0.0000` invalid and duplicate rates on all constrained runs).*
+
+**Preregistered Hypothesis Verdict: `SUPPORTED`**
+
+- **Conjunct 1** (`K = 8` `rkmeans_constrained` mean `item_hit@10 >= 0.25` **AND** `>= majority_bucket + 0.15`): **True** — `0.4560` vs. `0.0667` (`+0.3893` margin).
+- **Conjunct 2** (all `25/25` seed×capacity `ndcg_inflation_ratio@10` defined **AND** Spearman `rho >= 0.90` between per-`K` mean `pre_suffix_collision_rate` and mean `ndcg_inflation_ratio@10`): **True** — `25/25` defined, Spearman `rho = 1.0000`.
+- **Conjunct 3** (mean `ndcg_inflation_ratio@10` at `K = 2` minus `K = 8` `>= 1.50`): **True** — `8.3916 - 1.1617 = 7.2299`.
+
+#### Primary Method: `rkmeans_constrained` at `K_eval = 10` (Mean ± Std across seeds `0..4`, Spearman `rho = 1.0000`)
+
+| `K` (`K^3`) | Unique SIDs | Pre-Suffix Collision | `sid_hit@10` | `item_hit@10` | `sid_ndcg@10` | `item_ndcg@10` | `ndcg_inflation@10` | `invalid@10` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `2` (`8`) | `8.0` | `0.9467 ± 0.0000` | `1.0000 ± 0.0000` | `0.1713 ± 0.0092` | `0.6527 ± 0.0060` | `0.0779 ± 0.0041` | `8.3916 ± 0.3907` | `0.0000` |
+| `3` (`27`) | `26.4` | `0.8240 ± 0.0089` | `0.7746 ± 0.0289` | `0.2776 ± 0.0140` | `0.4580 ± 0.0159` | `0.1337 ± 0.0059` | `3.4355 ± 0.2812` | `0.0000` |
+| `4` (`64`) | `55.4` | `0.6307 ± 0.0180` | `0.5947 ± 0.0243` | `0.3396 ± 0.0050` | `0.3468 ± 0.0174` | `0.1746 ± 0.0029` | `1.9855 ± 0.0936` | `0.0000` |
+| `6` (`216`) | `98.6` | `0.3427 ± 0.0229` | `0.5129 ± 0.0103` | `0.4131 ± 0.0098` | `0.3036 ± 0.0063` | `0.2316 ± 0.0070` | `1.3119 ± 0.0467` | `0.0000` |
+| `8` (`512`) | `119.0` | `0.2067 ± 0.0279` | `0.5090 ± 0.0094` | `0.4560 ± 0.0041` | `0.3106 ± 0.0066` | `0.2674 ± 0.0027` | `1.1617 ± 0.0318` | `0.0000` |
+
+#### Baselines at `K_eval = 10` (Mean across seeds `0..4`; all methods Spearman `rho = 1.0000`)
+
+| Method | `K=2` `item_hit` / `ndcg_infl` | `K=4` `item_hit` / `ndcg_infl` | `K=6` `item_hit` / `ndcg_infl` | `K=8` `item_hit` / `ndcg_infl` | `K=8` `invalid@10` |
+| --- | --- | --- | --- | --- | --- |
+| `rkmeans_constrained` | `0.1713` / `8.3916` | `0.3396` / `1.9855` | `0.4131` / `1.3119` | `0.4560` / `1.1617` | `0.0000` |
+| `rkmeans_unconstrained` | `0.1713` / `8.3916` | `0.3395` / `1.8787` | `0.3727` / `1.0419` | `0.3243` / `0.8547` | `0.6192` |
+| `random_constrained` | `0.1043` / `11.8134` | `0.1760` / `2.1731` | `0.2347` / `1.2934` | `0.2785` / `1.1005` | `0.0000` |
+| `majority_bucket` | `0.0667` / `18.0998` | `0.0667` / `5.8036` | `0.0667` / `3.4153` | `0.0667` / `2.9037` | `0.0000` |
+
+**Reading E6 accurately:** Across `K = 2 -> 8`, `rkmeans_constrained` `sid_ndcg@10` *falls* (`0.6527 -> 0.3106`) while collision-corrected `item_ndcg@10` *rises* (`0.0779 -> 0.2674`), illustrating why unadjusted SID-level metrics invert capacity rankings under heavy collisions. For `rkmeans_unconstrained`, invalid prediction rate climbs to `61.92%` at `K = 8`, pulling `item_hit@10` down from `0.4560` to `0.3243`; because invalid SIDs occupy SID ranks while contributing `0` expanded items in CCE, `sid_ndcg@10` (`0.1876`) falls below `item_ndcg@10` (`0.2195`, ratio `0.8547`).
+
+- **E6 Limitations (unchanged from `E6_PROTOCOL.md`):** Hashed TF-IDF (`dim = 64`), not neural embeddings; zero-parameter residual-centroid beam search, not a trained seq2seq retriever; small supervised proxy catalog (`N = 150` CLINC150 `train` intent centroids); single corpus and geometry (`L = 3`); no novelty claim (CCE is Zhang et al., `arXiv:2605.25330v2`, CIKM 2026); and no downstream retrieval quality claim.
 
 ## Next Steps
 
