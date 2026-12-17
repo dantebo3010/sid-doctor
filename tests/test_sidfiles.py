@@ -1523,5 +1523,150 @@ class TestDelimitedStreamingValidation(unittest.TestCase):
             )
 
 
+class TestJsonlStreamingValidation(unittest.TestCase):
+    def _write(self, tmp: str, name: str, content: str) -> Path:
+        p = Path(tmp) / name
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def test_key_aliases_precedence_numeric_ids_and_gzip_parity(self) -> None:
+        body = (
+            "\n"
+            '{"id": "a", "item_id": "ignored", "sid": [0, 1, 2], "code": "9-9-9"}\n'
+            "   \n"
+            '{"item_id": " b ", "semantic_id": "3-4-5"}\n'
+            '{"id": 42, "code": ["6", "7", "8"]}\n'
+            '{"item_id": "d", "codes": [9, 10, 11]}\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p_jsonl = self._write(tmp, "aliases.jsonl", body)
+            p_ndjson = self._write(tmp, "aliases.ndjson", body)
+            p_gz = Path(tmp) / "aliases.jsonl.gz"
+            p_gz.write_bytes(gzip.compress(body.encode("utf-8")))
+
+            for path in (p_jsonl, p_ndjson, p_gz):
+                with self.subTest(path=path.name):
+                    cat = load_sids(path)
+                    self.assertEqual(cat.item_ids, ["a", " b ", "42", "d"])
+                    self.assertEqual(
+                        cat.codes,
+                        [(0, 1, 2), (3, 4, 5), (6, 7, 8), (9, 10, 11)],
+                    )
+                    self.assertTrue(cat.has_explicit_ids)
+
+    def test_exact_error_messages_and_line_contexts(self) -> None:
+        cases = [
+            (
+                "invalid_json.jsonl",
+                '\n{"id": "a", "sid": [0, 1]}\n{bad json}\n',
+                "Invalid JSON in 'invalid_json.jsonl' at line 3:",
+            ),
+            (
+                "trailing_data.jsonl",
+                '{"id": "a", "sid": [0, 1]} {"id": "b", "sid": [2, 3]}\n',
+                "Invalid JSON in 'trailing_data.jsonl' at line 1: Extra data.",
+            ),
+            (
+                "utf8_bom.jsonl",
+                '\ufeff{"id": "a", "sid": [0, 1]}\n',
+                "Invalid JSON in 'utf8_bom.jsonl' at line 1: Unexpected UTF-8 BOM",
+            ),
+            (
+                "non_object.jsonl",
+                '\n[0, 1, 2]\n',
+                "Expected JSON object with item ID and semantic ID, got list (line 2).",
+            ),
+            (
+                "missing_id_key.jsonl",
+                '\n{"sid": [0, 1]}\n',
+                "Missing item ID key (expected one of ('id', 'item_id')) (line 2).",
+            ),
+            (
+                "missing_code_key.jsonl",
+                '\n{"id": "a"}\n',
+                "Missing semantic ID key (expected one of ('sid', 'semantic_id', 'code', 'codes')) (line 2).",
+            ),
+            (
+                "bool_id.jsonl",
+                '{"id": true, "sid": [0, 1]}\n',
+                "Invalid item ID True (line 1).",
+            ),
+            (
+                "null_id.jsonl",
+                '{"id": null, "sid": [0, 1]}\n',
+                "Invalid item ID None (line 1).",
+            ),
+            (
+                "empty_id.jsonl",
+                '\n{"id": "   ", "sid": [0, 1]}\n',
+                "Empty item ID (line 2).",
+            ),
+            (
+                "empty_code_list.jsonl",
+                '{"id": "a", "sid": []}\n',
+                "Semantic ID must have at least 1 level (line 1, item 'a').",
+            ),
+            (
+                "bool_token.jsonl",
+                '\n{"id": "a", "sid": [0, true, 2]}\n',
+                "Boolean token True is not a valid integer (line 2, item 'a', level 1).",
+            ),
+            (
+                "neg_token.jsonl",
+                '\n{"id": "a", "sid": [0, -3, 2]}\n',
+                "Negative token -3 is not allowed (line 2, item 'a', level 1).",
+            ),
+            (
+                "float_token.jsonl",
+                '{"id": "a", "sid": [0, 1.5]}\n',
+                "Non-integer token 1.5 (type float) in semantic ID (line 1, item 'a', level 1).",
+            ),
+            (
+                "bad_code_type.jsonl",
+                '{"id": "a", "sid": 123}\n',
+                "Semantic ID must be a list of integers or a delimited string, got int (line 1, item 'a').",
+            ),
+            (
+                "dup_after_blank.jsonl",
+                '{"id": "a", "sid": [0, 1]}\n\n{"id": "b", "sid": [2, 3]}\n{"id": "a", "sid": [4, 5]}\n',
+                "Duplicate item ID 'a' at line 4 (first seen at line 1).",
+            ),
+            (
+                "ragged_after_blank.jsonl",
+                '{"id": "a", "sid": [0, 1, 2]}\n\n{"id": "b", "sid": [3, 4]}\n',
+                "Ragged semantic ID for item 'b' at line 3: got 2 levels, expected 3.",
+            ),
+            (
+                "dup_before_ragged_precedence.jsonl",
+                '{"id": "a", "sid": [0, 1]}\n{"id": "a", "sid": [0, 1, 2]}\n',
+                "Duplicate item ID 'a' at line 2 (first seen at line 1).",
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, body, expected_msg in cases:
+                with self.subTest(case=name):
+                    p = self._write(tmp, name, body)
+                    with self.assertRaises(ValueError) as ctx:
+                        load_sids(p)
+                    self.assertIn(expected_msg, str(ctx.exception))
+
+    def test_jsonl_max_sid_items_cap_takes_precedence(self) -> None:
+        body = (
+            '{"id": "a", "sid": [0, 1]}\n'
+            '{"id": "b", "sid": [0, 2]}\n'
+            '{"id": "c", "sid": [1, 0, 9]}\n'
+            '{"id": "d", "sid": [1, 1]}\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._write(tmp, "four.jsonl", body)
+            with mock.patch.object(sidfiles, "MAX_SID_ITEMS", 3):
+                with self.assertRaises(ValueError) as ctx:
+                    load_sids(p)
+                self.assertEqual(
+                    str(ctx.exception),
+                    "SID file 'jsonl:four.jsonl' has 4 items, exceeding safety cap MAX_SID_ITEMS=3.",
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

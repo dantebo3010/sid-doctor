@@ -92,4 +92,26 @@ Measured during the optimization pass on `Python 3.12.3`, `Linux-7.0.0-57-generi
 | `500,000` | `10,339,618` | `3.5921` | `0.6843` | `5.25x` |
 | `1,000,000` | `20,790,409` | `7.5126` | `1.3633` | `5.51x` |
 
+## JSONL Load Profiling & Optimization Note (Single-Machine Synthetic)
+
+Profiling `sid_doctor.sidfiles.load_sids` with `cProfile` on temporary synthetic JSONL catalogs (`{"id": "item_<i>", "sid": [c0, c1, c2]}`, `L=3, K=128, active_K=120, skew_exponent=1.35, seed=42`, same token distribution as `benchmarks/audit_scaling.py`, generated in a temporary directory and never committed) showed that at `500,000` rows, `json.loads` accounted for only `~28.6%` of profiled cumulative time (`19,505,271` total function calls), while per-record Python validation overhead dominated:
+
+1. `_extract_object_record` (`~52.6%` of profiled cumulative time): `1,000,000` `next()` + generator expressions for `ID_KEYS`/`CODE_KEYS` lookup, `500,000` `_extract_item_id` calls, and `500,000` `parse_code` calls.
+2. Per-token `_parse_non_negative_int` calls inside a generator expression (`1,500,000` calls, `5,000,003` `isinstance()` calls, and eagerly formatted `f"line {line_no}, item {item_id!r}, level {idx}"` strings unused on valid rows).
+3. Per-line `json.loads` wrapper overhead (regex whitespace matching in `JSONDecoder.decode` on already-`.strip()`ped lines) and allocating `500,000` `"line N"` context strings for `_validate_catalog`.
+
+**Stdlib optimization applied (`src/sid_doctor/sidfiles.py`):** `_parse_jsonl_stream` now binds `json.JSONDecoder().raw_decode` directly on stripped lines (falling back to `json.loads` on any decode error or trailing data so `JSONDecodeError` messages—including UTF-8 BOM and extra-data errors—remain identical), checks `ID_KEYS`/`CODE_KEYS` in exact precedence order without per-line generator expressions, validates non-empty lists of non-negative `int` tokens directly via `type(tok) is int and tok >= 0` (excluding `bool`, falling back to `parse_code` for strings or any invalid token with identical error messages and line/item/level contexts), and uses a C-level `set(item_ids)` fast path with tracked `has_ragged` for post-loop validation (falling back to the exact line-ordered duplicate-then-ragged scan on any violation). All validation rules, `MAX_SID_ITEMS`/`MAX_GZIP_DECOMPRESSED_BYTES` caps, key aliases, error messages/line contexts, and `.jsonl`/`.ndjson`/`.jsonl.gz`/`.ndjson.gz` behavior are preserved unchanged.
+
+**Before/after comparison (`load_sids` on temporary synthetic JSONL, single-machine synthetic, CPU-only, pure Python):**
+
+Measured on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x86_64`, `cpu_count=4`), median of `3` timed repeats with `gc.collect()` between repeats (temporary files only; wall-clock timings vary across machines and CPU load):
+
+| `n` | JSONL Size (bytes) | Before Median (s) | After Median (s) | Speedup | Same-Run CSV Median (s) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| `100,000` | `4,178,941` | `0.6416` | `0.2016` | `3.18x` | `0.1224` |
+| `500,000` | `21,339,606` | `3.3025` | `1.0280` | `3.21x` | `0.6322` |
+
+After optimization, profiled function calls at `n = 500,000` dropped from `19,505,271` to `4,005,272`. On these synthetic `L=3` catalogs, CSV remains `~1.6x` faster to load (`0.6322 s` vs. `1.0280 s` at `500,000` items) and roughly half the uncompressed byte size (`10.3 MB` vs. `21.3 MB`), so CSV is still preferable for large pre-computed SID catalogs when both formats are convenient.
+
+
 

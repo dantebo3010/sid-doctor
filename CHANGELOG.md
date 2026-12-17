@@ -9,6 +9,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Optimized JSONL/NDJSON semantic-ID loading (`src/sid_doctor/sidfiles.py`, `tests/test_sidfiles.py`, `benchmarks/README.md`)**:
+  - Profiled `load_sids` on temporary synthetic JSONL catalogs (`cProfile`, `L=3, K=128, active_K=120, skew_exponent=1.35, seed=42`) and optimized `_parse_jsonl_stream` using stdlib only: binds `json.JSONDecoder().raw_decode` directly on stripped lines (falling back to `json.loads` on any error or trailing data so `JSONDecodeError` messages including UTF-8 BOM and extra-data errors remain identical), checks `ID_KEYS`/`CODE_KEYS` in exact precedence order without per-line generator expressions, validates non-empty lists of non-negative `int` tokens directly via `type(tok) is int and tok >= 0` (excluding `bool`, falling back to `parse_code` on strings or invalid tokens), and uses a C-level `set(item_ids)` + `has_ragged` fast path while preserving all validation, caps, error messages/line contexts, key aliases, and `.jsonl`/`.ndjson`/`.jsonl.gz`/`.ndjson.gz` behavior.
+  - Measured on single-machine synthetic JSONL (`L=3, K=128`, median of `3` repeats, Python `3.12.3` on Linux `x86_64`): `100,000` rows `0.6416 s -> 0.2016 s` (`3.18x`), `500,000` rows `3.3025 s -> 1.0280 s` (`3.21x`), with profiled calls at `500k` reduced from `19.5M` to `4.0M`; added regression tests in `tests/test_sidfiles.py` and recorded findings in `benchmarks/README.md`.
+
 - **Post-optimization audit scaling benchmark rerun (`benchmarks/results/audit_scaling.json`, `benchmarks/README.md`)**:
   - Reran `benchmarks/audit_scaling.py` unchanged after the delimited-loader optimization on the same single-machine CPU-only Linux `x86_64` environment (`Python 3.12.3`, synthetic CSVs, median of `3` repeats): CSV load / audit medians updated to `0.0120 s` / `0.0130 s` (`10k`), `0.1217 s` / `0.1422 s` (`100k`), `0.6213 s` / `0.7539 s` (`500k`), and `1.4275 s` / `1.6492 s` (`1M`), with `benchmarks/README.md` distinguishing the earlier pre-optimization baseline and before/after microbenchmark from this rerun.
 

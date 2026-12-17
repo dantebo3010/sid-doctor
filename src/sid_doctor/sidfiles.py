@@ -375,33 +375,121 @@ def _load_json_gz(path: Path) -> SidCatalog:
 
 
 def _parse_jsonl_stream(stream: TextIO, *, filename: str, source: str) -> SidCatalog:
+    raw_decode = json.JSONDecoder().raw_decode
+    loads = json.loads
     item_ids: list[str] = []
     codes: list[tuple[int, ...]] = []
-    contexts: list[str] = []
+    row_lines: list[int] = []
+    append_id = item_ids.append
+    append_code = codes.append
+    append_line = row_lines.append
+    _int = int
+    _str = str
+    _list = list
+    _dict = dict
+    _tuple = tuple
+    expected_levels = -1
+    has_ragged = False
 
     for line_no, raw_line in enumerate(stream, start=1):
         stripped = raw_line.strip()
         if not stripped:
             continue
-        ctx = f"line {line_no}"
         try:
-            obj = json.loads(stripped)
-        except json.JSONDecodeError as exc:
-            raise ValueError(
-                f"Invalid JSON in '{filename}' at {ctx}: {exc.msg}."
-            ) from exc
-        item_id, code = _extract_object_record(obj, context=ctx)
-        item_ids.append(item_id)
-        codes.append(code)
-        contexts.append(ctx)
+            obj, end = raw_decode(stripped, 0)
+        except json.JSONDecodeError:
+            try:
+                obj = loads(stripped)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    f"Invalid JSON in '{filename}' at line {line_no}: {exc.msg}."
+                ) from exc
+        else:
+            if end != len(stripped):
+                try:
+                    obj = loads(stripped)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        f"Invalid JSON in '{filename}' at line {line_no}: {exc.msg}."
+                    ) from exc
+
+        if type(obj) is _dict:
+            if "id" in obj:
+                raw_id = obj["id"]
+            elif "item_id" in obj:
+                raw_id = obj["item_id"]
+            else:
+                raise ValueError(
+                    f"Missing item ID key (expected one of {ID_KEYS}) (line {line_no})."
+                )
+
+            if "sid" in obj:
+                raw_code = obj["sid"]
+            elif "semantic_id" in obj:
+                raw_code = obj["semantic_id"]
+            elif "code" in obj:
+                raw_code = obj["code"]
+            elif "codes" in obj:
+                raw_code = obj["codes"]
+            else:
+                raise ValueError(
+                    f"Missing semantic ID key (expected one of {CODE_KEYS}) (line {line_no})."
+                )
+
+            if type(raw_id) is _str and raw_id and not raw_id.isspace():
+                item_id = raw_id
+            else:
+                item_id = _extract_item_id(raw_id, context=f"line {line_no}")
+
+            if type(raw_code) is _list and raw_code:
+                for tok in raw_code:
+                    if type(tok) is not _int or tok < 0:
+                        code = parse_code(
+                            raw_code, context=f"line {line_no}, item {item_id!r}"
+                        )
+                        break
+                else:
+                    code = _tuple(raw_code)
+            else:
+                code = parse_code(
+                    raw_code, context=f"line {line_no}, item {item_id!r}"
+                )
+        else:
+            item_id, code = _extract_object_record(obj, context=f"line {line_no}")
+
+        code_len = len(code)
+        if expected_levels == -1:
+            expected_levels = code_len
+        elif code_len != expected_levels:
+            has_ragged = True
+
+        append_id(item_id)
+        append_code(code)
+        append_line(line_no)
 
     if not codes:
         raise ValueError(f"JSONL file '{filename}' is empty.")
+    if len(codes) > MAX_SID_ITEMS:
+        raise ValueError(
+            f"SID file '{source}' has {len(codes)} items, exceeding safety cap MAX_SID_ITEMS={MAX_SID_ITEMS}."
+        )
+    if has_ragged or len(set(item_ids)) != len(item_ids):
+        seen: dict[str, int] = {}
+        for item_id, code, line_no in zip(item_ids, codes, row_lines):
+            if item_id in seen:
+                raise ValueError(
+                    f"Duplicate item ID {item_id!r} at line {line_no} (first seen at line {seen[item_id]})."
+                )
+            seen[item_id] = line_no
+            if len(code) != expected_levels:
+                raise ValueError(
+                    f"Ragged semantic ID for item {item_id!r} at line {line_no}: "
+                    f"got {len(code)} levels, expected {expected_levels}."
+                )
 
-    return _validate_catalog(
-        item_ids,
-        codes,
-        contexts,
+    return SidCatalog(
+        item_ids=item_ids,
+        codes=codes,
         source=source,
         has_explicit_ids=True,
     )
