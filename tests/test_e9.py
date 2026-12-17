@@ -14,6 +14,7 @@ import math
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from sid_doctor.data import Dataset
@@ -36,6 +37,10 @@ def _load_module(name: str, rel_path: str):
 
 def _load_run_e9_module():
     return _load_module("run_e9_script", "experiments/run_e9.py")
+
+
+def _load_make_e9_svg_module():
+    return _load_module("make_e9_svg_script", "experiments/make_e9_svg.py")
 
 
 def _load_run_e8_module():
@@ -746,6 +751,221 @@ class TestE9HybridMathAbortsAndEndToEnd(unittest.TestCase):
             self.assertEqual(decoded["bug_fix_log"], [])
             self.assertNotIn("SYNINV000", encoded)
             self.assertNotIn("9000000A", encoded)
+
+
+class TestE9VisualAndDocsConsistency(unittest.TestCase):
+    def test_make_e9_svg_regenerates_valid_xml_from_json(self) -> None:
+        make_e9_svg = _load_make_e9_svg_module()
+        repo_root = Path(__file__).resolve().parent.parent
+        json_path = repo_root / "experiments" / "results" / "e9_online_retail_ii_hybrid.json"
+        committed_svg_path = repo_root / "examples" / "e9-hybrid-retail.svg"
+        self.assertTrue(json_path.exists())
+        self.assertTrue(committed_svg_path.exists())
+
+        data = json.loads(json_path.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            out_a = Path(tmp) / "e9_a.svg"
+            out_b = Path(tmp) / "e9_b.svg"
+            stdout_buf = io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf):
+                rc_a = make_e9_svg.main(["--input", str(json_path), "--output", str(out_a)])
+                rc_b = make_e9_svg.main(["--input", str(json_path), "--output", str(out_b)])
+            self.assertEqual(rc_a, 0)
+            self.assertEqual(rc_b, 0)
+
+            svg_a = out_a.read_text(encoding="utf-8")
+            svg_b = out_b.read_text(encoding="utf-8")
+            self.assertEqual(svg_a, svg_b)
+            self.assertEqual(svg_a, committed_svg_path.read_text(encoding="utf-8"))
+
+            root = ET.fromstring(svg_a)
+            ns = "{http://www.w3.org/2000/svg}"
+            self.assertEqual(root.tag, f"{ns}svg")
+            self.assertEqual(root.attrib.get("role"), "img")
+            self.assertEqual(root.attrib.get("aria-labelledby"), "e9-title e9-desc")
+            title_el = root.find(f"{ns}title")
+            desc_el = root.find(f"{ns}desc")
+            self.assertIsNotNone(title_el)
+            self.assertIsNotNone(desc_el)
+            self.assertTrue(bool(title_el.text and title_el.text.strip()))
+            self.assertTrue(bool(desc_el.text and desc_el.text.strip()))
+
+            lower_svg = svg_a.lower()
+            self.assertNotIn("<script", lower_svg)
+            self.assertNotIn("<image", lower_svg)
+            self.assertNotIn("https://", lower_svg)
+            self.assertNotIn("@import", lower_svg)
+
+            hyp = data["hypothesis"]
+            e9_rk = data["methods"]["hybrid_rkmeans_constrained"]["aggregates"]
+            e9_k24_10 = e9_rk["24"]["per_k"]["10"]
+            e9_k12_10 = e9_rk["12"]["per_k"]["10"]
+            reused = data["reused_single_signal_baselines"]
+            e8_rk = reused["e8_collab"]["collab_rkmeans_constrained"]["aggregates"]
+            e8_k24_10 = e8_rk["24"]["per_k"]["10"]
+            e8_k12_10 = e8_rk["12"]["per_k"]["10"]
+            e7_rk = reused["e7_text"]["rkmeans_constrained"]["aggregates"]
+            e7_k24_10 = e7_rk["24"]["per_k"]["10"]
+            e7_k12_10 = e7_rk["12"]["per_k"]["10"]
+            e7_pop_10 = reused["e7_text"]["train_popularity"]["per_k"]["10"]
+
+            expected_svg_snippets = [
+                str(hyp["verdict"]).upper(),
+                f"{hyp['H_hybrid_exact']:.4f}",
+                f"{hyp['H_best_single_exact']:.4f}",
+                f"{hyp['H_hybrid_rk24']:.4f}",
+                f"{hyp['H_best_single_rk24']:.4f}",
+                f"{e7_pop_10['item_hit']:.4f}",
+                f"{e9_k24_10['item_hit']['mean']:.4f} ± {e9_k24_10['item_hit']['std']:.4f}",
+                f"{e9_k12_10['item_hit']['mean']:.4f} ± {e9_k12_10['item_hit']['std']:.4f}",
+                f"{e8_k24_10['item_hit']['mean']:.4f} ± {e8_k24_10['item_hit']['std']:.4f}",
+                f"{e8_k12_10['item_hit']['mean']:.4f} ± {e8_k12_10['item_hit']['std']:.4f}",
+                f"{e7_k24_10['item_hit']['mean']:.4f} ± {e7_k24_10['item_hit']['std']:.4f}",
+                f"{e7_k12_10['item_hit']['mean']:.4f} ± {e7_k12_10['item_hit']['std']:.4f}",
+                f"SID: {e9_k24_10['sid_hit']['mean']:.4f}",
+                f"SID: {e9_k12_10['sid_hit']['mean']:.4f}",
+                f"SID: {e8_k24_10['sid_hit']['mean']:.4f}",
+                f"SID: {e8_k12_10['sid_hit']['mean']:.4f}",
+                f"SID: {e7_k24_10['sid_hit']['mean']:.4f}",
+                f"SID: {e7_k12_10['sid_hit']['mean']:.4f}",
+                f"{hyp['descriptive_retention_ratio_vs_hybrid_exact'] * 100:.1f}%",
+                "Zero-parameter scorer (not seq2seq)",
+                "384d+128d=512d",
+                "1 UK wholesale corpus",
+                f"{data['cleaning_and_split']['n_queries_selected']} queries",
+                "UCI Online Retail II (CC BY 4.0)",
+                "Zhang et al.",
+                "arXiv:2605.25330v2",
+            ]
+            for snippet in expected_svg_snippets:
+                with self.subTest(svg_snippet=snippet):
+                    self.assertIn(snippet, svg_a)
+
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf):
+                rc_missing = make_e9_svg.main(
+                    ["--input", str(Path(tmp) / "missing.json"), "--output", str(out_a)]
+                )
+            self.assertEqual(rc_missing, 1)
+
+    def test_docs_e9_numbers_match_results_json(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        data = json.loads(
+            (repo_root / "experiments" / "results" / "e9_online_retail_ii_hybrid.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        readme_text = (repo_root / "README.md").read_text(encoding="utf-8")
+        exp_readme_text = (repo_root / "experiments" / "README.md").read_text(encoding="utf-8")
+
+        hyp = data["hypothesis"]
+        cs = data["cleaning_and_split"]
+        e9_exact_10 = data["methods"]["hybrid_exact_cosine"]["per_k"]["10"]
+        e9_exact_5 = data["methods"]["hybrid_exact_cosine"]["per_k"]["5"]
+        e9_rk = data["methods"]["hybrid_rkmeans_constrained"]["aggregates"]
+        e9_k24_10 = e9_rk["24"]["per_k"]["10"]
+        e9_k12_10 = e9_rk["12"]["per_k"]["10"]
+        e9_k24_5 = e9_rk["24"]["per_k"]["5"]
+        e9_k12_5 = e9_rk["12"]["per_k"]["5"]
+        e9_k24_diag = e9_rk["24"]["diagnostics"]
+        e9_k12_diag = e9_rk["12"]["diagnostics"]
+        reused = data["reused_single_signal_baselines"]
+        e7_exact_10 = reused["e7_text"]["exact_cosine"]["per_k"]["10"]
+        e8_exact_10 = reused["e8_collab"]["collab_exact_cosine"]["per_k"]["10"]
+        e8_k24_10 = reused["e8_collab"]["collab_rkmeans_constrained"]["aggregates"]["24"]["per_k"][
+            "10"
+        ]
+
+        readme_snippets = [
+            str(hyp["verdict"]).upper(),
+            f"{hyp['H_hybrid_exact']:.4f}",
+            f"{hyp['H_best_single_exact']:.4f}",
+            f"{hyp['H_hybrid_rk24']:.4f}",
+            f"{hyp['H_best_single_rk24']:.4f}",
+            f"{e9_k12_10['item_hit']['mean']:.4f}",
+            f"{e9_k12_10['sid_hit']['mean']:.4f}",
+            f"{e9_k24_10['sid_hit']['mean']:.4f}",
+            f"{hyp['descriptive_retention_ratio_vs_hybrid_exact'] * 100:.1f}%",
+            "experiments/E9_PROTOCOL.md",
+            "experiments/results/e9_online_retail_ii_hybrid.json",
+            "examples/e9-hybrid-retail.svg",
+            "#sec-e9",
+        ]
+        for snippet in readme_snippets:
+            with self.subTest(readme_snippet=snippet):
+                self.assertIn(snippet, readme_text)
+
+        exp_snippets = [
+            "## Preregistered Experiment E9",
+            str(hyp["verdict"]).upper(),
+            f"{cs['train_invoices_in_incidence']:,}",
+            f"N_catalog = {cs['n_catalog']:,}",
+            f"`{e9_exact_10['item_hit']:.4f}`",
+            f"`{e9_exact_10['item_ndcg']:.4f}`",
+            f"`{e9_exact_5['item_hit']:.4f}`",
+            f"`{e9_exact_5['item_ndcg']:.4f}`",
+            f"`{e7_exact_10['item_hit']:.4f}`",
+            f"`{e8_exact_10['item_hit']:.4f}`",
+            f"`{e9_k24_10['item_hit']['mean']:.4f} ± {e9_k24_10['item_hit']['std']:.4f}`",
+            f"`{e9_k24_10['sid_hit']['mean']:.4f} ± {e9_k24_10['sid_hit']['std']:.4f}`",
+            f"`{e9_k12_10['item_hit']['mean']:.4f} ± {e9_k12_10['item_hit']['std']:.4f}`",
+            f"`{e9_k12_10['sid_hit']['mean']:.4f} ± {e9_k12_10['sid_hit']['std']:.4f}`",
+            f"`{e9_k24_5['item_hit']['mean']:.4f} ± {e9_k24_5['item_hit']['std']:.4f}`",
+            f"`{e9_k12_5['item_hit']['mean']:.4f} ± {e9_k12_5['item_hit']['std']:.4f}`",
+            f"`{e8_k24_10['item_hit']['mean']:.4f} ± {e8_k24_10['item_hit']['std']:.4f}`",
+            f"`{e9_k24_diag['pre_suffix_collision_rate']['mean']:.4f} ± {e9_k24_diag['pre_suffix_collision_rate']['std']:.4f}`",
+            f"`{e9_k12_diag['pre_suffix_collision_rate']['mean']:.4f} ± {e9_k12_diag['pre_suffix_collision_rate']['std']:.4f}`",
+            "reused_from_e7",
+            "reused_from_e8",
+            "Zhang et al.",
+            "arXiv:2605.25330v2",
+            "10.24432/C5CG6D",
+            "CC BY 4.0",
+        ]
+        for snippet in exp_snippets:
+            with self.subTest(exp_readme_snippet=snippet):
+                self.assertIn(snippet, exp_readme_text)
+
+        html_text = (repo_root / "docs" / "index.html").read_text(encoding="utf-8")
+        html_snippets = [
+            'id="sec-e9"',
+            'href="#sec-e9"',
+            "14. E9: Hybrid Text + Collab SIDs",
+            "15. Codebook Size Planner",
+            "16. Paste &amp; Audit SIDs",
+            str(hyp["verdict"]).upper(),
+            f"{hyp['H_hybrid_exact']:.4f}",
+            f"{hyp['H_best_single_exact']:.4f}",
+            f"{hyp['H_hybrid_rk24']:.4f}",
+            f"{hyp['H_best_single_rk24']:.4f}",
+            f"{e9_exact_10['item_ndcg']:.4f}",
+            f"{e9_k24_10['sid_hit']['mean']:.4f}",
+            f"{e9_k24_10['item_ndcg']['mean']:.4f}",
+            f"{e9_k24_10['hit_inflation_ratio']['mean']:.4f}",
+            f"{e9_k24_diag['pre_suffix_collision_rate']['mean']:.4f}",
+            f"{e9_k12_10['item_hit']['mean']:.4f}",
+            f"{e9_k12_10['sid_hit']['mean']:.4f}",
+            f"{e9_k12_10['item_ndcg']['mean']:.4f}",
+            f"{e9_k12_10['hit_inflation_ratio']['mean']:.4f}",
+            f"{e9_k12_diag['pre_suffix_collision_rate']['mean']:.4f}",
+            f"{hyp['descriptive_retention_ratio_vs_hybrid_exact'] * 100:.1f}%",
+            f"N={cs['n_catalog']:,}",
+            f"{cs['n_eligible_test_invoices']:,}",
+            f"{cs['train_invoices_in_incidence']:,}",
+            "reused_from_e7",
+            "reused_from_e8",
+            "descriptive only",
+            "experiments/E9_PROTOCOL.md",
+            "experiments/results/e9_online_retail_ii_hybrid.json",
+            "examples/e9-hybrid-retail.svg",
+            "experiments/README.md#preregistered-experiment-e9",
+            "10.24432/C5CG6D",
+            "arXiv:2605.25330v2",
+        ]
+        for snippet in html_snippets:
+            with self.subTest(html_snippet=snippet):
+                self.assertIn(snippet, html_text)
+        self.assertTrue((repo_root / "examples" / "e9-hybrid-retail.svg").is_file())
 
 
 if __name__ == "__main__":

@@ -598,6 +598,109 @@ Because Conjunct 1 failed, the preregistered primary hypothesis is **`FALSIFIED`
 - **CCE uniform-within-collision-group assumption:** Fractional item credit under CCE assumes the target item is uniformly likely within its unordered effective collision group.
 - **No novelty & no general downstream claim:** CCE is due to Zhang et al. (`arXiv:2605.25330v2`, CIKM 2026); E8 makes no novelty claim and no general downstream recommendation quality claim.
 
+---
+
+## Preregistered Experiment E9
+
+### Research Question
+
+On the identical UCI Online Retail II temporal split, train-only catalog (`N = 4,230`), and `500` held-out test basket queries used in E7 and E8, does an equal-energy `512`-dim hybrid of E7's description text embeddings (`384`-dim `all-MiniLM-L6-v2`) and E8's train-only collaborative vectors (`128`-dim normalized incidence-matrix eigendecomposition) beat the best committed single-signal pipeline on **both** exact retrieval (`exact_cosine` `item_hit@10`) **and** quantized SID retrieval (RK-Means `K=24, L=3` mean per-query context-excluded CCE `item_hit@10`)?
+
+### Fixed Protocol, Provenance & Counts
+
+- **Protocol:** [`E9_PROTOCOL.md`](E9_PROTOCOL.md) (preregistered prior to any E9 code or execution; run once to completion with zero threshold, recipe, hyperparameter, split, or query-selection changes; `bug_fix_log: []`).
+- **Dataset Provenance & License (Identical to E7/E8):** **UCI Online Retail II** — Chen, D. (2012), *Online Retail II*, UCI Machine Learning Repository, DOI `10.24432/C5CG6D`, <https://archive.ics.uci.edu/dataset/502/online+retail+ii>, **CC BY 4.0**. Never bundled or redistributed in this repository; verified in gitignored `.cache/` (`online+retail+ii.zip`: `45,622,418` bytes, SHA-256 `572e36277c2390fbfde10664750731e0a86f55e33470d91919085f0408e67bfb`; `online_retail_II.xlsx`: `45,622,278` bytes, SHA-256 `bcbe73b35f5b7babf197fb0cb983a11f5d9ff929078d4aa53d171b1f2df2e980`).
+- **Exact E7/E8 Alignment Verified:** Identical cleaning (`1,067,371` raw rows, `30,494` dropped, `1,036,877` retained), temporal split (`2011-10-01 00:00:00`; `0` cross-boundary invoices excluded), train-only catalog (`N_catalog = 4,230`, `train_invoices_in_incidence = 33,930`, `catalog_fingerprint_sha256 = 1ddcab7b933a59565ee23291be6a3289c322c5ee9ab2533276dd15e8dd4220a8`, `collab_fingerprint_sha256 = 2b332e88cb880af09460347de21e77c6b224f9c35281e6114b989fd71a793320`), and held-out test queries (`1,437` eligible test invoices, `500` selected queries).
+- **Equal-Energy Hybrid Vectors (`512`-dim):** Built by separate `float64` blockwise L2 normalization of reused cached E7 MiniLM text (`4,230 x 384`, `e7_catalog_minilm_l6_v2.npy`, SHA-256 `62ad66dc0f9b4fc174eef814450b5a387ef55185e5ba309cd2d06e90e72e4389`) and reused cached E8 train-only collaborative vectors (`4,230 x 128`, `e8_catalog_collab_svd128.npy`, SHA-256 `f7cf59297097b354edb3383685acb93a29f79a762c7173aaabcedfc81815900e`), equal-energy `sqrt(0.5)` scaling per block, text-first concatenation (`512`-dim), and cast to contiguous `float32`.
+  - Block energy & norm diagnostics: `text_block_mean_energy = 0.5000000001` (`50.0%`), `collab_block_mean_energy = 0.4999999999` (`50.0%`), `max_abs_block_energy_error = 2.18e-08`, `max_abs_norm_error = 1.03e-08`.
+  - Cached `.npy` (`e9_catalog_hybrid_minilm384_collab128.npy`, shape `[4230, 512]`, `float32`, `8,663,168` bytes, SHA-256 `236efb18aaee57d151393044ef02f4ddbd919ce8ff87796981fbfa025bf2b937`, `hybrid_fingerprint_sha256 = aa8252286a2e79bb4b2b48e38e5a8a777033dc1cb486ccda0c86ed7e01ce92f2`, `reused_cache = false`).
+- **Methods, Reused Single-Signal Baselines & Evaluation:** Executes `hybrid_exact_cosine` (`Catalog \ context`) and `hybrid_rkmeans_constrained` (`RKMeansTokenizer(levels=3, codebook_size=K, max_iter=20, balanced=False)` for `K in {12, 24}`, seeds `0, 1, 2`, `PrefixTrie` + `constrained_beam_search(beam_width=16, num_results=10)` with the zero-parameter telescoping residual-centroid scorer). Single-signal baselines are **reused directly** without rerunning from [`results/e7_online_retail_ii.json`](results/e7_online_retail_ii.json) (`SHA-256 c7c4dccb6ac2939c4713f3dcfe5efeb9790cdeb10cf18afb25ec771ae992c84c`, labeled `reused_from_e7`) and [`results/e8_online_retail_ii_collab.json`](results/e8_online_retail_ii_collab.json) (`SHA-256 2914fab925709398eff93b3039a0407a7560db9a2aa03db6d23f0a623cbff02b`, labeled `reused_from_e8`). Evaluated at `ks = [5, 10]` (primary **`k = 10`**) using per-query context-excluded Collision-Corrected Evaluation (CCE; Zhang et al., `arXiv:2605.25330v2`, CIKM 2026).
+
+### Reproduction Commands (Offline From Cache)
+
+The dataset archive and `.npy` vector caches are **not bundled** in the repository. Place the verified UCI Online Retail II zip (and cached E7/E8 `.npy` blocks, or pinned MiniLM ONNX artifacts if recomputing E7) in gitignored `.cache/` and install optional `numpy` in an isolated gitignored `.venv` (core `sid_doctor` remains strictly stdlib-only):
+
+```bash
+PYTHONPATH=src .venv/bin/python experiments/run_e9.py --offline --output experiments/results/e9_online_retail_ii_hybrid.json
+python3 experiments/make_e9_svg.py --input experiments/results/e9_online_retail_ii_hybrid.json --output examples/e9-hybrid-retail.svg
+```
+
+Raw per-seed metrics, aggregates, provenance hashes, block-energy diagnostics, cleaning/split verification counts, collision diagnostics, reused E7/E8 reference metrics, stage runtimes, and verdict are recorded in [`results/e9_online_retail_ii_hybrid.json`](results/e9_online_retail_ii_hybrid.json).
+
+![sid-doctor E9 equal-energy hybrid text plus collaborative embeddings under RK-Means SID quantization visual](../examples/e9-hybrid-retail.svg)
+
+### Measured Results (`N = 4,230` train catalog items, `500` held-out test basket queries, `3` seeds)
+
+*This-machine measured offline CPU runtime from JSON: **`204.29 s`** (`204,288.92 ms`: parse/clean `51.92 s`, block load & hybrid vectors `1.25 s`, exact cosine `1.39 s`, tokenize `146.25 s`, decode `2.60 s`, evaluate `0.05 s`). Decoder duplicate check passed (`0.0000` duplicates on all runs).*
+
+**Preregistered Hypothesis Verdict: `FALSIFIED`**
+
+Both strict inequalities against the best committed single-signal baselines were required for `SUPPORTED`:
+
+- **Conjunct 1** (`H_hybrid_exact > H_best_single_exact`, where `H_hybrid_exact` is E9 `hybrid_exact_cosine` `item_hit@10` and `H_best_single_exact` is `reused_from_e7` `exact_cosine` `item_hit@10`): **True** — `0.2360 > 0.2020` (`+0.0340` delta).
+- **Conjunct 2** (`H_hybrid_rk24 > H_best_single_rk24`, where `H_hybrid_rk24` is E9 `hybrid_rkmeans_constrained` `K=24` mean CCE `item_hit@10` and `H_best_single_rk24` is `reused_from_e8` `collab_rkmeans_constrained` `K=24` mean CCE `item_hit@10`): **False** — `0.1122 <= 0.1233` (`-0.0112` delta; exact `0.11218522098816215 <= 0.12333745175205219`).
+
+Because Conjunct 2 failed, the preregistered primary hypothesis is **`FALSIFIED`**. All other metrics — including the descriptive retention ratio vs. hybrid exact (`0.1122 / 0.2360 = 0.4754`, or `47.5%`, compared descriptively with E8's `62.3%` and E7's `31.8%`), `K=12`, `k=5`, NDCG, unadjusted SID metrics, inflation ratios, and collision diagnostics — are **descriptive only** with no preregistered winner claim.
+
+#### Exact Retrieval Metrics at `k = 10` (Primary Cutoff)
+
+*RK-Means rows report `mean ± std` (`ddof = 1`) across seeds `0, 1, 2` under per-query context-excluded CCE. Rows marked `reused_from_e7` or `reused_from_e8` are copied directly from their committed JSONs without rerunning.*
+
+| Method | Source | `item_hit@10` | `sid_hit@10` | `item_ndcg@10` | `sid_ndcg@10` | `hit_infl@10` | `ndcg_infl@10` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `hybrid_exact_cosine` (`512`-dim) | E9 | `0.2360` | `—` | `0.1547` | `—` | `—` | `—` |
+| `exact_cosine` (`384`-dim text) | `reused_from_e7` | `0.2020` | `—` | `0.1232` | `—` | `—` | `—` |
+| `collab_exact_cosine` (`128`-dim collab) | `reused_from_e8` | `0.1980` | `—` | `0.1307` | `—` | `—` | `—` |
+| `hybrid_rkmeans_constrained` (`K=24, L=3`) | E9 | `0.1122 ± 0.0168` | `0.1980 ± 0.0140` | `0.0596 ± 0.0117` | `0.1170 ± 0.0080` | `1.7884 ± 0.2680` | `1.9943 ± 0.2510` |
+| `collab_rkmeans_constrained` (`K=24, L=3`) | `reused_from_e8` | `0.1233 ± 0.0162` | `0.2213 ± 0.0175` | `0.0611 ± 0.0085` | `0.1297 ± 0.0061` | `1.8209 ± 0.3251` | `2.1519 ± 0.3301` |
+| `rkmeans_constrained` (`K=24, L=3`) | `reused_from_e7` | `0.0642 ± 0.0024` | `0.1060 ± 0.0040` | `0.0315 ± 0.0016` | `0.0572 ± 0.0040` | `1.6524 ± 0.1083` | `1.8197 ± 0.1528` |
+| `hybrid_rkmeans_constrained` (`K=12, L=3`) | E9 | `0.0972 ± 0.0106` | `0.2433 ± 0.0277` | `0.0482 ± 0.0031` | `0.1528 ± 0.0174` | `2.5027 ± 0.0492` | `3.1635 ± 0.1558` |
+| `collab_rkmeans_constrained` (`K=12, L=3`) | `reused_from_e8` | `0.0994 ± 0.0107` | `0.2700 ± 0.0174` | `0.0482 ± 0.0043` | `0.1744 ± 0.0107` | `2.7328 ± 0.2801` | `3.6262 ± 0.2228` |
+| `rkmeans_constrained` (`K=12, L=3`) | `reused_from_e7` | `0.0564 ± 0.0074` | `0.1753 ± 0.0212` | `0.0262 ± 0.0026` | `0.1021 ± 0.0064` | `3.1594 ± 0.7073` | `3.9100 ± 0.3488` |
+| `train_popularity` *(baseline)* | `reused_from_e7` | `0.0380` | `—` | `0.0211` | `—` | `—` | `—` |
+
+#### Exact Retrieval Metrics at `k = 5` (Descriptive Only)
+
+| Method | Source | `item_hit@5` | `sid_hit@5` | `item_ndcg@5` | `sid_ndcg@5` | `hit_infl@5` | `ndcg_infl@5` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `hybrid_exact_cosine` (`512`-dim) | E9 | `0.1720` | `—` | `0.1337` | `—` | `—` | `—` |
+| `exact_cosine` (`384`-dim text) | `reused_from_e7` | `0.1620` | `—` | `0.1108` | `—` | `—` | `—` |
+| `collab_exact_cosine` (`128`-dim collab) | `reused_from_e8` | `0.1540` | `—` | `0.1164` | `—` | `—` | `—` |
+| `hybrid_rkmeans_constrained` (`K=24, L=3`) | E9 | `0.0692 ± 0.0163` | `0.1440 ± 0.0173` | `0.0458 ± 0.0115` | `0.0997 ± 0.0122` | `2.1197 ± 0.2572` | `2.2208 ± 0.2731` |
+| `collab_rkmeans_constrained` (`K=24, L=3`) | `reused_from_e8` | `0.0728 ± 0.0095` | `0.1587 ± 0.0058` | `0.0449 ± 0.0064` | `0.1094 ± 0.0025` | `2.2087 ± 0.3419` | `2.4709 ± 0.3429` |
+| `rkmeans_constrained` (`K=24, L=3`) | `reused_from_e7` | `0.0363 ± 0.0037` | `0.0713 ± 0.0042` | `0.0225 ± 0.0016` | `0.0460 ± 0.0037` | `1.9887 ± 0.3335` | `2.0565 ± 0.2802` |
+| `hybrid_rkmeans_constrained` (`K=12, L=3`) | E9 | `0.0566 ± 0.0040` | `0.1767 ± 0.0234` | `0.0352 ± 0.0013` | `0.1314 ± 0.0159` | `3.1133 ± 0.2025` | `3.7300 ± 0.3704` |
+| `collab_rkmeans_constrained` (`K=12, L=3`) | `reused_from_e8` | `0.0601 ± 0.0063` | `0.2100 ± 0.0140` | `0.0356 ± 0.0029` | `0.1552 ± 0.0097` | `3.5170 ± 0.3777` | `4.3680 ± 0.2446` |
+| `rkmeans_constrained` (`K=12, L=3`) | `reused_from_e7` | `0.0280 ± 0.0041` | `0.1220 ± 0.0125` | `0.0171 ± 0.0015` | `0.0850 ± 0.0082` | `4.3866 ± 0.5383` | `4.9558 ± 0.0459` |
+| `train_popularity` *(baseline)* | `reused_from_e7` | `0.0220` | `—` | `0.0156` | `—` | `—` | `—` |
+
+#### RK-Means Collision & Effective-Catalog Diagnostics (Descriptive Only; Mean ± Std across seeds `0, 1, 2`)
+
+| Config (`K^3`) | Source | Unique Catalog SIDs | Pre-Suffix Collision | Max Group | Mean Group | Colliding Target Queries | `invalid@10` | `dup@10` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `K=12` (`1,728`) | E9 Hybrid | `798.3 ± 89.1` [`741`, `901`] | `0.8113 ± 0.0211` | `62.0 ± 31.0` [`38`, `97`] | `5.3403 ± 0.5609` | `0.9400 ± 0.0164` | `0.0079 ± 0.0022` | `0.0000` |
+| `K=24` (`13,824`) | E9 Hybrid | `1746.0 ± 71.8` [`1671`, `1814`] | `0.5872 ± 0.0170` | `26.0 ± 4.6` [`22`, `31`] | `2.4254 ± 0.1004` | `0.7447 ± 0.0237` | `0.0302 ± 0.0042` | `0.0000` |
+| `K=12` (`1,728`) | `reused_from_e8` | `763.7 ± 146.8` [`597`, `874`] | `0.8195 ± 0.0347` | `65.0 ± 7.2` [`59`, `73`] | `5.6946 ± 1.2150` | `0.9507 ± 0.0050` | `0.0070 ± 0.0017` | `0.0000` |
+| `K=24` (`13,824`) | `reused_from_e8` | `1757.7 ± 102.4` [`1643`, `1840`] | `0.5845 ± 0.0242` | `45.0 ± 8.2` [`38`, `54`] | `2.4122 ± 0.1442` | `0.8247 ± 0.0219` | `0.0239 ± 0.0015` | `0.0000` |
+| `K=12` (`1,728`) | `reused_from_e7` | `964.0 ± 59.3` [`899`, `1015`] | `0.7721 ± 0.0140` | `44.7 ± 4.5` [`40`, `49`] | `4.3993 ± 0.2764` | `0.9327 ± 0.0301` | `0.0053 ± 0.0019` | `0.0000` |
+| `K=24` (`13,824`) | `reused_from_e7` | `2127.7 ± 105.2` [`2033`, `2241`] | `0.4970 ± 0.0249` | `27.7 ± 6.4` [`23`, `35`] | `1.9913 ± 0.0974` | `0.6973 ± 0.0371` | `0.0327 ± 0.0022` | `0.0000` |
+
+**Reading E9 accurately:**
+
+- **Primary hypothesis is `FALSIFIED`:** Although the equal-energy `512`-dim hybrid beat the best single-signal exact cosine baseline (`0.2360 > 0.2020`, delta `+0.0340`, passing Conjunct 1), its quantized RK-Means `K=24` CCE `item_hit@10` (`0.1122 ± 0.0168`) did **not** beat E8's collaborative `K=24` CCE `item_hit@10` (`0.1233 ± 0.0162`, delta `-0.0112`), failing Conjunct 2.
+- **Descriptive retention, `K=12`, and collision pattern (descriptive only):** Hybrid `K=24` descriptively retained `47.5%` (`0.4754`) of its own exact baseline (between E7's `31.8%` and E8's `62.3%`), with pre-suffix collision rates (`58.72%` at `K=24`, `81.13%` at `K=12`) close to E8 (`58.45%`, `81.95%`) and higher than E7 (`49.70%`, `77.21%`). At `K=12`, hybrid CCE `item_hit@10` (`0.0972 ± 0.0106`) also stayed below E8 collaborative (`0.0994 ± 0.0107`).
+- **Unadjusted SID-level hit still inverts capacity order (descriptive only):** Just as in E7 and E8, hybrid `K=12` had a higher unadjusted `sid_hit@10` (`0.2433`) than `K=24` (`0.1980`) while its collision-corrected `item_hit@10` was lower (`0.0972` vs. `0.1122`; hit inflation `2.5027×` at `K=12` vs. `1.7884×` at `K=24`).
+
+### Prominent Limitations (Unchanged From `E9_PROTOCOL.md`)
+
+- **Zero-parameter scorer, not a trained seq2seq or generative recommender:** The SID predictor is a zero-parameter telescoping residual-centroid beam search over RK-Means codebooks, not a learned autoregressive seq2seq model or trained generative recommender.
+- **Single UK wholesale corpus:** UCI Online Retail II reflects one UK online wholesale/gift retailer (`2009–2011`); results do not generalize across domains, catalogs, or interaction regimes.
+- **Basket proxy with hashed target & small evaluation scale (`500` queries, `3` seeds):** Holding out one deterministically hashed item from a basket measures within-basket completion rather than chronological next-item prediction, and `500` queries with `3` RK-Means seeds limit statistical precision for small differences.
+- **Single fixed equal-energy recipe:** E9 tests only one untuned equal-energy (`sqrt(0.5)` / `sqrt(0.5)`) concatenation recipe with no learned weights, projection, whitening, or hyperparameter search.
+- **Differing block dimensions (`384` vs. `128`; `512` total):** The text block has `384` dimensions while the collaborative block has `128` dimensions, and the concatenated hybrid vector has `512` dimensions (compared to `384` in E7 and `128` in E8). Equal L2 energy does not equalize per-coordinate variance or subspace geometry between blocks.
+- **CCE uniform-within-collision-group assumption:** Fractional item credit under CCE assumes the target item is uniformly likely within its unordered effective collision group.
+- **No novelty & no general downstream claim:** CCE is due to Zhang et al. (`arXiv:2605.25330v2`, CIKM 2026); E9 makes no novelty claim and no general downstream recommendation quality claim.
+
 ## Next Steps
 
 1. Expand capacity and stability checks across additional corpora, embedding models, and larger seed counts before drawing any broader conclusions about `K` vs. `L` tradeoffs.
