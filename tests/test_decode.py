@@ -340,6 +340,97 @@ class TestBeamSearchValidation(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     unconstrained_beam_search(2, bad_k, score_fn)  # type: ignore[arg-type]
 
+    def test_insert_after_init_malformed_trie_still_rejected(self) -> None:
+        trie_prefix = PrefixTrie([(0, 1), (0, 2)])
+        trie_prefix.insert((0, 1, 2))
+        with self.assertRaisesRegex(ValueError, "mixed code lengths"):
+            constrained_beam_search(trie_prefix, lambda _p: {0: 0.0, 1: 0.0, 2: 0.0})
+
+        trie_branch = PrefixTrie([(0, 1)])
+        trie_branch.insert((1, 2, 3))
+        with self.assertRaisesRegex(ValueError, "mixed code lengths"):
+            constrained_beam_search(trie_branch, lambda _p: {0: 0.0, 1: 0.0, 2: 0.0, 3: 0.0})
+
+        trie_neg = PrefixTrie([(0, 1)])
+        trie_neg.insert((-1, 1))
+        with self.assertRaisesRegex(ValueError, "negative token"):
+            constrained_beam_search(trie_neg, lambda _p: {0: 0.0, 1: 0.0, -1: 0.0})
+
+        for bad_tok in (True, "0", 1.5):
+            with self.subTest(bad_tok=bad_tok):
+                trie_bad = PrefixTrie([(0, 1)])
+                trie_bad.insert((bad_tok, 1))  # type: ignore[arg-type]
+                with self.assertRaisesRegex(ValueError, "non-integer token"):
+                    constrained_beam_search(trie_bad, lambda _p: {0: 0.0, 1: 0.0})
+
+    def test_empty_and_nonempty_generator_codes(self) -> None:
+        empty_trie = PrefixTrie(c for c in ())
+        self.assertEqual(empty_trie.size, 0)
+        with self.assertRaisesRegex(ValueError, "empty"):
+            constrained_beam_search(empty_trie, lambda _p: {0: 0.0})
+
+        gen_trie = PrefixTrie(c for c in [(0, 1), (0, 2)])
+        results = constrained_beam_search(gen_trie, lambda _p: {0: -0.1, 1: -0.2, 2: -0.3}, beam_width=2)
+        self.assertEqual(results, [BeamResult((0, 1), -0.30000000000000004), BeamResult((0, 2), -0.4)])
+
+    def test_constrained_error_reports_smallest_offending_token_deterministically(self) -> None:
+        # Insert tokens in reverse order so dict order visits 5 before 2.
+        trie = PrefixTrie([(5,), (2,)])
+        with self.assertRaises(ValueError) as ctx_missing:
+            constrained_beam_search(trie, lambda _p: {}, beam_width=2)
+        self.assertIn("token 2", str(ctx_missing.exception))
+
+        with self.assertRaises(ValueError) as ctx_nan:
+            constrained_beam_search(
+                trie, lambda _p: {5: float("nan"), 2: float("inf")}, beam_width=2
+            )
+        self.assertIn("token 2", str(ctx_nan.exception))
+
+    def test_equivalence_with_reference_beam_search_including_ties_and_int_scores(self) -> None:
+        import random
+        from fractions import Fraction
+
+        rng = random.Random(1234)
+        codes = [
+            tuple(rng.randrange(8) for _ in range(3))
+            for _ in range(80)
+        ]
+        trie = PrefixTrie(codes)
+
+        # Mix float, int, Fraction, and exact ties (including 0.0).
+        level_scores = [
+            {t: (0.0 if t == 0 else (-t % 3) * 0.5) for t in range(8)},
+            {t: (-1 if t % 2 == 0 else Fraction(-1, 2)) for t in range(8)},
+            {t: -float(t % 4) * 0.25 for t in range(8)},
+        ]
+        score_fn = lambda p: level_scores[len(p)]
+
+        def naive_beam(levels: int, next_fn, bw: int, nr: int) -> list[BeamResult]:
+            beam = [((), 0.0)]
+            for _ in range(levels):
+                cands = []
+                for prefix, pscore in beam:
+                    smap = score_fn(prefix)
+                    for tok in next_fn(prefix):
+                        total = pscore + float(smap[tok])
+                        if total == 0.0:
+                            total = 0.0
+                        cands.append((prefix + (tok,), total))
+                cands.sort(key=lambda item: (-item[1], item[0]))
+                beam = cands[:bw]
+            return [BeamResult(c, s) for c, s in beam[:nr]]
+
+        for bw in (1, 4, 16, 128):
+            nr = min(bw, 10)
+            self.assertEqual(
+                constrained_beam_search(trie, score_fn, beam_width=bw, num_results=nr),
+                naive_beam(3, trie.valid_next_tokens, bw, nr),
+            )
+            self.assertEqual(
+                unconstrained_beam_search(3, 8, score_fn, beam_width=bw, num_results=nr),
+                naive_beam(3, lambda _p: range(8), bw, nr),
+            )
+
 
 class TestConstrainedDecodingExample(unittest.TestCase):
     def _run_example(self) -> subprocess.CompletedProcess[str]:

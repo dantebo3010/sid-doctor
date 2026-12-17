@@ -31,6 +31,13 @@ _EXPECTED_ARTIFACT_KEYS = frozenset(
     {"format", "version", "levels", "n_items", "n_unique_codes", "n_nodes", "root"}
 )
 
+_TOKEN_CACHE_LIMIT = 4096
+_TOKEN_STR_CACHE: tuple[str, ...] = tuple(str(i) for i in range(_TOKEN_CACHE_LIMIT))
+_STR_TO_TOKEN_CACHE: dict[str, int] = {
+    _TOKEN_STR_CACHE[i]: i for i in range(_TOKEN_CACHE_LIMIT)
+}
+_INDENT_CACHE: tuple[str, ...] = tuple("  " * i for i in range(MAX_TRIE_LEVELS + 4))
+
 
 @dataclass(frozen=True)
 class TrieExportReport:
@@ -52,7 +59,7 @@ class TrieExportReport:
         return asdict(self)
 
 
-@dataclass
+@dataclass(slots=True)
 class TrieNode:
     """Single node in a semantic ID prefix trie."""
 
@@ -83,13 +90,70 @@ class PrefixTrie:
 
     Guarantees 0% invalid IDs during trie-constrained decoding by restricting
     each decoding step to tokens that have a valid continuation in the trie.
+
+    Supported construction and mutation entry points are ``PrefixTrie.__init__``,
+    ``insert()``, ``trie_from_dict()``, and ``load_trie()``. Fixed-length and
+    token invariants are tracked incrementally through those methods, and any
+    anomaly introduced via ``insert()`` falls back to full traversal validation.
+    Direct manual mutation of ``root`` or ``TrieNode`` internals is unsupported
+    and may bypass tracked-invariant validation fast paths (such as
+    ``constrained_beam_search``).
     """
 
     def __init__(self, codes: Iterable[tuple[int, ...]] = ()) -> None:
         self.root = TrieNode()
         self._size = 0
+        self._uniform_levels: int | None = None
+        self._needs_full_validation: bool = False
+        if not codes:
+            return
+        if type(self) is not PrefixTrie:
+            for code in codes:
+                self.insert(code)
+            return
+
+        root = self.root
+        node_cls = TrieNode
+        size = 0
+        uniform_levels: int | None = None
+        needs_full = False
+        max_levels = MAX_TRIE_LEVELS
+
         for code in codes:
-            self.insert(code)
+            if not code:
+                self._size = size
+                self._uniform_levels = uniform_levels
+                self._needs_full_validation = needs_full
+                raise ValueError("Cannot insert an empty semantic ID into PrefixTrie.")
+            node = root
+            node.count += 1
+            code_len = 0
+            for token in code:
+                code_len += 1
+                if not needs_full and (type(token) is not int or token < 0):
+                    needs_full = True
+                children = node.children
+                child = children.get(token)
+                if child is None:
+                    child = node_cls()
+                    children[token] = child
+                node = child
+                node.count += 1
+            if not needs_full:
+                if uniform_levels is None:
+                    if code_len > max_levels:
+                        needs_full = True
+                    else:
+                        uniform_levels = code_len
+                elif code_len != uniform_levels:
+                    needs_full = True
+            if not node.is_terminal:
+                node.is_terminal = True
+                size += 1
+
+        self._size = size
+        self._uniform_levels = uniform_levels
+        self._needs_full_validation = needs_full
 
     @property
     def size(self) -> int:
@@ -97,18 +161,42 @@ class PrefixTrie:
         return self._size
 
     def insert(self, code: tuple[int, ...]) -> None:
-        """Insert a semantic ID tuple into the trie."""
+        """Insert a semantic ID tuple into the trie.
+
+        This is the supported mutation method; fixed-length and token invariants
+        are tracked incrementally, and any anomaly (mixed lengths, negative or
+        non-int tokens, or depth exceeding ``MAX_TRIE_LEVELS``) triggers full
+        traversal validation on subsequent serialization or decoding.
+        """
         if not code:
             raise ValueError("Cannot insert an empty semantic ID into PrefixTrie.")
         node = self.root
         node.count += 1
+        code_len = 0
+        needs_full = self._needs_full_validation
+        node_cls = TrieNode
         for token in code:
-            child = node.children.get(token)
+            code_len += 1
+            if not needs_full and (type(token) is not int or token < 0):
+                needs_full = True
+            children = node.children
+            child = children.get(token)
             if child is None:
-                child = TrieNode()
-                node.children[token] = child
+                child = node_cls()
+                children[token] = child
             node = child
             node.count += 1
+        if not needs_full:
+            uniform_levels = self._uniform_levels
+            if uniform_levels is None:
+                if code_len > MAX_TRIE_LEVELS:
+                    needs_full = True
+                else:
+                    self._uniform_levels = code_len
+            elif code_len != uniform_levels:
+                needs_full = True
+        if needs_full:
+            self._needs_full_validation = True
         if not node.is_terminal:
             node.is_terminal = True
             self._size += 1
@@ -225,11 +313,15 @@ def _parse_canonical_token_key(key: Any, *, context: str) -> int:
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    obj: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in obj:
-            raise ValueError(f"Duplicate JSON object key {key!r} in trie artifact.")
-        obj[key] = value
+    if not pairs:
+        return {}
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        seen: set[str] = set()
+        for key, _ in pairs:
+            if key in seen:
+                raise ValueError(f"Duplicate JSON object key {key!r} in trie artifact.")
+            seen.add(key)
     return obj
 
 
@@ -239,12 +331,11 @@ def _reject_non_finite_constant(token: str) -> Any:
     )
 
 
-def trie_to_dict(
+def _validate_trie_export_header(
     trie: PrefixTrie,
     *,
     n_items: int | None = None,
-) -> dict[str, Any]:
-    """Serialize a non-empty fixed-length PrefixTrie to a versioned, deterministic dict."""
+) -> int:
     if not isinstance(trie, PrefixTrie):
         raise ValueError(
             f"Expected PrefixTrie instance, got {type(trie).__name__}."
@@ -259,31 +350,44 @@ def trie_to_dict(
         raise ValueError("PrefixTrie root cannot be terminal (empty code is invalid).")
 
     if n_items is None:
-        resolved_n_items = trie.size
-    else:
-        resolved_n_items = _require_strict_int(n_items, field_name="n_items")
-        if resolved_n_items < trie.size:
-            raise ValueError(
-                f"n_items ({resolved_n_items}) cannot be less than unique codes ({trie.size})."
-            )
-        if resolved_n_items > MAX_SID_ITEMS:
-            raise ValueError(
-                f"n_items ({resolved_n_items}) exceeds MAX_SID_ITEMS={MAX_SID_ITEMS}."
-            )
+        return trie.size
+    resolved_n_items = _require_strict_int(n_items, field_name="n_items")
+    if resolved_n_items < trie.size:
+        raise ValueError(
+            f"n_items ({resolved_n_items}) cannot be less than unique codes ({trie.size})."
+        )
+    if resolved_n_items > MAX_SID_ITEMS:
+        raise ValueError(
+            f"n_items ({resolved_n_items}) exceeds MAX_SID_ITEMS={MAX_SID_ITEMS}."
+        )
+    return resolved_n_items
+
+
+def trie_to_dict(
+    trie: PrefixTrie,
+    *,
+    n_items: int | None = None,
+) -> dict[str, Any]:
+    """Serialize a non-empty fixed-length PrefixTrie to a versioned, deterministic dict."""
+    resolved_n_items = _validate_trie_export_header(trie, n_items=n_items)
 
     root_dict: dict[str, Any] = {}
     stack: list[tuple[TrieNode, dict[str, Any], int]] = [(trie.root, root_dict, 0)]
     expected_levels: int | None = None
     leaf_count = 0
     node_count = 1
+    token_str_cache = _TOKEN_STR_CACHE
+    cache_limit = _TOKEN_CACHE_LIMIT
+    max_levels = MAX_TRIE_LEVELS
 
     while stack:
         node, target_dict, depth = stack.pop()
-        if depth > MAX_TRIE_LEVELS:
+        if depth > max_levels:
             raise ValueError(
                 f"PrefixTrie depth {depth} exceeds MAX_TRIE_LEVELS={MAX_TRIE_LEVELS}."
             )
-        if not node.children:
+        children = node.children
+        if not children:
             if not node.is_terminal:
                 raise ValueError(
                     f"PrefixTrie contains a non-terminal dead-end node at depth {depth}."
@@ -302,24 +406,52 @@ def trie_to_dict(
                 f"PrefixTrie has inconsistent code lengths: terminal node at depth {depth} also has children."
             )
 
-        raw_tokens = list(node.children.keys())
-        for tok in raw_tokens:
-            if isinstance(tok, bool) or not isinstance(tok, int):
-                raise ValueError(
-                    f"Non-integer token {tok!r} (type {type(tok).__name__}) at depth {depth}."
-                )
-            if tok < 0:
-                raise ValueError(
-                    f"Negative token {tok} at depth {depth} is not allowed."
-                )
+        for tok in children:
+            if type(tok) is int:
+                if tok < 0:
+                    raise ValueError(
+                        f"Negative token {tok} at depth {depth} is not allowed."
+                    )
+            else:
+                if isinstance(tok, bool) or not isinstance(tok, int):
+                    raise ValueError(
+                        f"Non-integer token {tok!r} (type {type(tok).__name__}) at depth {depth}."
+                    )
+                if tok < 0:
+                    raise ValueError(
+                        f"Negative token {tok} at depth {depth} is not allowed."
+                    )
 
-        sorted_tokens = sorted(raw_tokens)
+        sorted_tokens = sorted(children)
+        next_depth = depth + 1
+        # Fast path when next_depth is the leaf level: avoid pushing/popping all leaves.
+        if (
+            expected_levels is not None
+            and next_depth == expected_levels
+            and next_depth <= max_levels
+        ):
+            all_clean_leaves = True
+            for tok in sorted_tokens:
+                child = children[tok]
+                if child.children or not child.is_terminal:
+                    all_clean_leaves = False
+                    break
+            if all_clean_leaves:
+                for tok in sorted_tokens:
+                    tok_str = token_str_cache[tok] if tok < cache_limit else str(tok)
+                    target_dict[tok_str] = {}
+                n_leaves = len(sorted_tokens)
+                node_count += n_leaves
+                leaf_count += n_leaves
+                continue
+
         children_to_push: list[tuple[TrieNode, dict[str, Any], int]] = []
         for tok in sorted_tokens:
             child_dict: dict[str, Any] = {}
-            target_dict[str(tok)] = child_dict
+            tok_str = token_str_cache[tok] if tok < cache_limit else str(tok)
+            target_dict[tok_str] = child_dict
             node_count += 1
-            children_to_push.append((node.children[tok], child_dict, depth + 1))
+            children_to_push.append((children[tok], child_dict, next_depth))
 
         for entry in reversed(children_to_push):
             stack.append(entry)
@@ -342,14 +474,137 @@ def trie_to_dict(
     }
 
 
+def _serialize_trie_with_meta(
+    trie: PrefixTrie,
+    *,
+    n_items: int | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Validate and directly emit deterministic indented JSON identical to json.dumps(..., indent=2)."""
+    resolved_n_items = _validate_trie_export_header(trie, n_items=n_items)
+
+    # Delegate any potentially malformed trie to trie_to_dict for exact error messages.
+    if (
+        type(trie) is not PrefixTrie
+        or trie._needs_full_validation
+        or trie._uniform_levels is None
+        or trie._uniform_levels < 1
+        or trie._uniform_levels > MAX_TRIE_LEVELS
+    ):
+        payload = trie_to_dict(trie, n_items=resolved_n_items)
+        return json.dumps(payload, indent=2, allow_nan=False) + "\n", payload
+
+    expected_levels = trie._uniform_levels
+    token_str_cache = _TOKEN_STR_CACHE
+    cache_limit = _TOKEN_CACHE_LIMIT
+    indent_cache = _INDENT_CACHE
+    leaf_parent_depth = expected_levels - 1
+
+    parts: list[str] = []
+    append = parts.append
+    stack: list[Any] = [(trie.root, 0)]
+    pop = stack.pop
+    push = stack.append
+    leaf_count = 0
+    node_count = 1
+    anomaly = False
+
+    while stack:
+        item = pop()
+        if type(item) is str:
+            append(item)
+            continue
+
+        node, depth = item
+        children = node.children
+        if node.is_terminal or not children:
+            anomaly = True
+            break
+
+        for tok in children:
+            if type(tok) is not int or tok < 0:
+                anomaly = True
+                break
+        if anomaly:
+            break
+
+        sorted_tokens = sorted(children)
+        indent = indent_cache[depth + 2]
+        n_toks = len(sorted_tokens)
+        last_idx = n_toks - 1
+
+        if depth == leaf_parent_depth:
+            for i, tok in enumerate(sorted_tokens):
+                child = children[tok]
+                if child.children or not child.is_terminal:
+                    anomaly = True
+                    break
+                tok_str = token_str_cache[tok] if tok < cache_limit else str(tok)
+                if i < last_idx:
+                    append(f'{indent}"{tok_str}": {{}},\n')
+                else:
+                    append(f'{indent}"{tok_str}": {{}}\n')
+            if anomaly:
+                break
+            leaf_count += n_toks
+            node_count += n_toks
+            continue
+
+        next_depth = depth + 1
+        node_count += n_toks
+        for i in range(last_idx, -1, -1):
+            tok = sorted_tokens[i]
+            child = children[tok]
+            if child.is_terminal or not child.children:
+                anomaly = True
+                break
+            tok_str = token_str_cache[tok] if tok < cache_limit else str(tok)
+            push(f"{indent}}},\n" if i < last_idx else f"{indent}}}\n")
+            push((child, next_depth))
+            push(f'{indent}"{tok_str}": {{\n')
+        if anomaly:
+            break
+
+    if anomaly or leaf_count != trie.size:
+        payload = trie_to_dict(trie, n_items=resolved_n_items)
+        return json.dumps(payload, indent=2, allow_nan=False) + "\n", payload
+
+    header = (
+        "{\n"
+        f'  "format": "{TRIE_FORMAT}",\n'
+        f'  "version": {TRIE_FORMAT_VERSION},\n'
+        f'  "levels": {expected_levels},\n'
+        f'  "n_items": {resolved_n_items},\n'
+        f'  "n_unique_codes": {leaf_count},\n'
+        f'  "n_nodes": {node_count},\n'
+        '  "root": {\n'
+    )
+    serialized = header + "".join(parts) + "  }\n}\n"
+    meta = {
+        "format": TRIE_FORMAT,
+        "version": TRIE_FORMAT_VERSION,
+        "levels": expected_levels,
+        "n_items": resolved_n_items,
+        "n_unique_codes": leaf_count,
+        "n_nodes": node_count,
+    }
+    return serialized, meta
+
+
 def serialize_trie(
     trie: PrefixTrie,
     *,
     n_items: int | None = None,
 ) -> str:
-    """Serialize a PrefixTrie to a deterministic, formatted JSON string."""
-    payload = trie_to_dict(trie, n_items=n_items)
-    return json.dumps(payload, indent=2, allow_nan=False) + "\n"
+    """Serialize a PrefixTrie to a deterministic, formatted JSON string.
+
+    Uses tracked-invariant fast paths for tries constructed or mutated only via
+    ``PrefixTrie.__init__``, ``insert()``, ``trie_from_dict()``, or
+    ``load_trie()`` (falling back to full validation in ``trie_to_dict`` on any
+    anomaly). Direct manual mutation of ``trie.root`` or ``TrieNode`` internals
+    is unsupported.
+    """
+    serialized, _ = _serialize_trie_with_meta(trie, n_items=n_items)
+    return serialized
 
 
 def trie_from_dict(data: Mapping[str, Any]) -> PrefixTrie:
@@ -425,58 +680,81 @@ def trie_from_dict(data: Mapping[str, Any]) -> PrefixTrie:
         raise ValueError("Trie artifact 'root' is empty.")
 
     trie = PrefixTrie()
-    order: list[TrieNode] = [trie.root]
+    internal_order: list[TrieNode] = [trie.root]
     stack: list[tuple[dict[Any, Any], TrieNode, int]] = [(raw_root, trie.root, 0)]
     node_count = 1
     leaf_count = 0
     max_allowed_nodes = 1 + MAX_SID_ITEMS * levels
+    leaf_parent_depth = levels - 1
+    token_cache_get = _STR_TO_TOKEN_CACHE.get
+    node_cls = TrieNode
 
     while stack:
         raw_node, trie_node, depth = stack.pop()
-        if depth == levels:
-            if raw_node:
-                raise ValueError(
-                    f"Inconsistent trie depth: node at leaf depth {depth} has "
-                    f"{len(raw_node)} unexpected children."
-                )
-            trie_node.is_terminal = True
-            trie_node.count = 1
-            leaf_count += 1
-            if leaf_count > MAX_SID_ITEMS:
-                raise ValueError(
-                    f"Trie unique code count exceeds MAX_SID_ITEMS={MAX_SID_ITEMS}."
-                )
-            continue
-
         if not raw_node:
             raise ValueError(
                 f"Inconsistent trie depth: empty node at depth {depth}, expected {levels}."
             )
 
+        children = trie_node.children
+        if depth == leaf_parent_depth:
+            for raw_key, raw_child in raw_node.items():
+                token = token_cache_get(raw_key)
+                if token is None:
+                    token = _parse_canonical_token_key(raw_key, context=f"depth {depth}")
+                if token in children:
+                    raise ValueError(
+                        f"Duplicate token {token} at depth {depth} in trie artifact."
+                    )
+                if type(raw_child) is not dict and not isinstance(raw_child, dict):
+                    raise ValueError(
+                        f"Trie child for token {token} at depth {depth} must be a JSON object, "
+                        f"got {type(raw_child).__name__}."
+                    )
+                if raw_child:
+                    raise ValueError(
+                        f"Inconsistent trie depth: node at leaf depth {levels} has "
+                        f"{len(raw_child)} unexpected children."
+                    )
+                children[token] = node_cls({}, True, 1)
+                node_count += 1
+                if node_count > max_allowed_nodes:
+                    raise ValueError(
+                        f"Trie node count exceeds safety cap ({max_allowed_nodes})."
+                    )
+                leaf_count += 1
+                if leaf_count > MAX_SID_ITEMS:
+                    raise ValueError(
+                        f"Trie unique code count exceeds MAX_SID_ITEMS={MAX_SID_ITEMS}."
+                    )
+            continue
+
+        next_depth = depth + 1
         for raw_key, raw_child in raw_node.items():
-            token = _parse_canonical_token_key(raw_key, context=f"depth {depth}")
-            if token in trie_node.children:
+            token = token_cache_get(raw_key)
+            if token is None:
+                token = _parse_canonical_token_key(raw_key, context=f"depth {depth}")
+            if token in children:
                 raise ValueError(
                     f"Duplicate token {token} at depth {depth} in trie artifact."
                 )
-            if not isinstance(raw_child, dict):
+            if type(raw_child) is not dict and not isinstance(raw_child, dict):
                 raise ValueError(
                     f"Trie child for token {token} at depth {depth} must be a JSON object, "
                     f"got {type(raw_child).__name__}."
                 )
-            child_node = TrieNode()
-            trie_node.children[token] = child_node
-            order.append(child_node)
+            child_node = node_cls()
+            children[token] = child_node
+            internal_order.append(child_node)
             node_count += 1
             if node_count > max_allowed_nodes:
                 raise ValueError(
                     f"Trie node count exceeds safety cap ({max_allowed_nodes})."
                 )
-            stack.append((raw_child, child_node, depth + 1))
+            stack.append((raw_child, child_node, next_depth))
 
-    for node in reversed(order):
-        if not node.is_terminal:
-            node.count = sum(child.count for child in node.children.values())
+    for node in reversed(internal_order):
+        node.count = sum(child.count for child in node.children.values())
 
     if leaf_count != n_unique_codes:
         raise ValueError(
@@ -490,6 +768,8 @@ def trie_from_dict(data: Mapping[str, Any]) -> PrefixTrie:
         )
 
     trie._size = leaf_count
+    trie._uniform_levels = levels
+    trie._needs_full_validation = False
     return trie
 
 
@@ -590,8 +870,7 @@ def export_trie_file(
     )
     catalog = load_sids(input_path)
     trie = PrefixTrie(catalog.codes)
-    payload = trie_to_dict(trie, n_items=catalog.n_items)
-    serialized = json.dumps(payload, indent=2, allow_nan=False) + "\n"
+    serialized, payload = _serialize_trie_with_meta(trie, n_items=catalog.n_items)
     out_p.parent.mkdir(parents=True, exist_ok=True)
     out_p.write_text(serialized, encoding="utf-8")
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)

@@ -82,7 +82,15 @@ def _validate_score_fn(score_fn: Any) -> ScoreFn:
 
 
 def _validate_fixed_length_trie(trie: Any) -> int:
-    """Traverse a PrefixTrie to verify it is non-empty and fixed-length, returning depth."""
+    """Verify a PrefixTrie is non-empty and fixed-length, returning its depth.
+
+    For exact ``PrefixTrie`` instances built or mutated only through
+    ``PrefixTrie.__init__``, ``insert()``, ``trie_from_dict()``, or
+    ``load_trie()`` without anomalies, returns the tracked depth in O(1);
+    anomalies introduced via ``insert()`` and ``PrefixTrie`` subclasses fall
+    back to full traversal validation. Direct manual mutation of ``trie.root``
+    or ``TrieNode`` internals is unsupported and may bypass this fast path.
+    """
     if not isinstance(trie, PrefixTrie):
         raise ValueError(
             f"Expected PrefixTrie instance, got {type(trie).__name__}."
@@ -91,6 +99,14 @@ def _validate_fixed_length_trie(trie: Any) -> int:
         raise ValueError("Cannot run constrained_beam_search on an empty PrefixTrie.")
     if trie.root.is_terminal:
         raise ValueError("PrefixTrie root cannot be terminal (empty code is invalid).")
+
+    if (
+        type(trie) is PrefixTrie
+        and not trie._needs_full_validation
+        and trie._uniform_levels is not None
+        and 1 <= trie._uniform_levels <= MAX_DECODE_LEVELS
+    ):
+        return trie._uniform_levels
 
     stack: list[tuple[TrieNode, int]] = [(trie.root, 0)]
     expected_levels: int | None = None
@@ -147,11 +163,15 @@ def _call_score_fn(
     prefix: tuple[int, ...],
 ) -> Mapping[int, Real]:
     scores = score_fn(prefix)
-    if not isinstance(scores, Mapping):
+    if type(scores) is not dict and not isinstance(scores, Mapping):
         raise ValueError(
             f"score_fn({prefix!r}) must return a Mapping, got {type(scores).__name__}."
         )
     return scores
+
+
+_MISSING = object()
+_isfinite = math.isfinite
 
 
 def _extract_finite_score(
@@ -160,11 +180,25 @@ def _extract_finite_score(
     prefix: tuple[int, ...],
     token: int,
 ) -> float:
-    if token not in scores:
+    raw = scores.get(token, _MISSING)
+    if raw is _MISSING:
         raise ValueError(
             f"score_fn({prefix!r}) is missing required score for token {token}."
         )
-    raw = scores[token]
+    raw_type = type(raw)
+    if raw_type is float:
+        if not _isfinite(raw):
+            raise ValueError(
+                f"Score for prefix {prefix!r}, token {token} must be finite, got {raw!r}."
+            )
+        return raw
+    if raw_type is int:
+        try:
+            return float(raw)
+        except OverflowError as exc:
+            raise ValueError(
+                f"Score for prefix {prefix!r}, token {token} overflows float: {raw!r}."
+            ) from exc
     if isinstance(raw, bool) or not isinstance(raw, Real):
         raise ValueError(
             f"Score for prefix {prefix!r}, token {token} must be a finite real number, "
@@ -176,11 +210,86 @@ def _extract_finite_score(
         raise ValueError(
             f"Score for prefix {prefix!r}, token {token} overflows float: {raw!r}."
         ) from exc
-    if not math.isfinite(value):
+    if not _isfinite(value):
         raise ValueError(
             f"Score for prefix {prefix!r}, token {token} must be finite, got {raw!r}."
         )
     return value
+
+
+def _raise_ordered_score_error(
+    tokens: Iterable[int],
+    step_scores: Mapping[int, Real],
+    prefix: tuple[int, ...],
+    prefix_score: float,
+) -> None:
+    for token in tokens:
+        token_score = _extract_finite_score(step_scores, prefix=prefix, token=token)
+        total_score = prefix_score + token_score
+        if not _isfinite(total_score):
+            raise ValueError(
+                f"Accumulated score for prefix {prefix!r}, token {token} "
+                f"overflowed to non-finite value {total_score!r}."
+            )
+
+
+def _run_constrained_beam_search(
+    *,
+    trie: PrefixTrie,
+    levels: int,
+    score_fn: ScoreFn,
+    beam_width: int,
+    num_results: int,
+) -> list[BeamResult]:
+    # Beam entries are (-score, code, node); higher score -> smaller -score,
+    # ties broken by lexicographically smaller code (which is unique, so node is never compared).
+    beam: list[tuple[float, tuple[int, ...], TrieNode]] = [(0.0, (), trie.root)]
+    isfinite = _isfinite
+    nsmallest = heapq.nsmallest
+    missing = _MISSING
+
+    for _ in range(levels):
+        candidates: list[tuple[float, tuple[int, ...], TrieNode]] = []
+        cand_append = candidates.append
+        for neg_prefix_score, prefix, node in beam:
+            prefix_score = 0.0 if neg_prefix_score == 0.0 else -neg_prefix_score
+            step_scores = _call_score_fn(score_fn, prefix)
+            scores_get = step_scores.get
+            children = node.children
+            for token, child in children.items():
+                raw = scores_get(token, missing)
+                if type(raw) is float and isfinite(raw):
+                    token_score = raw
+                else:
+                    # Validate in sorted token order so error messages match sorted traversal.
+                    try:
+                        token_score = _extract_finite_score(
+                            step_scores, prefix=prefix, token=token
+                        )
+                    except ValueError:
+                        _raise_ordered_score_error(
+                            sorted(children), step_scores, prefix, prefix_score
+                        )
+                        raise
+                total_score = prefix_score + token_score
+                if not isfinite(total_score):
+                    _raise_ordered_score_error(
+                        sorted(children), step_scores, prefix, prefix_score
+                    )
+                cand_append(
+                    (0.0 if total_score == 0.0 else -total_score, prefix + (token,), child)
+                )
+
+        if len(candidates) <= beam_width:
+            candidates.sort()
+            beam = candidates
+        else:
+            beam = nsmallest(beam_width, candidates)
+
+    return [
+        BeamResult(code=code, score=0.0 if neg_score == 0.0 else -neg_score)
+        for neg_score, code, _ in beam[:num_results]
+    ]
 
 
 def _run_beam_search(
@@ -191,39 +300,48 @@ def _run_beam_search(
     beam_width: int,
     num_results: int,
 ) -> list[BeamResult]:
-    beam: list[tuple[tuple[int, ...], float]] = [((), 0.0)]
+    beam: list[tuple[float, tuple[int, ...]]] = [(0.0, ())]
+    isfinite = _isfinite
+    nsmallest = heapq.nsmallest
+    missing = _MISSING
 
     for _ in range(levels):
-        candidates: list[tuple[tuple[int, ...], float]] = []
-        for prefix, prefix_score in beam:
+        candidates: list[tuple[float, tuple[int, ...]]] = []
+        cand_append = candidates.append
+        for neg_prefix_score, prefix in beam:
+            prefix_score = 0.0 if neg_prefix_score == 0.0 else -neg_prefix_score
             allowed_tokens = next_tokens_fn(prefix)
             step_scores = _call_score_fn(score_fn, prefix)
+            scores_get = step_scores.get
             for token in allowed_tokens:
-                token_score = _extract_finite_score(
-                    step_scores,
-                    prefix=prefix,
-                    token=token,
-                )
+                raw = scores_get(token, missing)
+                if type(raw) is float and isfinite(raw):
+                    token_score = raw
+                else:
+                    token_score = _extract_finite_score(
+                        step_scores,
+                        prefix=prefix,
+                        token=token,
+                    )
                 total_score = prefix_score + token_score
-                if not math.isfinite(total_score):
+                if not isfinite(total_score):
                     raise ValueError(
                         f"Accumulated score for prefix {prefix!r}, token {token} "
                         f"overflowed to non-finite value {total_score!r}."
                     )
-                if total_score == 0.0:
-                    total_score = 0.0
-                candidates.append((prefix + (token,), total_score))
+                cand_append(
+                    (0.0 if total_score == 0.0 else -total_score, prefix + (token,))
+                )
 
-        # Higher total score first; ties broken by lexicographically smaller code.
-        beam = heapq.nsmallest(
-            beam_width,
-            candidates,
-            key=lambda item: (-item[1], item[0]),
-        )
+        if len(candidates) <= beam_width:
+            candidates.sort()
+            beam = candidates
+        else:
+            beam = nsmallest(beam_width, candidates)
 
     return [
-        BeamResult(code=code, score=score)
-        for code, score in beam[:num_results]
+        BeamResult(code=code, score=0.0 if neg_score == 0.0 else -neg_score)
+        for neg_score, code in beam[:num_results]
     ]
 
 
@@ -246,14 +364,21 @@ def constrained_beam_search(
     highest-scoring code before the final level. Results are ordered by higher
     total score first, breaking ties by lexicographically smaller code. Every
     returned code is guaranteed to exist in ``trie`` with no duplicates.
+
+    Validation uses an O(1) tracked-invariant fast path for ``PrefixTrie``
+    instances built or mutated only via ``PrefixTrie.__init__``, ``insert()``,
+    ``trie_from_dict()``, or ``load_trie()``; anomalies introduced via
+    ``insert()`` fall back to full traversal validation. Direct manual mutation
+    of ``trie.root`` or ``TrieNode`` internals is unsupported and may bypass
+    tracked-invariant validation.
     """
     levels = _validate_fixed_length_trie(trie)
     validated_score_fn = _validate_score_fn(score_fn)
     bw, nr = _validate_beam_params(beam_width, num_results)
 
-    results = _run_beam_search(
+    results = _run_constrained_beam_search(
+        trie=trie,
         levels=levels,
-        next_tokens_fn=trie.valid_next_tokens,
         score_fn=validated_score_fn,
         beam_width=bw,
         num_results=nr,

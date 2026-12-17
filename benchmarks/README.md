@@ -220,6 +220,43 @@ Measured on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x8
 
 After optimization, profiled function calls at `n_queries = 100,000` (`n_preds=10`, `ks=(5, 10)`) dropped from `15,205,050` to `2,836,665` in `load_predictions` and from `11,499,065` to `3,492,576` in `evaluate_predictions`, with bit-for-bit identical `EvaluationReport` metrics verified across all three workloads.
 
+## Prefix Trie & Constrained Decoding Profiling & Optimization Note (Single-Machine Synthetic)
+
+Profiling `sid_doctor.trie` (`PrefixTrie`, `trie_to_dict`, `serialize_trie`, `load_trie`, `export_trie_file`) and `sid_doctor.decode` (`constrained_beam_search`, `unconstrained_beam_search`) with `cProfile` on deterministic synthetic `L=3` catalogs (`K=128, active_K=120, skew_exponent=1.35, seed=42`, same distribution as `benchmarks/audit_scaling.py`; `96,015` unique codes / `110,458` nodes / `2.04 MB` JSON at `n = 100,000`, and `185,042` unique codes / `199,560` nodes / `3.65 MB` JSON at `n = 200,000`; temporary CSV/JSON files never committed) identified five main hot spots at `n = 200,000`:
+
+1. **Full-trie re-validation on every `constrained_beam_search` call (`96.9%` of profiled time; `16,753,142` calls across 20 queries):** `_validate_fixed_length_trie` traversed all `199,560` trie nodes on every decoding call (`O(|trie|)` per query instead of `O(L × beam_width × branching_factor)`), and each step re-walked from `trie.root` via `valid_next_tokens`.
+2. **ABC `isinstance(..., Real)` and `key=` lambda overhead in beam search (`_extract_finite_score` / `_run_beam_search`):** per-candidate `numbers.Real` ABC checks (`_abc._abc_instancecheck`) and `heapq.nsmallest(..., key=lambda item: (-item[1], item[0]))` dominated `unconstrained_beam_search` (`63.6%` of profiled time).
+3. **Pure-Python indented JSON encoding in `serialize_trie` / `export_trie_file` (`6,929,592` calls):** `json.dumps(..., indent=2)` fell back to pure-Python `_iterencode_dict` (`3,649,448` calls) after allocating `199,560` intermediate `dict`s in `trie_to_dict`.
+4. **Repeated canonical token-key parsing and leaf traversals in `load_trie` / `trie_from_dict` (`2,623,419` calls):** `_parse_canonical_token_key` re-validated the same string keys `199,559` times, `_reject_duplicate_keys` built dicts in a Python loop, and `trie_from_dict` pushed/popped and post-order-summed all `185,042` leaves.
+5. **Per-node `__dict__` and per-code `insert()` call overhead in `PrefixTrie(codes)`:** `TrieNode` lacked `slots=True` and `PrefixTrie.__init__` invoked `self.insert` `200,000` times.
+
+**Stdlib optimization applied (`src/sid_doctor/trie.py`, `src/sid_doctor/decode.py`):** `TrieNode` now uses `@dataclass(slots=True)`; `PrefixTrie` tracks fixed-length/token invariants incrementally during `__init__`/`insert`/`trie_from_dict` (inlining batch insertion in `__init__` for exact `PrefixTrie` while preserving subclass `insert()` overrides, and falling back to full traversal on any length/token anomaly); `_serialize_trie_with_meta` emits byte-for-byte identical indented JSON directly without intermediate dicts or `_iterencode_dict` (used by `serialize_trie` and `export_trie_file`); `trie_to_dict` and `trie_from_dict` short-circuit leaf parents and cache small integer/string token conversions (`0..4095`), with C-level `dict(pairs)` duplicate detection in `_reject_duplicate_keys`; `_validate_fixed_length_trie` returns the tracked depth in `O(1)` for clean `PrefixTrie` instances; `_run_constrained_beam_search` traverses `TrieNode` directly; and both beam searches inline `type(raw) is float` fast paths and negate scores directly to eliminate the `heapq.nsmallest` key lambda while preserving exact sorted-token error ordering, tie-breaking, caps, and bit-for-bit identical outputs. Validation is identical for tries constructed or mutated through the supported API (`PrefixTrie.__init__`, `insert()`, `trie_from_dict()`, `load_trie()`), with anomalies introduced via `insert()` falling back to full traversal validation; direct manual mutation of `trie.root` or `TrieNode` internals is unsupported and may bypass tracked-invariant validation fast paths (such as `constrained_beam_search`'s `O(1)` check).
+
+**Before/after comparison (single-machine synthetic, CPU-only, pure Python):**
+
+Measured on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x86_64`, `cpu_count=4`), interleaved median of `3` timed repeats with `gc.collect()` between repeats (synthetic temporary/in-memory catalogs and synthetic random step scores only; wall-clock timings vary across machines and CPU load; no downstream retrieval quality or tool comparison claims):
+
+| Workload | `n` | Before Median (s) | After Median (s) | Speedup | Reduction |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `PrefixTrie(codes)` | `100,000` | `0.3038` | `0.2602` | `1.17x` | `14.3%` |
+| `PrefixTrie(codes)` | `200,000` | `0.5533` | `0.4832` | `1.15x` | `12.7%` |
+| `trie_to_dict` | `100,000` | `0.1305` | `0.0659` | `1.98x` | `49.5%` |
+| `trie_to_dict` | `200,000` | `0.2324` | `0.1099` | `2.11x` | `52.7%` |
+| `serialize_trie` | `100,000` | `0.2455` | `0.0739` | `3.32x` | `69.9%` |
+| `serialize_trie` | `200,000` | `0.4269` | `0.1325` | `3.22x` | `69.0%` |
+| `load_trie` (`2.04 MB` JSON) | `100,000` | `0.3976` | `0.2826` | `1.41x` | `28.9%` |
+| `load_trie` (`3.65 MB` JSON) | `200,000` | `0.6800` | `0.4645` | `1.46x` | `31.7%` |
+| `export_trie_file` (temp CSV -> JSON) | `100,000` | `0.6646` | `0.4576` | `1.45x` | `31.1%` |
+| `export_trie_file` (temp CSV -> JSON) | `200,000` | `1.2417` | `0.8639` | `1.44x` | `30.4%` |
+| `constrained_beam_search` (1 query, `bw=16`) | `100,000` | `0.0584` | `0.0014` | `43.19x` | `97.7%` |
+| `constrained_beam_search` (20 queries, `bw=16`) | `100,000` | `1.0826` | `0.0151` | `71.50x` | `98.6%` |
+| `constrained_beam_search` (1 query, `bw=16`) | `200,000` | `0.1162` | `0.0015` | `78.18x` | `98.7%` |
+| `constrained_beam_search` (20 queries, `bw=16`) | `200,000` | `2.3755` | `0.0165` | `143.83x` | `99.3%` |
+| `unconstrained_beam_search` (20 queries, `bw=16`, `K=128`) | — | `0.1007` | `0.0304` | `3.31x` | `69.8%` |
+| `unconstrained_beam_search` (20 queries, `bw=64`, `K=128`) | — | `0.3869` | `0.1491` | `2.59x` | `61.5%` |
+
+After optimization, profiled function calls at `n = 200,000` dropped from `16,753,142` to `183,582` in `constrained_beam_search` (20 queries, `bw=16`), from `6,929,592` to `330,229` in `serialize_trie`, and from `2,623,419` to `928,999` in `load_trie`, with byte-for-byte identical JSON artifacts and bit-for-bit identical beam search results verified against the pre-optimization implementation.
+
 
 
 

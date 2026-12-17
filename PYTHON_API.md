@@ -80,7 +80,7 @@ Tokenize a `Dataset` of item embeddings and compute collision, utilization, pref
 - `diagnose(result, n_samples=500, temperature=0.7, seed=42, runtime_ms=0.0, metadata=None) -> DiagnosticReport`
   Computes full diagnostics for a `TokenizationResult`.
 - `PrefixTrie(codes=())`
-  Prefix trie over discrete SID tuples with `.insert(code)`, `.contains(code)`, `.valid_next_tokens(prefix=())`, and `.sample_constrained(rng, temperature=1.0, level_logits=None)`.
+  Prefix trie over discrete SID tuples with `.insert(code)`, `.contains(code)`, `.valid_next_tokens(prefix=())`, and `.sample_constrained(rng, temperature=1.0, level_logits=None)`. Supported construction/mutation entry points are `PrefixTrie.__init__`, `.insert()`, `trie_from_dict()`, and `load_trie()`; fixed-length and token invariants are tracked incrementally, and anomalies introduced via `.insert()` fall back to full traversal validation. Direct manual mutation of `trie.root` or `TrieNode` internals is unsupported and may bypass tracked-invariant validation fast paths.
 - `trie_to_dict(trie, *, n_items=None) -> dict[str, Any]` / `serialize_trie(trie, *, n_items=None) -> str`
   Serialize a non-empty fixed-length `PrefixTrie` to a versioned (`TRIE_FORMAT = "sid-doctor.trie"`, `TRIE_FORMAT_VERSION = 1`), deterministic dict or formatted JSON string with numerically sorted canonical integer token keys.
 - `trie_from_dict(data) -> PrefixTrie` / `load_trie(path) -> PrefixTrie`
@@ -341,3 +341,4 @@ Summary: unconstrained invalid=1/4, constrained invalid=0/4.
 - **Approximate search:** beam search is approximate; a narrow `beam_width` can prune the globally highest-scoring code before the final level.
 - **Raw score summation:** step scores are summed directly as supplied by `score_fn` with no normalization (no log-softmax) and no length penalty (all semantic IDs in this project have fixed length).
 - **Validity scope & no quality claim:** `unconstrained_beam_search` may return invalid IDs; `constrained_beam_search` guarantees 0% invalid IDs only because every step is restricted to trie-valid next tokens. No model training and no downstream retrieval quality (Recall@K, NDCG@K, or MRR) is claimed.
+- **Unsupported internal trie mutation:** `constrained_beam_search` uses an O(1) tracked-invariant validation fast path for `PrefixTrie` instances built or mutated only via `PrefixTrie.__init__`, `insert()`, `trie_from_dict()`, or `load_trie()` (anomalies introduced via `insert()` fall back to full traversal validation). Direct manual mutation of `trie.root` or `TrieNode` internals is unsupported and may bypass tracked-invariant validation.

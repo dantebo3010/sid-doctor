@@ -428,6 +428,76 @@ class TestTrieCli(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_trie_output_path(dir_path, force=True)
 
+    def test_serialize_trie_matches_json_dumps_trie_to_dict_byte_for_byte(self) -> None:
+        cases = [
+            [(0,), (10,), (2,), (5000,)],
+            [(0, 1), (0, 10), (0, 2), (4096, 5000)],
+            [(0, 0, 1), (0, 0, 10), (0, 12, 0), (10, 5, 100), (4096, 0, 9999)],
+            [(0, 1, 2, 3, 4), (0, 1, 2, 3, 10), (2, 0, 0, 0, 0)],
+        ]
+        for codes in cases:
+            with self.subTest(levels=len(codes[0])):
+                trie = PrefixTrie(codes)
+                expected = (
+                    json.dumps(trie_to_dict(trie, n_items=len(codes) + 2), indent=2, allow_nan=False)
+                    + "\n"
+                )
+                actual = serialize_trie(trie, n_items=len(codes) + 2)
+                self.assertEqual(actual, expected)
+
+                # Round-trip through load_trie (including tokens >= 4096)
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    p = Path(tmpdir) / "rt.json"
+                    p.write_text(actual, encoding="utf-8")
+                    loaded = load_trie(p)
+                self.assertEqual(loaded.size, trie.size)
+                self.assertEqual(serialize_trie(loaded, n_items=len(codes) + 2), expected)
+
+    def test_prefix_trie_subclass_uses_overridden_insert(self) -> None:
+        seen: list[tuple[int, ...]] = []
+
+        class TrackingTrie(PrefixTrie):
+            def insert(self, code: tuple[int, ...]) -> None:
+                seen.append(code)
+                super().insert(code)
+
+        t = TrackingTrie([(0, 1), (2, 3)])
+        self.assertEqual(seen, [(0, 1), (2, 3)])
+        self.assertEqual(t.size, 2)
+        self.assertEqual(serialize_trie(t), serialize_trie(PrefixTrie([(0, 1), (2, 3)])))
+
+    def test_insert_anomalies_rejected_by_serialize_trie(self) -> None:
+        trie_prefix = PrefixTrie([(0, 1), (0, 2)])
+        trie_prefix.insert((0, 1, 2))
+        with self.assertRaisesRegex(ValueError, "inconsistent code lengths"):
+            serialize_trie(trie_prefix)
+
+        trie_branch = PrefixTrie([(0, 1)])
+        trie_branch.insert((1, 2, 3))
+        with self.assertRaisesRegex(ValueError, "inconsistent code lengths"):
+            serialize_trie(trie_branch)
+
+        trie_neg = PrefixTrie([(0, 1)])
+        trie_neg.insert((-1, 1))
+        with self.assertRaisesRegex(ValueError, "Negative token"):
+            serialize_trie(trie_neg)
+
+        for bad_tok in (True, "0", 1.5):
+            with self.subTest(bad_tok=bad_tok):
+                trie_bad = PrefixTrie([(0, 1)])
+                trie_bad.insert((bad_tok, 1))  # type: ignore[arg-type]
+                with self.assertRaisesRegex(ValueError, "Non-integer token"):
+                    serialize_trie(trie_bad)
+
+    def test_empty_and_nonempty_generator_codes_in_serialize_trie(self) -> None:
+        empty_trie = PrefixTrie(c for c in ())
+        self.assertEqual(empty_trie.size, 0)
+        with self.assertRaisesRegex(ValueError, "empty"):
+            serialize_trie(empty_trie)
+
+        gen_trie = PrefixTrie(c for c in [(0, 1), (1, 0)])
+        self.assertEqual(serialize_trie(gen_trie), serialize_trie(PrefixTrie([(0, 1), (1, 0)])))
+
 
 if __name__ == "__main__":
     unittest.main()
