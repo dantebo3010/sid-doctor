@@ -137,6 +137,32 @@ Measured during the optimization pass on `Python 3.12.3`, `Linux-7.0.0-57-generi
 
 After optimization, profiled function calls at `n = 500,000` (explicit `K`) dropped from `3,070,361` to `479`.
 
+## Semantic-ID Compare Profiling & Optimization Note (Single-Machine Synthetic)
+
+Profiling `sid_doctor.audit.compare_sids` with `cProfile` on deterministic synthetic `SidCatalog` pairs (`L=3, K=128, active_K=120, skew_exponent=1.35, seed=42`, realistic churn: ~2% dropped, ~2% added, common items split 45% unchanged / 25% level-2 changed / 15% levels 1–2 changed / 15% all levels changed, `after` item order shuffled; temporary CSVs for CLI load+compare never committed) identified four main hot spots at `n = 500,000` (`8,805,490` total function calls):
+
+1. **Duplicate `Counter` passes (`18` passes for `L=3`, where only `9` are distinct):** `compare_sids` called `adjusted_rand_index` for `p_len = 1, 2, 3`, then again for full codes (duplicating `p_len = 3` when `before.levels == after.levels`), and then `compute_pair_retention` for prefix 1 and full codes (duplicating `p_len = 1` and full-code contingency tables).
+2. **Per-bucket Python `_comb2` calls (`4,082,838` calls) and generator steps:** iterating every bucket (including ~85% singletons with `c == 1`) in `adjusted_rand_index` and `compute_pair_retention`.
+3. **Redundant alignment dictionaries/lists:** building both `before_map` and `after_map` plus `common_ids` and double-lookup comprehensions, even when `before.item_ids` and `before.codes` are already parallel (or identical to `after.item_ids`).
+4. **Repeated prefix slice comprehensions and Python `sum(1 for ...)` loops:** allocating 1-element tuples `[code[:1] ...]` twice and slicing full-length tuples `[code[:L] ...]`.
+
+**Stdlib optimization applied (`src/sid_doctor/audit.py`, `src/sid_doctor/stability.py`):** `compare_sids` now fast-paths identical `item_ids` with zero dict/copy overhead and aligns differing IDs via C-level `map(after_map.get, ...)` + `filter(None, ...)` + `itertools.compress`; computes `(pairs_before, pairs_after, pairs_both)` once per distinct prefix length via a shared `_partition_pair_counts` helper (reusing prefix-1 for `prefix_ari[0]` and `pair_retention_prefix1`, and full-code counts for `full_code_ari`, `pair_retention_full`, `prefix_ari[-1]` when levels match, and catalog summaries when `only_in_before == 0` / `only_in_after == 0`); extracts prefix tokens via `operator.itemgetter` and exact matches via `sum(map(operator.eq, ...))`; and computes `sum(c * (c - 1) for c in counts.values() if c > 1) // 2` with singleton short-circuits in `_sum_comb2_counts` and `adjusted_rand_index`. All metric definitions, exact floats, ordering, quality gates, and error messages are preserved unchanged.
+
+**Before/after comparison (single-machine synthetic, CPU-only, pure Python):**
+
+Measured on `Python 3.12.3`, `Linux-7.0.0-57-generic-x86_64-with-glibc2.39` (`x86_64`, `cpu_count=4`), interleaved median of `3` timed repeats with `gc.collect()` between repeats (synthetic temporary/in-memory catalogs only; wall-clock timings vary across machines and CPU load; no downstream retrieval quality or tool comparison claims):
+
+| Workload | `n` | Before Median (s) | After Median (s) | Speedup | Reduction |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| In-memory `compare_sids` (churned + shuffled) | `200,000` | `1.6271` | `0.7393` | `2.20x` | `54.6%` |
+| In-memory `compare_sids` (churned + shuffled) | `500,000` | `4.6752` | `2.2474` | `2.08x` | `51.9%` |
+| CSV `load_sids` (both) + `compare_sids` (churned + shuffled) | `200,000` | `2.5377` | `1.3409` | `1.89x` | `47.2%` |
+| CSV `load_sids` (both) + `compare_sids` (churned + shuffled) | `500,000` | `6.9912` | `3.5121` | `1.99x` | `49.8%` |
+| In-memory `compare_sids` (aligned IDs) | `200,000` | `2.1646` | `0.8203` | `2.64x` | `62.1%` |
+| In-memory `compare_sids` (aligned IDs) | `500,000` | `4.5953` | `1.8646` | `2.46x` | `59.4%` |
+
+After optimization, profiled function calls in `compare_sids` at `n = 500,000` (churned + shuffled) dropped from `8,805,490` to `210,988` (`18 -> 9` `Counter` passes).
+
 
 
 

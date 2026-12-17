@@ -1030,5 +1030,247 @@ class TestAuditOptimizationEquivalence(unittest.TestCase):
         self.assertIn("Token 5 at level 1 for item 'first-bad' is >= codebook size 4.", str(ctx.exception))
 
 
+class TestCompareOptimizationEquivalence(unittest.TestCase):
+    """Verify optimized compare_sids, compute_pair_retention, and adjusted_rand_index match naive references."""
+
+    @staticmethod
+    def _naive_ari(labels_a: list[object], labels_b: list[object]) -> float:
+        from collections import Counter
+
+        n = len(labels_a)
+        if n == 1:
+            return 1.0
+        comb2 = lambda c: c * (c - 1) // 2
+        sum_c = sum(comb2(c) for c in Counter(zip(labels_a, labels_b)).values())
+        sum_a = sum(comb2(c) for c in Counter(labels_a).values())
+        sum_b = sum(comb2(c) for c in Counter(labels_b).values())
+        total = comb2(n)
+        expected = (sum_a * sum_b) / total
+        denom = 0.5 * (sum_a + sum_b) - expected
+        return 1.0 if denom == 0.0 else (sum_c - expected) / denom
+
+    @staticmethod
+    def _naive_pair_retention(
+        labels_before: list[object],
+        labels_after: list[object],
+    ) -> dict[str, object]:
+        from collections import Counter
+
+        comb2 = lambda c: c * (c - 1) // 2
+        pb = sum(comb2(c) for c in Counter(labels_before).values())
+        pa = sum(comb2(c) for c in Counter(labels_after).values())
+        pboth = sum(comb2(c) for c in Counter(zip(labels_before, labels_after)).values())
+        prec = (pboth / pa) if pa > 0 else None
+        rec = (pboth / pb) if pb > 0 else None
+        if prec is None or rec is None:
+            f1 = None
+        elif prec + rec == 0.0:
+            f1 = 0.0
+        else:
+            f1 = (2.0 * prec * rec) / (prec + rec)
+        return {
+            "pairs_before": pb,
+            "pairs_after": pa,
+            "pairs_both": pboth,
+            "precision": prec,
+            "recall": rec,
+            "f1": f1,
+        }
+
+    @classmethod
+    def _naive_compare_dict(cls, before: SidCatalog, after: SidCatalog) -> dict[str, object]:
+        b_map = dict(zip(before.item_ids, before.codes))
+        a_map = dict(zip(after.item_ids, after.codes))
+        common_ids = [i for i in before.item_ids if i in a_map]
+        b_common = [b_map[i] for i in common_ids]
+        a_common = [a_map[i] for i in common_ids]
+        n_common = len(common_ids)
+        min_levels = min(before.levels, after.levels)
+
+        def summarize(cat: SidCatalog) -> dict[str, object]:
+            u = len(set(cat.codes))
+            c = cat.n_items - u
+            return {
+                "source": cat.source,
+                "n_items": cat.n_items,
+                "levels": cat.levels,
+                "unique_base_codes": u,
+                "collision_count": c,
+                "collision_rate": c / cat.n_items,
+            }
+
+        exact_full = sum(1 for b, a in zip(b_common, a_common) if b == a)
+        exact_p1 = sum(1 for b, a in zip(b_common, a_common) if b[0] == a[0])
+        return {
+            "before": summarize(before),
+            "after": summarize(after),
+            "only_in_before": len(b_map) - n_common,
+            "only_in_after": len(a_map) - n_common,
+            "common_items": n_common,
+            "prefix_ari": [
+                {
+                    "prefix_len": p_len,
+                    "ari": cls._naive_ari(
+                        [c[:p_len] for c in b_common],
+                        [c[:p_len] for c in a_common],
+                    ),
+                }
+                for p_len in range(1, min_levels + 1)
+            ],
+            "full_code_ari": cls._naive_ari(b_common, a_common),
+            "exact_full_code_matches": exact_full,
+            "exact_full_code_match_rate": exact_full / n_common,
+            "exact_prefix1_matches": exact_p1,
+            "exact_prefix1_match_rate": exact_p1 / n_common,
+            "pair_retention_prefix1": cls._naive_pair_retention(
+                [c[:1] for c in b_common],
+                [c[:1] for c in a_common],
+            ),
+            "pair_retention_full": cls._naive_pair_retention(b_common, a_common),
+        }
+
+    def test_exact_equivalence_across_churn_alignment_levels_and_edge_cases(self) -> None:
+        import random
+        from sid_doctor.gates import build_compare_gates, evaluate_gates
+        from sid_doctor.stability import adjusted_rand_index
+
+        rng = random.Random(42)
+
+        def rand_code(levels: int, k: int = 12) -> tuple[int, ...]:
+            return tuple(int(k * (rng.random() ** 1.35)) for _ in range(levels))
+
+        # Skewed L=3 with realistic churn (~2% dropped, ~2% added, mixed level churn, shuffled)
+        b3_ids = [f"item_{i}" for i in range(600)]
+        b3_codes = [rand_code(3) for _ in range(600)]
+        a3_pairs: list[tuple[str, tuple[int, ...]]] = []
+        for item_id, code in zip(b3_ids, b3_codes):
+            if rng.random() < 0.05:
+                continue
+            r = rng.random()
+            if r < 0.45:
+                nc = code
+            elif r < 0.70:
+                nc = (code[0], code[1], int(12 * (rng.random() ** 1.35)))
+            elif r < 0.85:
+                nc = (code[0], int(12 * (rng.random() ** 1.35)), int(12 * (rng.random() ** 1.35)))
+            else:
+                nc = rand_code(3)
+            a3_pairs.append((item_id, nc))
+        for j in range(30):
+            a3_pairs.append((f"item_new_{j}", rand_code(3)))
+        rng.shuffle(a3_pairs)
+
+        # Shuffled with only_in_before == 0 and only_in_after > 0
+        a3_superset = list(zip(b3_ids, [rand_code(3) for _ in range(600)])) + [
+            (f"extra_{j}", rand_code(3)) for j in range(25)
+        ]
+        rng.shuffle(a3_superset)
+
+        cases: list[tuple[str, SidCatalog, SidCatalog]] = [
+            (
+                "single_common_item",
+                SidCatalog(["a", "b"], [(0, 1), (1, 0)], "t:b1"),
+                SidCatalog(["c", "a"], [(2, 3), (0, 1)], "t:a1"),
+            ),
+            (
+                "l1_aligned",
+                SidCatalog(["a", "b", "c", "d"], [(0,), (0,), (1,), (2,)], "t:b_l1"),
+                SidCatalog(["a", "b", "c", "d"], [(3,), (3,), (4,), (4,)], "t:a_l1"),
+            ),
+            (
+                "l1_shuffled_churn",
+                SidCatalog(["a", "b", "c", "d"], [(0,), (0,), (1,), (2,)], "t:b_l1c"),
+                SidCatalog(["d", "b", "e", "a"], [(4,), (3,), (9,), (3,)], "t:a_l1c"),
+            ),
+            (
+                "all_singletons",
+                SidCatalog(["a", "b", "c", "d"], [(0, 0), (0, 1), (1, 0), (1, 1)], "t:bs"),
+                SidCatalog(["a", "b", "c", "d"], [(1, 1), (1, 0), (0, 1), (0, 0)], "t:as"),
+            ),
+            (
+                "one_cluster_vs_singletons",
+                SidCatalog(["a", "b", "c", "d"], [(0, 0)] * 4, "t:b1c"),
+                SidCatalog(["a", "b", "c", "d"], [(0, 0), (0, 1), (1, 0), (1, 1)], "t:a1c"),
+            ),
+            (
+                "mismatched_l1_vs_l3",
+                SidCatalog(["a", "b", "c", "d"], [(0,), (0,), (1,), (1,)], "t:bl1"),
+                SidCatalog(["d", "b", "c", "a"], [(1, 0, 2), (0, 1, 0), (1, 0, 2), (0, 1, 1)], "t:al3"),
+            ),
+            (
+                "mismatched_l2_vs_l3",
+                SidCatalog(["a", "b", "c", "d", "e"], [(0, 0), (0, 0), (0, 1), (1, 0), (1, 0)], "t:bl2"),
+                SidCatalog(["a", "b", "c", "d", "e"], [(0, 0, 1), (0, 0, 2), (0, 1, 0), (1, 0, 0), (1, 0, 0)], "t:al3b"),
+            ),
+            (
+                "mismatched_l3_vs_l2",
+                SidCatalog(["a", "b", "c", "d", "e"], [(0, 0, 1), (0, 0, 2), (0, 1, 0), (1, 0, 0), (1, 0, 0)], "t:bl3"),
+                SidCatalog(["e", "c", "a", "d", "b"], [(1, 0), (0, 1), (0, 0), (1, 0), (0, 0)], "t:al2"),
+            ),
+            (
+                "skewed_l3_churned_shuffled",
+                SidCatalog(b3_ids, b3_codes, "t:b3"),
+                SidCatalog([p[0] for p in a3_pairs], [p[1] for p in a3_pairs], "t:a3"),
+            ),
+            (
+                "skewed_l3_aligned",
+                SidCatalog(b3_ids, b3_codes, "t:b3_al"),
+                SidCatalog(list(b3_ids), [rand_code(3) for _ in range(600)], "t:a3_al"),
+            ),
+            (
+                "skewed_l3_superset_shuffled",
+                SidCatalog(b3_ids, b3_codes, "t:b3_sup"),
+                SidCatalog([p[0] for p in a3_superset], [p[1] for p in a3_superset], "t:a3_sup"),
+            ),
+            (
+                "skewed_l4_aligned",
+                SidCatalog([f"i{i}" for i in range(400)], [rand_code(4, 8) for _ in range(400)], "t:b4"),
+                SidCatalog([f"i{i}" for i in range(400)], [rand_code(4, 8) for _ in range(400)], "t:a4"),
+            ),
+        ]
+
+        specs = build_compare_gates(min_prefix1_ari=0.5, min_full_code_ari=0.2)
+        for name, before_cat, after_cat in cases:
+            with self.subTest(case=name):
+                rep = compare_sids(before_cat, after_cat)
+                expected = self._naive_compare_dict(before_cat, after_cat)
+                actual = rep.to_dict()
+                for key, exp_val in expected.items():
+                    self.assertEqual(actual[key], exp_val, msg=f"Mismatch in {key} for {name}")
+                self.assertEqual(
+                    evaluate_gates(rep, specs),
+                    evaluate_gates(
+                        {
+                            "prefix1_ari": expected["prefix_ari"][0]["ari"],
+                            "full_code_ari": expected["full_code_ari"],
+                        },
+                        specs,
+                    ),
+                )
+
+        # Standalone adjusted_rand_index and compute_pair_retention match naive references
+        self.assertEqual(
+            adjusted_rand_index(b3_codes, b3_codes),
+            self._naive_ari(b3_codes, b3_codes),
+        )
+        other_codes = [rand_code(3) for _ in range(600)]
+        self.assertEqual(
+            adjusted_rand_index(b3_codes, other_codes),
+            self._naive_ari(b3_codes, other_codes),
+        )
+        pr = compute_pair_retention(b3_codes, other_codes)
+        self.assertEqual(
+            {
+                "pairs_before": pr.pairs_before,
+                "pairs_after": pr.pairs_after,
+                "pairs_both": pr.pairs_both,
+                "precision": pr.precision,
+                "recall": pr.recall,
+                "f1": pr.f1,
+            },
+            self._naive_pair_retention(b3_codes, other_codes),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

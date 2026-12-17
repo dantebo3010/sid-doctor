@@ -43,13 +43,28 @@ def adjusted_rand_index(
     if n == 1:
         return 1.0
 
-    contingency = Counter(zip(labels_a, labels_b))
     row_sums = Counter(labels_a)
     col_sums = Counter(labels_b)
 
-    sum_comb_c = sum(_comb2(c) for c in contingency.values())
-    sum_comb_a = sum(_comb2(c) for c in row_sums.values())
-    sum_comb_b = sum(_comb2(c) for c in col_sums.values())
+    sum_comb_a = (
+        0
+        if len(row_sums) == n
+        else sum(c * (c - 1) for c in row_sums.values() if c > 1) // 2
+    )
+    sum_comb_b = (
+        0
+        if len(col_sums) == n
+        else sum(c * (c - 1) for c in col_sums.values() if c > 1) // 2
+    )
+    if sum_comb_a == 0 or sum_comb_b == 0:
+        sum_comb_c = 0
+    else:
+        contingency = Counter(zip(labels_a, labels_b))
+        sum_comb_c = (
+            0
+            if len(contingency) == n
+            else sum(c * (c - 1) for c in contingency.values() if c > 1) // 2
+        )
     total_pairs = _comb2(n)
 
     expected_index = (sum_comb_a * sum_comb_b) / total_pairs

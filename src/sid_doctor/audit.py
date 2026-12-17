@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import heapq
+import itertools
 import math
 import operator
 import statistics
@@ -11,7 +12,6 @@ from dataclasses import asdict, dataclass
 from typing import Any, Hashable, Sequence
 
 from .sidfiles import SidCatalog
-from .stability import adjusted_rand_index
 
 MAX_COLLISION_BUCKETS = 1_000
 DEFAULT_MAX_COLLISION_ITEM_IDS = 100
@@ -629,23 +629,34 @@ def _summarize_catalog(catalog: SidCatalog) -> FileSummary:
     )
 
 
-def compute_pair_retention(
-    labels_before: Sequence[Hashable],
-    labels_after: Sequence[Hashable],
+def _sum_comb2_counts(counts: Counter[Any], n: int) -> int:
+    if len(counts) == n:
+        return 0
+    return sum(c * (c - 1) for c in counts.values() if c > 1) // 2
+
+
+def _ari_from_pair_counts(
+    pairs_a: int,
+    pairs_b: int,
+    pairs_both: int,
+    n: int,
+) -> float:
+    if n == 1:
+        return 1.0
+    total_pairs = _comb2(n)
+    expected_index = (pairs_a * pairs_b) / total_pairs
+    max_index = 0.5 * (pairs_a + pairs_b)
+    denom = max_index - expected_index
+    if denom == 0.0:
+        return 1.0
+    return (pairs_both - expected_index) / denom
+
+
+def _pair_retention_from_counts(
+    pairs_before: int,
+    pairs_after: int,
+    pairs_both: int,
 ) -> PairRetention:
-    """Compute co-membership pair retention in O(n) from contingency counts."""
-    if len(labels_before) != len(labels_after):
-        raise ValueError(
-            f"Label sequences must have equal length, got {len(labels_before)} and {len(labels_after)}."
-        )
-    row_sums = Counter(labels_before)
-    col_sums = Counter(labels_after)
-    contingency = Counter(zip(labels_before, labels_after))
-
-    pairs_before = sum(_comb2(c) for c in row_sums.values())
-    pairs_after = sum(_comb2(c) for c in col_sums.values())
-    pairs_both = sum(_comb2(c) for c in contingency.values())
-
     precision = (pairs_both / pairs_after) if pairs_after > 0 else None
     recall = (pairs_both / pairs_before) if pairs_before > 0 else None
     if precision is None or recall is None:
@@ -654,7 +665,6 @@ def compute_pair_retention(
         f1 = 0.0
     else:
         f1 = (2.0 * precision * recall) / (precision + recall)
-
     return PairRetention(
         pairs_before=pairs_before,
         pairs_after=pairs_after,
@@ -665,6 +675,39 @@ def compute_pair_retention(
     )
 
 
+def _partition_pair_counts(
+    labels_a: Sequence[Hashable],
+    labels_b: Sequence[Hashable],
+    n: int,
+) -> tuple[int, int, int, int, int]:
+    row_sums = Counter(labels_a)
+    col_sums = Counter(labels_b)
+    pairs_a = _sum_comb2_counts(row_sums, n)
+    pairs_b = _sum_comb2_counts(col_sums, n)
+    if pairs_a == 0 or pairs_b == 0:
+        pairs_both = 0
+    else:
+        contingency = Counter(zip(labels_a, labels_b))
+        pairs_both = _sum_comb2_counts(contingency, n)
+    return pairs_a, pairs_b, pairs_both, len(row_sums), len(col_sums)
+
+
+def compute_pair_retention(
+    labels_before: Sequence[Hashable],
+    labels_after: Sequence[Hashable],
+) -> PairRetention:
+    """Compute co-membership pair retention in O(n) from contingency counts."""
+    n = len(labels_before)
+    if n != len(labels_after):
+        raise ValueError(
+            f"Label sequences must have equal length, got {n} and {len(labels_after)}."
+        )
+    pairs_before, pairs_after, pairs_both, _, _ = _partition_pair_counts(
+        labels_before, labels_after, n
+    )
+    return _pair_retention_from_counts(pairs_before, pairs_after, pairs_both)
+
+
 def compare_sids(
     before: SidCatalog,
     after: SidCatalog,
@@ -672,52 +715,140 @@ def compare_sids(
     runtime_ms: float = 0.0,
 ) -> CompareReport:
     """Compare two pre-computed SidCatalogs on their common item IDs."""
-    before_map = dict(zip(before.item_ids, before.codes))
-    after_map = dict(zip(after.item_ids, after.codes))
+    if before.item_ids == after.item_ids:
+        before_common = before.codes
+        after_common = after.codes
+        n_common = len(before_common)
+        only_in_before = 0
+        only_in_after = 0
+    else:
+        after_map = dict(zip(after.item_ids, after.codes))
+        raw_after = list(map(after_map.get, before.item_ids))
+        after_common = list(filter(None, raw_after))
+        n_common = len(after_common)
+        if n_common == len(before.item_ids):
+            before_common = before.codes
+        else:
+            before_common = list(itertools.compress(before.codes, raw_after))
+        only_in_before = len(before.item_ids) - n_common
+        only_in_after = len(after_map) - n_common
 
-    common_ids = [item_id for item_id in before.item_ids if item_id in after_map]
-    only_in_before = len(before_map) - len(common_ids)
-    only_in_after = len(after_map) - len(common_ids)
-
-    if not common_ids:
+    if n_common == 0:
         raise ValueError(
             f"Zero common item IDs between '{before.source}' ({before.n_items} items) "
             f"and '{after.source}' ({after.n_items} items)."
         )
 
-    before_common = [before_map[item_id] for item_id in common_ids]
-    after_common = [after_map[item_id] for item_id in common_ids]
-    n_common = len(common_ids)
+    before_levels = before.levels
+    after_levels = after.levels
+    min_levels = min(before_levels, after_levels)
 
-    min_levels = min(before.levels, after.levels)
+    # Prefix length 1 (level 0): shared between prefix_ari[0], pair_retention_prefix1,
+    # and exact_prefix1_matches without allocating 1-element prefix tuples.
+    b_p1 = list(map(operator.itemgetter(0), before_common))
+    a_p1 = list(map(operator.itemgetter(0), after_common))
+    p1_a, p1_b, p1_both, unique_b_p1, unique_a_p1 = _partition_pair_counts(
+        b_p1, a_p1, n_common
+    )
     prefix_ari = [
         PrefixAri(
-            prefix_len=p_len,
-            ari=adjusted_rand_index(
-                [code[:p_len] for code in before_common],
-                [code[:p_len] for code in after_common],
-            ),
+            prefix_len=1,
+            ari=_ari_from_pair_counts(p1_a, p1_b, p1_both, n_common),
         )
-        for p_len in range(1, min_levels + 1)
     ]
-    full_code_ari = adjusted_rand_index(before_common, after_common)
+    pair_ret_p1 = _pair_retention_from_counts(p1_a, p1_b, p1_both)
+    exact_prefix1_matches = sum(map(operator.eq, b_p1, a_p1))
+    del b_p1, a_p1
 
-    exact_full_matches = sum(
-        1 for b, a in zip(before_common, after_common) if b == a
-    )
-    exact_prefix1_matches = sum(
-        1 for b, a in zip(before_common, after_common) if b[0] == a[0]
-    )
+    # Intermediate prefixes (2 .. min_levels - 1)
+    for p_len in range(2, min_levels):
+        getter = operator.itemgetter(*range(p_len))
+        b_p = list(map(getter, before_common))
+        a_p = list(map(getter, after_common))
+        pa, pb, pboth, _, _ = _partition_pair_counts(b_p, a_p, n_common)
+        prefix_ari.append(
+            PrefixAri(
+                prefix_len=p_len,
+                ari=_ari_from_pair_counts(pa, pb, pboth, n_common),
+            )
+        )
+        del b_p, a_p
 
-    pair_ret_p1 = compute_pair_retention(
-        [code[:1] for code in before_common],
-        [code[:1] for code in after_common],
-    )
-    pair_ret_full = compute_pair_retention(before_common, after_common)
+    # Full-code ARI & pair retention (reused for prefix_ari[-1] when levels match)
+    if before_levels == after_levels:
+        if min_levels == 1:
+            full_code_ari = prefix_ari[0].ari
+            pair_ret_full = pair_ret_p1
+            exact_full_matches = exact_prefix1_matches
+            unique_b_common = unique_b_p1
+            unique_a_common = unique_a_p1
+        else:
+            full_a, full_b, full_both, unique_b_common, unique_a_common = (
+                _partition_pair_counts(before_common, after_common, n_common)
+            )
+            full_code_ari = _ari_from_pair_counts(full_a, full_b, full_both, n_common)
+            prefix_ari.append(PrefixAri(prefix_len=min_levels, ari=full_code_ari))
+            pair_ret_full = _pair_retention_from_counts(full_a, full_b, full_both)
+            exact_full_matches = sum(map(operator.eq, before_common, after_common))
+    else:
+        if min_levels >= 2:
+            getter = operator.itemgetter(*range(min_levels))
+            b_p = (
+                before_common
+                if before_levels == min_levels
+                else list(map(getter, before_common))
+            )
+            a_p = (
+                after_common
+                if after_levels == min_levels
+                else list(map(getter, after_common))
+            )
+            pa, pb, pboth, _, _ = _partition_pair_counts(b_p, a_p, n_common)
+            prefix_ari.append(
+                PrefixAri(
+                    prefix_len=min_levels,
+                    ari=_ari_from_pair_counts(pa, pb, pboth, n_common),
+                )
+            )
+            del b_p, a_p
+        full_a, full_b, full_both, unique_b_common, unique_a_common = (
+            _partition_pair_counts(before_common, after_common, n_common)
+        )
+        full_code_ari = _ari_from_pair_counts(full_a, full_b, full_both, n_common)
+        pair_ret_full = _pair_retention_from_counts(full_a, full_b, full_both)
+        exact_full_matches = sum(map(operator.eq, before_common, after_common))
+
+    if only_in_before == 0:
+        n_b = before.n_items
+        coll_b = n_b - unique_b_common
+        before_summary = FileSummary(
+            source=before.source,
+            n_items=n_b,
+            levels=before_levels,
+            unique_base_codes=unique_b_common,
+            collision_count=coll_b,
+            collision_rate=coll_b / n_b,
+        )
+    else:
+        before_summary = _summarize_catalog(before)
+
+    if only_in_after == 0:
+        n_a = after.n_items
+        coll_a = n_a - unique_a_common
+        after_summary = FileSummary(
+            source=after.source,
+            n_items=n_a,
+            levels=after_levels,
+            unique_base_codes=unique_a_common,
+            collision_count=coll_a,
+            collision_rate=coll_a / n_a,
+        )
+    else:
+        after_summary = _summarize_catalog(after)
 
     return CompareReport(
-        before=_summarize_catalog(before),
-        after=_summarize_catalog(after),
+        before=before_summary,
+        after=after_summary,
         only_in_before=only_in_before,
         only_in_after=only_in_after,
         common_items=n_common,
