@@ -735,6 +735,34 @@ class TestE7VerdictsAbortsAndSmoke(unittest.TestCase):
             with self.subTest(exp_readme_snippet=snippet):
                 self.assertIn(snippet, exp_readme_text)
 
+        html_text = (repo_root / "docs" / "index.html").read_text(encoding="utf-8")
+        html_snippets = [
+            'id="sec-e7"',
+            str(hyp["verdict"]).upper(),
+            f"{hyp['H_exact']:.4f}",
+            f"{hyp['H_rk24']:.4f}",
+            f"{hyp['H_pop']:.4f}",
+            f"{k12_10['item_hit']['mean']:.4f}",
+            f"{k12_10['sid_hit']['mean']:.4f}",
+            f"{k24_10['sid_hit']['mean']:.4f}",
+            f"{k24_10['item_ndcg']['mean']:.4f}",
+            f"{k12_10['item_ndcg']['mean']:.4f}",
+            f"{k24_10['hit_inflation_ratio']['mean']:.4f}",
+            f"{k12_10['hit_inflation_ratio']['mean']:.4f}",
+            f"{k24_diag['pre_suffix_collision_rate']['mean']:.4f}",
+            f"{k12_diag['pre_suffix_collision_rate']['mean']:.4f}",
+            f"{hyp['retention_ratio_vs_exact'] * 100:.1f}%",
+            f"N={cs['n_catalog']:,}",
+            "experiments/E7_PROTOCOL.md",
+            "experiments/results/e7_online_retail_ii.json",
+            "examples/e7-retail-basket.svg",
+            "10.24432/C5CG6D",
+        ]
+        for snippet in html_snippets:
+            with self.subTest(html_snippet=snippet):
+                self.assertIn(snippet, html_text)
+        self.assertTrue((repo_root / "examples" / "e7-retail-basket.svg").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

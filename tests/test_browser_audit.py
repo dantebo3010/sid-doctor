@@ -127,6 +127,25 @@ class TestBrowserAuditStatic(unittest.TestCase):
             with self.subTest(snippet=snippet):
                 self.assertIn(snippet, html_src)
 
+    def test_try_it_examples_and_commands_present_in_readme_and_html(self) -> None:
+        html_src = HTML_PATH.read_text(encoding="utf-8")
+        readme_src = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        for rel in (
+            "examples/sids_before.jsonl",
+            "examples/sids_after.jsonl",
+            "examples/predictions_cce.jsonl",
+        ):
+            self.assertTrue((REPO_ROOT / rel).is_file(), f"missing {rel}")
+        commands = (
+            "PYTHONPATH=src python3 -m sid_doctor audit examples/sids_before.jsonl --codebook-size 4",
+            "PYTHONPATH=src python3 -m sid_doctor compare examples/sids_before.jsonl examples/sids_after.jsonl",
+            "PYTHONPATH=src python3 -m sid_doctor evaluate --sids examples/sids_before.jsonl --predictions examples/predictions_cce.jsonl",
+        )
+        for cmd in commands:
+            with self.subTest(cmd=cmd):
+                self.assertIn(cmd, readme_src)
+                self.assertIn(cmd, html_src)
+
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class TestBrowserAuditNode(unittest.TestCase):
