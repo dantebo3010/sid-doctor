@@ -6,19 +6,27 @@ Tokenizers for Generative Recommendation", arXiv:2605.25330v2, CIKM 2026.
 
 from __future__ import annotations
 
+import io
 import json
 import math
 import time
 from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Sequence, TextIO
 
-from .sidfiles import JSONL_EXTENSIONS, SidCatalog, load_sids
+from .sidfiles import (
+    JSONL_EXTENSIONS,
+    SidCatalog,
+    _read_gzip_text_bounded,
+    load_sids,
+)
 
 MAX_EVAL_QUERIES = 500_000
 MAX_PREDICTIONS_PER_QUERY = 1_000
 DEFAULT_KS: tuple[int, ...] = (5, 10)
+PREDICTION_GZIP_EXTENSIONS = (".jsonl.gz", ".ndjson.gz")
+PREDICTION_EXTENSIONS = (*JSONL_EXTENSIONS, *PREDICTION_GZIP_EXTENSIONS)
 
 CCE_CITATION = (
     "Zhang et al., 'Faithful Evaluation of Semantic-ID Tokenizers for "
@@ -174,11 +182,145 @@ def _parse_prediction_sid(
     return tuple(tokens)
 
 
+def _resolve_predictions_format(file_path: Path) -> tuple[str, bool]:
+    """Validate predictions file extension and return ``(format_label, is_gzip)``."""
+    suffix = file_path.suffix.lower()
+    if suffix == ".gz":
+        suffixes = [s.lower() for s in file_path.suffixes]
+        double_ext = "".join(suffixes[-2:]) if len(suffixes) >= 2 else ".gz"
+        if double_ext in PREDICTION_GZIP_EXTENSIONS:
+            return double_ext.lstrip("."), True
+        raise ValueError(
+            f"Unsupported gzipped predictions file extension '{double_ext}' for '{file_path.name}'. "
+            f"Supported gzipped extensions: {', '.join(PREDICTION_GZIP_EXTENSIONS)} "
+            f"(all supported extensions: {', '.join(PREDICTION_EXTENSIONS)})."
+        )
+    if suffix in JSONL_EXTENSIONS:
+        return suffix.lstrip("."), False
+    ext_desc = f"'{suffix}'" if suffix else "no extension"
+    raise ValueError(
+        f"Unsupported predictions file extension {ext_desc} for '{file_path.name}'. "
+        f"Supported extensions: {', '.join(PREDICTION_EXTENSIONS)}."
+    )
+
+
+def _parse_predictions_stream(
+    stream: TextIO,
+    *,
+    filename: str,
+    catalog: SidCatalog,
+) -> list[EvaluationQuery]:
+    catalog_item_set = set(catalog.item_ids)
+    expected_levels = catalog.levels
+    queries: list[EvaluationQuery] = []
+    seen_query_ids: dict[str, int] = {}
+
+    for line_no, raw_line in enumerate(stream, start=1):
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+
+        if len(queries) >= MAX_EVAL_QUERIES:
+            raise ValueError(
+                f"Predictions file '{filename}' exceeds safety cap "
+                f"MAX_EVAL_QUERIES={MAX_EVAL_QUERIES} (at line {line_no})."
+            )
+
+        ctx = f"line {line_no}"
+        try:
+            obj = json.loads(stripped)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"Invalid JSON in '{filename}' at {ctx}: {exc.msg}."
+            ) from exc
+
+        if not isinstance(obj, dict):
+            raise ValueError(
+                f"Expected JSON object in '{filename}' at {ctx}, "
+                f"got {type(obj).__name__}."
+            )
+
+        if "query_id" not in obj:
+            raise ValueError(
+                f"Missing required field 'query_id' in '{filename}' at {ctx}."
+            )
+        raw_qid = obj["query_id"]
+        if not isinstance(raw_qid, str) or not raw_qid.strip():
+            raise ValueError(
+                f"Field 'query_id' must be a non-empty string in '{filename}' "
+                f"at {ctx}, got {raw_qid!r}."
+            )
+        if raw_qid in seen_query_ids:
+            raise ValueError(
+                f"Duplicate query_id {raw_qid!r} in '{filename}' at {ctx} "
+                f"(first seen at line {seen_query_ids[raw_qid]})."
+            )
+        seen_query_ids[raw_qid] = line_no
+
+        if "target" not in obj:
+            raise ValueError(
+                f"Missing required field 'target' in '{filename}' at {ctx}."
+            )
+        raw_target = obj["target"]
+        if not isinstance(raw_target, str) or not raw_target.strip():
+            raise ValueError(
+                f"Field 'target' must be a non-empty string in '{filename}' "
+                f"at {ctx}, got {raw_target!r}."
+            )
+        if raw_target not in catalog_item_set:
+            raise ValueError(
+                f"Target item {raw_target!r} not found in catalog '{catalog.source}' "
+                f"('{filename}' at {ctx}, query_id={raw_qid!r})."
+            )
+
+        if "predictions" not in obj:
+            raise ValueError(
+                f"Missing required field 'predictions' in '{filename}' at {ctx}."
+            )
+        raw_preds = obj["predictions"]
+        if not isinstance(raw_preds, list):
+            raise ValueError(
+                f"Field 'predictions' must be a list in '{filename}' at {ctx}, "
+                f"got {type(raw_preds).__name__}."
+            )
+        if len(raw_preds) > MAX_PREDICTIONS_PER_QUERY:
+            raise ValueError(
+                f"Query {raw_qid!r} in '{filename}' at {ctx} has "
+                f"{len(raw_preds)} predictions, exceeding safety cap "
+                f"MAX_PREDICTIONS_PER_QUERY={MAX_PREDICTIONS_PER_QUERY}."
+            )
+
+        parsed_preds = tuple(
+            _parse_prediction_sid(
+                pred,
+                expected_levels=expected_levels,
+                context=f"'{filename}' {ctx}, query_id={raw_qid!r}, prediction[{idx}]",
+            )
+            for idx, pred in enumerate(raw_preds)
+        )
+        queries.append(
+            EvaluationQuery(
+                query_id=raw_qid,
+                target=raw_target,
+                predictions=parsed_preds,
+            )
+        )
+
+    if not queries:
+        raise ValueError(f"Predictions file '{filename}' contains no queries.")
+
+    return queries
+
+
 def load_predictions(
     path: str | Path,
     catalog: SidCatalog,
 ) -> list[EvaluationQuery]:
     """Load and validate a JSONL/NDJSON predictions file against a SidCatalog.
+
+    Supported extensions: ``.jsonl``, ``.ndjson``, ``.jsonl.gz``, and
+    ``.ndjson.gz`` (gzipped files are decompressed in memory via stdlib ``gzip``
+    with bounded chunked reads capped at ``MAX_GZIP_DECOMPRESSED_BYTES``).
 
     Each non-blank line must be a JSON object:
         {"query_id": "...", "target": "<item id>", "predictions": [[int, ...], ...]}
@@ -191,120 +333,30 @@ def load_predictions(
         raise FileNotFoundError(f"Predictions file not found: {file_path}")
     if file_path.is_dir():
         raise ValueError(f"Predictions path is a directory, not a file: {file_path}")
-    suffix = file_path.suffix.lower()
-    if suffix not in JSONL_EXTENSIONS:
-        ext_desc = f"'{suffix}'" if suffix else "no extension"
-        raise ValueError(
-            f"Unsupported predictions file extension {ext_desc} for '{file_path.name}'. "
-            f"Supported extensions: {', '.join(JSONL_EXTENSIONS)}."
-        )
+    _, is_gzip = _resolve_predictions_format(file_path)
 
-    catalog_item_set = set(catalog.item_ids)
-    expected_levels = catalog.levels
-    queries: list[EvaluationQuery] = []
-    seen_query_ids: dict[str, int] = {}
+    if is_gzip:
+        raw_text = _read_gzip_text_bounded(
+            file_path,
+            file_label="predictions file",
+        )
+        return _parse_predictions_stream(
+            io.StringIO(raw_text, newline=None),
+            filename=file_path.name,
+            catalog=catalog,
+        )
 
     try:
         with file_path.open("r", encoding="utf-8") as f:
-            for line_no, raw_line in enumerate(f, start=1):
-                stripped = raw_line.strip()
-                if not stripped:
-                    continue
-
-                if len(queries) >= MAX_EVAL_QUERIES:
-                    raise ValueError(
-                        f"Predictions file '{file_path.name}' exceeds safety cap "
-                        f"MAX_EVAL_QUERIES={MAX_EVAL_QUERIES} (at line {line_no})."
-                    )
-
-                ctx = f"line {line_no}"
-                try:
-                    obj = json.loads(stripped)
-                except json.JSONDecodeError as exc:
-                    raise ValueError(
-                        f"Invalid JSON in '{file_path.name}' at {ctx}: {exc.msg}."
-                    ) from exc
-
-                if not isinstance(obj, dict):
-                    raise ValueError(
-                        f"Expected JSON object in '{file_path.name}' at {ctx}, "
-                        f"got {type(obj).__name__}."
-                    )
-
-                if "query_id" not in obj:
-                    raise ValueError(
-                        f"Missing required field 'query_id' in '{file_path.name}' at {ctx}."
-                    )
-                raw_qid = obj["query_id"]
-                if not isinstance(raw_qid, str) or not raw_qid.strip():
-                    raise ValueError(
-                        f"Field 'query_id' must be a non-empty string in '{file_path.name}' "
-                        f"at {ctx}, got {raw_qid!r}."
-                    )
-                if raw_qid in seen_query_ids:
-                    raise ValueError(
-                        f"Duplicate query_id {raw_qid!r} in '{file_path.name}' at {ctx} "
-                        f"(first seen at line {seen_query_ids[raw_qid]})."
-                    )
-                seen_query_ids[raw_qid] = line_no
-
-                if "target" not in obj:
-                    raise ValueError(
-                        f"Missing required field 'target' in '{file_path.name}' at {ctx}."
-                    )
-                raw_target = obj["target"]
-                if not isinstance(raw_target, str) or not raw_target.strip():
-                    raise ValueError(
-                        f"Field 'target' must be a non-empty string in '{file_path.name}' "
-                        f"at {ctx}, got {raw_target!r}."
-                    )
-                if raw_target not in catalog_item_set:
-                    raise ValueError(
-                        f"Target item {raw_target!r} not found in catalog '{catalog.source}' "
-                        f"('{file_path.name}' at {ctx}, query_id={raw_qid!r})."
-                    )
-
-                if "predictions" not in obj:
-                    raise ValueError(
-                        f"Missing required field 'predictions' in '{file_path.name}' at {ctx}."
-                    )
-                raw_preds = obj["predictions"]
-                if not isinstance(raw_preds, list):
-                    raise ValueError(
-                        f"Field 'predictions' must be a list in '{file_path.name}' at {ctx}, "
-                        f"got {type(raw_preds).__name__}."
-                    )
-                if len(raw_preds) > MAX_PREDICTIONS_PER_QUERY:
-                    raise ValueError(
-                        f"Query {raw_qid!r} in '{file_path.name}' at {ctx} has "
-                        f"{len(raw_preds)} predictions, exceeding safety cap "
-                        f"MAX_PREDICTIONS_PER_QUERY={MAX_PREDICTIONS_PER_QUERY}."
-                    )
-
-                parsed_preds = tuple(
-                    _parse_prediction_sid(
-                        pred,
-                        expected_levels=expected_levels,
-                        context=f"'{file_path.name}' {ctx}, query_id={raw_qid!r}, prediction[{idx}]",
-                    )
-                    for idx, pred in enumerate(raw_preds)
-                )
-                queries.append(
-                    EvaluationQuery(
-                        query_id=raw_qid,
-                        target=raw_target,
-                        predictions=parsed_preds,
-                    )
-                )
+            return _parse_predictions_stream(
+                f,
+                filename=file_path.name,
+                catalog=catalog,
+            )
     except UnicodeDecodeError as exc:
         raise ValueError(
             f"Predictions file '{file_path.name}' is not valid UTF-8: {exc.reason}."
         ) from exc
-
-    if not queries:
-        raise ValueError(f"Predictions file '{file_path.name}' contains no queries.")
-
-    return queries
 
 
 def _evaluate_query_at_k(
@@ -495,12 +547,12 @@ def evaluate_files(
     ks: Sequence[int] = DEFAULT_KS,
     ids_path: str | Path | None = None,
 ) -> EvaluationReport:
-    """Load a SID catalog and JSONL/NDJSON predictions file and compute CCE metrics."""
+    """Load a SID catalog and JSONL/NDJSON (or .jsonl.gz/.ndjson.gz) predictions file and compute CCE metrics."""
     t0 = time.perf_counter()
     catalog = load_sids(sids_path, ids_path=ids_path)
     pred_path = Path(predictions_path)
     queries = load_predictions(pred_path, catalog)
-    pred_fmt = pred_path.suffix.lower().lstrip(".")
+    pred_fmt, _ = _resolve_predictions_format(pred_path)
     report = evaluate_predictions(
         catalog,
         queries,

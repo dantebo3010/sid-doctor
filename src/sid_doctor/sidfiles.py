@@ -268,16 +268,18 @@ def _read_gzip_bytes_bounded(
     path: Path,
     *,
     max_bytes: int | None = None,
+    file_label: str = "SID file",
 ) -> bytes:
     """Stream-decompress a gzip file into memory with a strict upper bound on bytes."""
     cap = MAX_GZIP_DECOMPRESSED_BYTES if max_bytes is None else max_bytes
     if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
         raise ValueError(f"max_bytes must be an integer >= 1, got {cap!r}.")
     if path.is_dir():
-        raise ValueError(f"Gzipped SID path is a directory, not a file: {path}")
+        dir_label = "SID" if file_label == "SID file" else file_label
+        raise ValueError(f"Gzipped {dir_label} path is a directory, not a file: {path}")
     if path.stat().st_size == 0:
         raise ValueError(
-            f"Invalid, corrupt, or truncated gzip SID file '{path.name}': file is empty (0 bytes)."
+            f"Invalid, corrupt, or truncated gzip {file_label} '{path.name}': file is empty (0 bytes)."
         )
 
     chunks: list[bytes] = []
@@ -293,7 +295,7 @@ def _read_gzip_bytes_bounded(
                 total += len(chunk)
                 if total > cap:
                     raise ValueError(
-                        f"Decompressed size of gzipped SID file '{path.name}' "
+                        f"Decompressed size of gzipped {file_label} '{path.name}' "
                         f"exceeds safety cap MAX_GZIP_DECOMPRESSED_BYTES={cap}."
                     )
                 chunks.append(chunk)
@@ -301,7 +303,7 @@ def _read_gzip_bytes_bounded(
         raise
     except (gzip.BadGzipFile, zlib.error, EOFError, OSError) as exc:
         raise ValueError(
-            f"Invalid, corrupt, or truncated gzip SID file '{path.name}': {exc}"
+            f"Invalid, corrupt, or truncated gzip {file_label} '{path.name}': {exc}"
         ) from exc
 
     return b"".join(chunks)
@@ -311,14 +313,15 @@ def _read_gzip_text_bounded(
     path: Path,
     *,
     max_bytes: int | None = None,
+    file_label: str = "SID file",
 ) -> str:
-    """Decompress a gzipped UTF-8 text SID file with bounded reads."""
-    raw = _read_gzip_bytes_bounded(path, max_bytes=max_bytes)
+    """Decompress a gzipped UTF-8 text file with bounded reads."""
+    raw = _read_gzip_bytes_bounded(path, max_bytes=max_bytes, file_label=file_label)
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ValueError(
-            f"Gzipped SID file '{path.name}' is not valid UTF-8: {exc}"
+            f"Gzipped {file_label} '{path.name}' is not valid UTF-8: {exc}"
         ) from exc
 
 

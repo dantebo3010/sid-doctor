@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import gzip
 import io
 import json
 import math
@@ -13,6 +14,7 @@ from unittest import mock
 
 from sid_doctor import cli
 from sid_doctor import evaluate as eval_mod
+from sid_doctor import sidfiles
 from sid_doctor.evaluate import (
     CCE_CITATION,
     EVALUATE_HONESTY_CAVEAT,
@@ -567,6 +569,241 @@ class TestEvaluateCliAndExample(unittest.TestCase):
         )
         self.assertEqual(rc, 1)
         self.assertTrue(stderr.startswith("error:"))
+
+
+class TestEvaluateGzipPredictions(unittest.TestCase):
+    def setUp(self) -> None:
+        self.catalog = SidCatalog(
+            item_ids=["item-1", "item-2"],
+            codes=[(0, 1, 2), (1, 0, 0)],
+            source="test:cat",
+        )
+
+    def _run_cli(self, argv: list[str]) -> tuple[int, str, str]:
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(argv)
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_gzipped_vs_plain_identical_metrics_on_example(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        sids_path = repo_root / "examples" / "sids_before.jsonl"
+        preds_path = repo_root / "examples" / "predictions_cce.jsonl"
+        raw_bytes = preds_path.read_bytes()
+
+        plain_rep = evaluate_files(sids_path, preds_path, ks=[5, 10])
+        self.assertEqual(plain_rep.predictions_source, "jsonl:predictions_cce.jsonl")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            for name, expected_source in (
+                ("predictions_cce.jsonl.gz", "jsonl.gz:predictions_cce.jsonl.gz"),
+                ("predictions_cce.ndjson.gz", "ndjson.gz:predictions_cce.ndjson.gz"),
+                ("PREDS.NDJSON.GZ", "ndjson.gz:PREDS.NDJSON.GZ"),
+            ):
+                gz_path = tmp_path / name
+                gz_path.write_bytes(gzip.compress(raw_bytes))
+                gz_rep = evaluate_files(sids_path, gz_path, ks=[5, 10])
+
+                self.assertEqual(gz_rep.predictions_source, expected_source)
+                self.assertEqual(gz_rep.catalog_source, plain_rep.catalog_source)
+                self.assertEqual(gz_rep.n_catalog_items, plain_rep.n_catalog_items)
+                self.assertEqual(gz_rep.levels, plain_rep.levels)
+                self.assertEqual(gz_rep.unique_catalog_sids, plain_rep.unique_catalog_sids)
+                self.assertEqual(gz_rep.n_queries, plain_rep.n_queries)
+                self.assertEqual(
+                    gz_rep.colliding_target_queries, plain_rep.colliding_target_queries
+                )
+                self.assertEqual(gz_rep.ks, plain_rep.ks)
+                self.assertEqual(gz_rep.per_k, plain_rep.per_k)
+
+    def test_reject_corrupt_truncated_empty_and_non_utf8_gzip(self) -> None:
+        valid_bytes = gzip.compress(
+            b'{"query_id": "q1", "target": "item-1", "predictions": [[0, 1, 2]]}\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # Non-gzip payload
+            p_plain = tmp_path / "not_gzip.jsonl.gz"
+            p_plain.write_bytes(b"not a gzip stream")
+            with self.assertRaisesRegex(
+                ValueError, r"Invalid, corrupt, or truncated gzip predictions file"
+            ):
+                load_predictions(p_plain, self.catalog)
+
+            # Truncated gzip (cut mid-header and missing trailer)
+            for cut in (4, len(valid_bytes) - 4):
+                p_trunc = tmp_path / f"trunc_{cut}.jsonl.gz"
+                p_trunc.write_bytes(valid_bytes[:cut])
+                with self.assertRaisesRegex(
+                    ValueError, r"Invalid, corrupt, or truncated gzip predictions file"
+                ):
+                    load_predictions(p_trunc, self.catalog)
+
+            # 0-byte file
+            p_zero = tmp_path / "zero.jsonl.gz"
+            p_zero.write_bytes(b"")
+            with self.assertRaisesRegex(
+                ValueError, r"Invalid, corrupt, or truncated gzip predictions file.*empty"
+            ):
+                load_predictions(p_zero, self.catalog)
+
+            # Valid gzip containing invalid UTF-8
+            p_utf8 = tmp_path / "bad_utf8.jsonl.gz"
+            p_utf8.write_bytes(gzip.compress(b"\xff\xfe\xfd"))
+            with self.assertRaisesRegex(
+                ValueError, r"Gzipped predictions file 'bad_utf8\.jsonl\.gz' is not valid UTF-8"
+            ):
+                load_predictions(p_utf8, self.catalog)
+
+            # Valid gzip containing no queries
+            p_empty = tmp_path / "empty.jsonl.gz"
+            p_empty.write_bytes(gzip.compress(b"\n   \n"))
+            with self.assertRaisesRegex(ValueError, "contains no queries"):
+                load_predictions(p_empty, self.catalog)
+
+    def test_gzip_oversize_cap_and_query_caps(self) -> None:
+        payload = (
+            b'{"query_id": "q1", "target": "item-1", "predictions": [[0, 1, 2]]}\n'
+            b'{"query_id": "q2", "target": "item-2", "predictions": [[1, 0, 0], [0, 1, 2]]}\n'
+        )
+        payload_len = len(payload)
+        with tempfile.TemporaryDirectory() as tmp:
+            gz_path = Path(tmp) / "preds.jsonl.gz"
+            gz_path.write_bytes(gzip.compress(payload))
+
+            # Exact cap passes
+            with mock.patch.object(sidfiles, "MAX_GZIP_DECOMPRESSED_BYTES", payload_len):
+                queries = load_predictions(gz_path, self.catalog)
+                self.assertEqual(len(queries), 2)
+
+            # One byte below decompressed size fails cleanly
+            with mock.patch.object(sidfiles, "MAX_GZIP_DECOMPRESSED_BYTES", payload_len - 1):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    rf"Decompressed size of gzipped predictions file 'preds\.jsonl\.gz' "
+                    rf"exceeds safety cap MAX_GZIP_DECOMPRESSED_BYTES={payload_len - 1}",
+                ):
+                    load_predictions(gz_path, self.catalog)
+
+            # Existing query and per-query prediction caps remain enforced
+            with mock.patch.object(eval_mod, "MAX_EVAL_QUERIES", 1):
+                with self.assertRaisesRegex(ValueError, "MAX_EVAL_QUERIES"):
+                    load_predictions(gz_path, self.catalog)
+
+            with mock.patch.object(eval_mod, "MAX_PREDICTIONS_PER_QUERY", 1):
+                with self.assertRaisesRegex(ValueError, "MAX_PREDICTIONS_PER_QUERY"):
+                    load_predictions(gz_path, self.catalog)
+
+    def test_reject_unsupported_gzip_extensions(self) -> None:
+        payload = gzip.compress(
+            b'{"query_id": "q1", "target": "item-1", "predictions": [[0, 1, 2]]}\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            for bad_name in ("preds.json.gz", "preds.txt.gz", "preds.csv.gz", "preds.gz"):
+                bad_path = tmp_path / bad_name
+                bad_path.write_bytes(payload)
+                with self.assertRaisesRegex(
+                    ValueError,
+                    r"Unsupported gzipped predictions file extension.*\.jsonl\.gz, \.ndjson\.gz",
+                ):
+                    load_predictions(bad_path, self.catalog)
+
+    def test_cli_evaluate_with_gzipped_predictions(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        sids_path = repo_root / "examples" / "sids_before.jsonl"
+        preds_path = repo_root / "examples" / "predictions_cce.jsonl"
+
+        rc_plain, out_plain, err_plain = self._run_cli(
+            [
+                "evaluate",
+                "--sids",
+                str(sids_path),
+                "--predictions",
+                str(preds_path),
+                "--k",
+                "5,10",
+                "--json",
+            ]
+        )
+        self.assertEqual(rc_plain, 0, err_plain)
+        plain_payload = json.loads(out_plain)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            gz_preds = tmp_path / "predictions_cce.jsonl.gz"
+            gz_preds.write_bytes(gzip.compress(preds_path.read_bytes()))
+
+            # JSON mode matches plain metrics and reports honest gzipped predictions_source
+            rc_gz, out_gz, err_gz = self._run_cli(
+                [
+                    "evaluate",
+                    "--sids",
+                    str(sids_path),
+                    "--predictions",
+                    str(gz_preds),
+                    "--k",
+                    "5,10",
+                    "--json",
+                ]
+            )
+            self.assertEqual(rc_gz, 0, err_gz)
+            gz_payload = json.loads(out_gz)
+            self.assertEqual(
+                gz_payload["predictions_source"], "jsonl.gz:predictions_cce.jsonl.gz"
+            )
+            self.assertEqual(gz_payload["per_k"], plain_payload["per_k"])
+            self.assertEqual(gz_payload["n_queries"], plain_payload["n_queries"])
+
+            # Terminal mode includes gzipped predictions_source
+            rc_term, out_term, err_term = self._run_cli(
+                [
+                    "evaluate",
+                    "--sids",
+                    str(sids_path),
+                    "--predictions",
+                    str(gz_preds),
+                    "--k",
+                    "5,10",
+                ]
+            )
+            self.assertEqual(rc_term, 0, err_term)
+            self.assertIn("jsonl.gz:predictions_cce.jsonl.gz", out_term)
+            self.assertIn("0.5333", out_term)
+
+            # Quality gates still work identically (exit code 3 on failure)
+            rc_gate, _, _ = self._run_cli(
+                [
+                    "evaluate",
+                    "--sids",
+                    str(sids_path),
+                    "--predictions",
+                    str(gz_preds),
+                    "--k",
+                    "5",
+                    "--min-item-hit",
+                    "0.90",
+                ]
+            )
+            self.assertEqual(rc_gate, 3)
+
+            # Unsupported .json.gz fails cleanly with exit code 1
+            bad_gz = tmp_path / "preds.json.gz"
+            bad_gz.write_bytes(gzip.compress(preds_path.read_bytes()))
+            rc_bad, _, err_bad = self._run_cli(
+                [
+                    "evaluate",
+                    "--sids",
+                    str(sids_path),
+                    "--predictions",
+                    str(bad_gz),
+                ]
+            )
+            self.assertEqual(rc_bad, 1)
+            self.assertIn("Unsupported gzipped predictions file extension", err_bad)
 
 
 if __name__ == "__main__":

@@ -203,7 +203,7 @@ Clean-room implementation of Zhang et al.'s Collision-Corrected Evaluation (*"Fa
 - `EvaluationQuery(query_id, target, predictions)`
   Frozen dataclass where `predictions` is `tuple[tuple[int, ...], ...]`.
 - `load_predictions(path, catalog) -> list[EvaluationQuery]`
-  Loads and validates a `.jsonl`/`.ndjson` predictions file against a `SidCatalog`.
+  Loads and validates a `.jsonl`, `.ndjson`, `.jsonl.gz`, or `.ndjson.gz` predictions file against a `SidCatalog` (gzipped forms use stdlib `gzip` with bounded chunked reads capped at `MAX_GZIP_DECOMPRESSED_BYTES = 256 MiB`; other `.gz` extensions such as `.json.gz` or `.txt.gz` are rejected; `evaluate_files` sets `predictions_source` to `jsonl.gz:<name>` / `ndjson.gz:<name>` for gzipped inputs).
 - `evaluate_predictions(catalog, queries, *, ks=(5, 10), predictions_source="<memory>", runtime_ms=0.0) -> EvaluationReport`
   Computes SID-level and collision-corrected item-level Hit@K and NDCG@K across cutoffs `ks`.
 - `evaluate_files(sids_path, predictions_path, *, ks=(5, 10), ids_path=None) -> EvaluationReport`

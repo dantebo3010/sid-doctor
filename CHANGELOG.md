@@ -9,6 +9,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Safe stdlib gzipped predictions input for `evaluate` (`src/sid_doctor/evaluate.py`, `src/sid_doctor/sidfiles.py`, `src/sid_doctor/cli.py`, `tests/test_evaluate.py`)**:
+  - Added `.jsonl.gz` and `.ndjson.gz` support to `evaluate.load_predictions` and `evaluate.evaluate_files` (and `sid-doctor evaluate --predictions`), reusing the shared bounded stdlib `gzip` text reader in `sidfiles.py` (`MAX_GZIP_DECOMPRESSED_BYTES = 256 MiB`, parameterized with an optional `file_label` so existing SID behavior and messages are unchanged).
+  - Rejects corrupt, truncated, 0-byte, non-UTF-8, or oversized gzipped predictions files with clean `ValueError` errors and rejects unsupported `.gz` extensions such as `.json.gz` or `.txt.gz`.
+  - Sets honest gzip-aware `predictions_source` labels (`jsonl.gz:<name>`, `ndjson.gz:<name>`) while keeping all validation, `MAX_EVAL_QUERIES`/`MAX_PREDICTIONS_PER_QUERY` caps, CCE metrics, quality gates, and defaults unchanged.
+
 - **Safe stdlib gzipped semantic-ID text input (`src/sid_doctor/sidfiles.py`, `src/sid_doctor/cli.py`, `src/sid_doctor/__init__.py`, `tests/test_sidfiles.py`, `tests/test_cli.py`)**:
   - Added `.json.gz`, `.jsonl.gz`, `.ndjson.gz`, and `.csv.gz` support to `sidfiles.load_sids` and `SUPPORTED_EXTENSIONS` (propagating automatically to `audit`, `compare`, `repair`, `evaluate`, `trie`, and `lookup`), reusing the existing JSON, JSONL/NDJSON, and CSV parsers, validation, explicit-ID / `--ids` sidecar rules, and `MAX_SID_ITEMS` cap.
   - Uses stdlib `gzip` only with bounded chunked reads capped at `MAX_GZIP_DECOMPRESSED_BYTES = 256 MiB` (exported from `sid_doctor`) so decompressed size is never read unboundedly; rejects corrupt, truncated, 0-byte, non-UTF-8, or oversized gzip files with clean `ValueError` errors and rejects unsupported double extensions such as `.npy.gz` or `.txt.gz`.

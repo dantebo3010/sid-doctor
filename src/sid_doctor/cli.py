@@ -1311,8 +1311,9 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         metavar="PATH",
         help=(
-            "Path to JSONL/NDJSON predictions file: one object per line with "
-            "query_id, target (catalog item ID), and predictions (list of int SIDs)."
+            "Path to JSONL/NDJSON predictions file (.jsonl, .ndjson, .jsonl.gz, or "
+            ".ndjson.gz): one object per line with query_id, target (catalog item ID), "
+            "and predictions (list of int SIDs)."
         ),
     )
     evaluate.add_argument(
