@@ -49,6 +49,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Implemented preregistered Experiment E10 runner and synthetic tests (`experiments/run_e10.py`, `tests/test_e10.py`)**: Implemented `experiments/run_e10.py` matching `experiments/E10_PROTOCOL.md` (reusing `run_e7.py`/`run_e8.py` cleaning, split, query, collaborative-vector, and CCE helpers, three `numpy`-only `float64` linear softmax heads trained with deterministic full-batch GD, exact trie-valid catalog SID scoring, aggregate-only JSON output, and all seven mandatory abort checks) along with synthetic unit/integration tests in `tests/test_e10.py` (not yet executed on UCI Online Retail II).
+
 - **Preregistered Experiment E10 protocol (`experiments/E10_PROTOCOL.md`)**: Preregistered E10 (`PREREGISTERED — NOT RUN`) testing whether a small trained `numpy`-only linear autoregressive SID model (three linear softmax heads trained with deterministic full-batch GD on `<= 8,000` train-split baskets, exact scoring over all trie-valid catalog SIDs) beats E8's zero-parameter residual-centroid beam scorer on UCI Online Retail II RK-Means `K=24, L=3` per-query context-excluded CCE (`item_hit@10 > 0.12333745175205219`).
 
 - **Preregistered Experiment E9 documentation, SVG visual, GitHub Pages section, and consistency tests (`experiments/make_e9_svg.py`, `examples/e9-hybrid-retail.svg`, `experiments/README.md`, `README.md`, `docs/index.html`, `tests/test_e9.py`)**:

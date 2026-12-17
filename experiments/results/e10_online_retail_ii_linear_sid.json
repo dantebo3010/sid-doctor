@@ -1,0 +1,780 @@
+{
+  "schema_version": 1,
+  "experiment": "E10",
+  "status": "completed",
+  "created_utc": "2026-12-17T05:44:22.815557+00:00",
+  "provenance": {
+    "dataset_name": "UCI Online Retail II",
+    "citation": "Chen, D. (2012), Online Retail II, UCI Machine Learning Repository, DOI 10.24432/C5CG6D",
+    "license": "CC BY 4.0",
+    "download_url": "https://archive.ics.uci.edu/static/public/502/online+retail+ii.zip",
+    "item_vectors": "E8 train-only 128-dim collaborative vectors (reused verified .npy cache or recomputed via run_e8.compute_or_load_collaborative_vectors)",
+    "model_architecture": "Three independent float64 linear softmax heads: P_1(c_0 | x_ctx) [128->24], P_2(c_1 | x_ctx, one_hot(c_0)) [152->24], P_3(c_2 | x_ctx, one_hot(c_0), one_hot(c_1)) [176->24]; 11,016 total parameters (10,944 regularized weights + 72 unregularized biases)",
+    "e8_reference_results": {
+      "filename": "e8_online_retail_ii_collab.json",
+      "path": "experiments/results/e8_online_retail_ii_collab.json",
+      "expected_bytes": 41710,
+      "observed_bytes": 41710,
+      "sha256": "2914fab925709398eff93b3039a0407a7560db9a2aa03db6d23f0a623cbff02b",
+      "source_label": "reused_from_e8",
+      "reused_from_e8": true
+    }
+  },
+  "hashes": {
+    "online_retail_ii_zip": {
+      "expected_bytes": 45622418,
+      "observed_bytes": 45622418,
+      "sha256": "572e36277c2390fbfde10664750731e0a86f55e33470d91919085f0408e67bfb",
+      "verified": true
+    },
+    "online_retail_ii_xlsx": {
+      "member_name": "online_retail_II.xlsx",
+      "expected_bytes": 45622278,
+      "observed_bytes": 45622278,
+      "sha256": "bcbe73b35f5b7babf197fb0cb983a11f5d9ff929078d4aa53d171b1f2df2e980",
+      "verified": true
+    },
+    "e8_reference_json": {
+      "filename": "e8_online_retail_ii_collab.json",
+      "path": "experiments/results/e8_online_retail_ii_collab.json",
+      "expected_bytes": 41710,
+      "observed_bytes": 41710,
+      "sha256": "2914fab925709398eff93b3039a0407a7560db9a2aa03db6d23f0a623cbff02b",
+      "source_label": "reused_from_e8",
+      "reused_from_e8": true
+    },
+    "catalog_fingerprint_sha256": "1ddcab7b933a59565ee23291be6a3289c322c5ee9ab2533276dd15e8dd4220a8",
+    "collab_fingerprint_sha256": "2b332e88cb880af09460347de21e77c6b224f9c35281e6114b989fd71a793320",
+    "source_e8_collab_npy": {
+      "filename": "e8_catalog_collab_svd128.npy",
+      "observed_bytes": 2165888,
+      "sha256": "f7cf59297097b354edb3383685acb93a29f79a762c7173aaabcedfc81815900e",
+      "shape": [
+        4230,
+        128
+      ],
+      "dtype": "float32",
+      "collab_fingerprint_sha256": "2b332e88cb880af09460347de21e77c6b224f9c35281e6114b989fd71a793320",
+      "all_finite": true,
+      "l2_normalized": true,
+      "max_abs_norm_error": 2.828570688784282e-08,
+      "min_l2_norm": 0.999999974093283,
+      "max_l2_norm": 1.0000000282857069,
+      "reused_cache": true
+    }
+  },
+  "config": {
+    "split_boundary": "2011-10-01 00:00:00",
+    "min_train_invoices": 5,
+    "max_queries": 500,
+    "min_basket_items": 3,
+    "max_basket_items": 10,
+    "max_train_pairs": 8000,
+    "expected_n_catalog": 4230,
+    "expected_n_eligible": 1437,
+    "expected_n_queries": 500,
+    "expected_train_invoices_in_incidence": 33930,
+    "expected_catalog_fingerprint_sha256": "1ddcab7b933a59565ee23291be6a3289c322c5ee9ab2533276dd15e8dd4220a8",
+    "expected_collab_fingerprint_sha256": "2b332e88cb880af09460347de21e77c6b224f9c35281e6114b989fd71a793320",
+    "embedding_dim": 128,
+    "norm_tolerance": 0.001,
+    "levels": 3,
+    "codebook_size": 24,
+    "seeds": [
+      0,
+      1,
+      2
+    ],
+    "max_iter": 20,
+    "balanced": false,
+    "expected_unique_catalog_sids": {
+      "0": 1840,
+      "1": 1790,
+      "2": 1643
+    },
+    "model": {
+      "head_input_dims": [
+        128,
+        152,
+        176
+      ],
+      "head_output_dim": 24,
+      "total_params_per_seed": 11016,
+      "dtype": "float64",
+      "init": "zeros",
+      "optimizer": "full_batch_gd",
+      "learning_rate": 0.5,
+      "l2_lambda": 0.0001,
+      "bias_regularized": false,
+      "epochs": 300,
+      "decoding": "exact_all_trie_valid_catalog_sids"
+    },
+    "num_results": 10,
+    "ks": [
+      5,
+      10
+    ],
+    "primary_k": 10,
+    "hypothesis_threshold": {
+      "H_e8_rk24": 0.12333745175205219,
+      "H_e8_rk24_source": "reused_from_e8",
+      "operator": "strict_greater"
+    }
+  },
+  "cleaning_and_split": {
+    "sheets": [
+      {
+        "sheet_name": "Year 2009-2010",
+        "has_customer_id_col": true,
+        "matched_columns": [
+          "customer_id",
+          "description",
+          "invoice_date",
+          "invoice_id",
+          "quantity",
+          "stock_code",
+          "unit_price"
+        ]
+      },
+      {
+        "sheet_name": "Year 2010-2011",
+        "has_customer_id_col": true,
+        "matched_columns": [
+          "customer_id",
+          "description",
+          "invoice_date",
+          "invoice_id",
+          "quantity",
+          "stock_code",
+          "unit_price"
+        ]
+      }
+    ],
+    "raw_rows_per_sheet": {
+      "Year 2009-2010": 525461,
+      "Year 2010-2011": 541910
+    },
+    "total_raw_rows": 1067371,
+    "dropped_rows_sequential": {
+      "invalid_date": 0,
+      "cancellation_invoice": 19494,
+      "non_positive_quantity": 3457,
+      "non_positive_price": 2750,
+      "invalid_stock_code": 4793
+    },
+    "total_dropped_rows": 30494,
+    "total_retained_rows": 1036877,
+    "train_retained_rows": 869689,
+    "test_retained_rows": 167188,
+    "train_distinct_invoices": 33944,
+    "train_invoices_in_incidence": 33930,
+    "n_eligible_train_invoices": 8439,
+    "test_distinct_invoices": 5572,
+    "train_distinct_invoice_item_pairs": 829682,
+    "test_distinct_invoice_item_pairs": 162228,
+    "cross_boundary_invoices_excluded": 0,
+    "n_catalog": 4230,
+    "n_eligible_test_invoices": 1437,
+    "n_queries_selected": 500,
+    "test_context_size_distribution": {
+      "2": 58,
+      "3": 65,
+      "4": 71,
+      "5": 62,
+      "6": 73,
+      "7": 69,
+      "8": 64,
+      "9": 38
+    },
+    "n_train_pairs": 8000,
+    "train_context_size_distribution": {
+      "2": 1121,
+      "3": 1116,
+      "4": 1055,
+      "5": 980,
+      "6": 938,
+      "7": 936,
+      "8": 962,
+      "9": 892
+    },
+    "e8_alignment_verified": true
+  },
+  "methods": {
+    "linear_autoregressive_sid": {
+      "per_seed_runs": [
+        {
+          "codebook_size": 24,
+          "seed": 0,
+          "n_train_pairs": 8000,
+          "final_reconstruction_mse": 0.44902731014364744,
+          "training": {
+            "n_train_pairs": 8000,
+            "train_loss_start": {
+              "head_1": 3.1780538303479466,
+              "head_2": 3.1780538303479466,
+              "head_3": 3.1780538303479466,
+              "total": 9.53416149104384
+            },
+            "train_loss_end": {
+              "head_1": 2.575105659774694,
+              "head_2": 2.326728825442935,
+              "head_3": 2.024552540208831,
+              "total": 6.926387025426459
+            }
+          },
+          "diagnostics": {
+            "unique_catalog_sids": 1840,
+            "pre_suffix_collision_rate": 0.5650118203309693,
+            "max_collision_group_size": 43,
+            "mean_collision_group_size": 2.2989130434782608,
+            "colliding_target_queries": 421,
+            "colliding_target_query_rate": 0.842
+          },
+          "per_k": {
+            "5": {
+              "sid_hit": 0.124,
+              "sid_ndcg": 0.08788979418027502,
+              "item_hit": 0.03399523429786587,
+              "item_ndcg": 0.022199018480398174,
+              "hit_inflation_ratio": 3.647570095076073,
+              "ndcg_inflation_ratio": 3.9591747832401727,
+              "total_predictions": 2500,
+              "invalid_predictions": 4,
+              "invalid_prediction_rate": 0.0016,
+              "duplicate_predictions": 0,
+              "duplicate_prediction_rate": 0.0
+            },
+            "10": {
+              "sid_hit": 0.196,
+              "sid_ndcg": 0.11148139446302154,
+              "item_hit": 0.051090605301131624,
+              "item_ndcg": 0.02774990394173591,
+              "hit_inflation_ratio": 3.836321743396114,
+              "ndcg_inflation_ratio": 4.017361454550958,
+              "total_predictions": 5000,
+              "invalid_predictions": 20,
+              "invalid_prediction_rate": 0.004,
+              "duplicate_predictions": 0,
+              "duplicate_prediction_rate": 0.0
+            }
+          },
+          "runtimes_ms": {
+            "tokenize": 14088.48,
+            "train": 31612.97,
+            "decode": 613.53,
+            "evaluate": 64.8
+          }
+        },
+        {
+          "codebook_size": 24,
+          "seed": 1,
+          "n_train_pairs": 8000,
+          "final_reconstruction_mse": 0.45266717557069686,
+          "training": {
+            "n_train_pairs": 8000,
+            "train_loss_start": {
+              "head_1": 3.1780538303479466,
+              "head_2": 3.1780538303479466,
+              "head_3": 3.1780538303479466,
+              "total": 9.53416149104384
+            },
+            "train_loss_end": {
+              "head_1": 2.4053755096011127,
+              "head_2": 2.389687872550809,
+              "head_3": 2.1488634510954854,
+              "total": 6.9439268332474064
+            }
+          },
+          "diagnostics": {
+            "unique_catalog_sids": 1790,
+            "pre_suffix_collision_rate": 0.5768321513002365,
+            "max_collision_group_size": 38,
+            "mean_collision_group_size": 2.363128491620112,
+            "colliding_target_queries": 400,
+            "colliding_target_query_rate": 0.8
+          },
+          "per_k": {
+            "5": {
+              "sid_hit": 0.118,
+              "sid_ndcg": 0.07414803873454709,
+              "item_hit": 0.030005194805194806,
+              "item_ndcg": 0.018022048456010915,
+              "hit_inflation_ratio": 3.932652354570637,
+              "ndcg_inflation_ratio": 4.1142958257786955,
+              "total_predictions": 2500,
+              "invalid_predictions": 13,
+              "invalid_prediction_rate": 0.0052,
+              "duplicate_predictions": 0,
+              "duplicate_prediction_rate": 0.0
+            },
+            "10": {
+              "sid_hit": 0.18,
+              "sid_ndcg": 0.09379787821398333,
+              "item_hit": 0.04566637806637807,
+              "item_ndcg": 0.022998527210796805,
+              "hit_inflation_ratio": 3.941630749396463,
+              "ndcg_inflation_ratio": 4.078429777448937,
+              "total_predictions": 5000,
+              "invalid_predictions": 39,
+              "invalid_prediction_rate": 0.0078,
+              "duplicate_predictions": 0,
+              "duplicate_prediction_rate": 0.0
+            }
+          },
+          "runtimes_ms": {
+            "tokenize": 18313.05,
+            "train": 23992.44,
+            "decode": 431.83,
+            "evaluate": 59.36
+          }
+        },
+        {
+          "codebook_size": 24,
+          "seed": 2,
+          "n_train_pairs": 8000,
+          "final_reconstruction_mse": 0.4505511197976004,
+          "training": {
+            "n_train_pairs": 8000,
+            "train_loss_start": {
+              "head_1": 3.1780538303479466,
+              "head_2": 3.1780538303479466,
+              "head_3": 3.1780538303479466,
+              "total": 9.53416149104384
+            },
+            "train_loss_end": {
+              "head_1": 2.4868434578242877,
+              "head_2": 2.179830155598157,
+              "head_3": 2.1930366231137444,
+              "total": 6.8597102365361895
+            }
+          },
+          "diagnostics": {
+            "unique_catalog_sids": 1643,
+            "pre_suffix_collision_rate": 0.6115839243498818,
+            "max_collision_group_size": 54,
+            "mean_collision_group_size": 2.5745587340231286,
+            "colliding_target_queries": 416,
+            "colliding_target_query_rate": 0.832
+          },
+          "per_k": {
+            "5": {
+              "sid_hit": 0.09,
+              "sid_ndcg": 0.06007944044630375,
+              "item_hit": 0.028273559773559775,
+              "item_ndcg": 0.016930814286243306,
+              "hit_inflation_ratio": 3.1831860126846903,
+              "ndcg_inflation_ratio": 3.548526339640955,
+              "total_predictions": 2500,
+              "invalid_predictions": 9,
+              "invalid_prediction_rate": 0.0036,
+              "duplicate_predictions": 0,
+              "duplicate_prediction_rate": 0.0
+            },
+            "10": {
+              "sid_hit": 0.152,
+              "sid_ndcg": 0.07978184148895805,
+              "item_hit": 0.04484516150516149,
+              "item_ndcg": 0.022267059133774324,
+              "hit_inflation_ratio": 3.389440352054601,
+              "ndcg_inflation_ratio": 3.5829536810249993,
+              "total_predictions": 5000,
+              "invalid_predictions": 16,
+              "invalid_prediction_rate": 0.0032,
+              "duplicate_predictions": 0,
+              "duplicate_prediction_rate": 0.0
+            }
+          },
+          "runtimes_ms": {
+            "tokenize": 15332.11,
+            "train": 15189.86,
+            "decode": 393.67,
+            "evaluate": 7.07
+          }
+        }
+      ],
+      "aggregates": {
+        "n_seeds": 3,
+        "diagnostics": {
+          "unique_catalog_sids": {
+            "mean": 1757.6666666666667,
+            "std": 102.40279944090071,
+            "min": 1643.0,
+            "max": 1840.0,
+            "range": 197.0
+          },
+          "pre_suffix_collision_rate": {
+            "mean": 0.5844759653270292,
+            "std": 0.02420869963141861,
+            "min": 0.5650118203309693,
+            "max": 0.6115839243498818,
+            "range": 0.04657210401891254
+          },
+          "max_collision_group_size": {
+            "mean": 45.0,
+            "std": 8.18535277187245,
+            "min": 38.0,
+            "max": 54.0,
+            "range": 16.0
+          },
+          "mean_collision_group_size": {
+            "mean": 2.412200089707167,
+            "std": 0.1442260482128744,
+            "min": 2.2989130434782608,
+            "max": 2.5745587340231286,
+            "range": 0.27564569054486787
+          },
+          "colliding_target_query_rate": {
+            "mean": 0.8246666666666668,
+            "std": 0.021939310229205738,
+            "min": 0.8,
+            "max": 0.842,
+            "range": 0.041999999999999926
+          }
+        },
+        "per_k": {
+          "5": {
+            "sid_hit": {
+              "mean": 0.11066666666666665,
+              "std": 0.018147543451754934,
+              "min": 0.09,
+              "max": 0.124,
+              "range": 0.034
+            },
+            "sid_ndcg": {
+              "mean": 0.07403909112037528,
+              "std": 0.013905496966636174,
+              "min": 0.06007944044630375,
+              "max": 0.08788979418027502,
+              "range": 0.027810353733971276
+            },
+            "item_hit": {
+              "mean": 0.030757996292206814,
+              "std": 0.002934181725738705,
+              "min": 0.028273559773559775,
+              "max": 0.03399523429786587,
+              "range": 0.005721674524306095
+            },
+            "item_ndcg": {
+              "mean": 0.019050627074217466,
+              "std": 0.0027806427922697128,
+              "min": 0.016930814286243306,
+              "max": 0.022199018480398174,
+              "range": 0.005268204194154868
+            },
+            "invalid_prediction_rate": {
+              "mean": 0.0034666666666666665,
+              "std": 0.0018036999011291576,
+              "min": 0.0016,
+              "max": 0.0052,
+              "range": 0.0036
+            },
+            "duplicate_prediction_rate": {
+              "mean": 0.0,
+              "std": 0.0,
+              "min": 0.0,
+              "max": 0.0,
+              "range": 0.0
+            },
+            "hit_inflation_ratio": {
+              "mean": 3.5878028207771333,
+              "std": 0.3782909524596368,
+              "min": 3.1831860126846903,
+              "max": 3.932652354570637,
+              "range": 0.7494663418859466
+            },
+            "ndcg_inflation_ratio": {
+              "mean": 3.873998982886608,
+              "std": 0.29234391662140574,
+              "min": 3.548526339640955,
+              "max": 4.1142958257786955,
+              "range": 0.5657694861377403
+            }
+          },
+          "10": {
+            "sid_hit": {
+              "mean": 0.17600000000000002,
+              "std": 0.022271057451320093,
+              "min": 0.152,
+              "max": 0.196,
+              "range": 0.04400000000000001
+            },
+            "sid_ndcg": {
+              "mean": 0.09502037138865431,
+              "std": 0.015885096218167902,
+              "min": 0.07978184148895805,
+              "max": 0.11148139446302154,
+              "range": 0.03169955297406349
+            },
+            "item_hit": {
+              "mean": 0.047200714957557066,
+              "std": 0.0033936756362210082,
+              "min": 0.04484516150516149,
+              "max": 0.051090605301131624,
+              "range": 0.006245443795970133
+            },
+            "item_ndcg": {
+              "mean": 0.024338496762102344,
+              "std": 0.0029769171294927433,
+              "min": 0.022267059133774324,
+              "max": 0.02774990394173591,
+              "range": 0.005482844807961587
+            },
+            "invalid_prediction_rate": {
+              "mean": 0.005,
+              "std": 0.0024576411454889013,
+              "min": 0.0032,
+              "max": 0.0078,
+              "range": 0.0046
+            },
+            "duplicate_prediction_rate": {
+              "mean": 0.0,
+              "std": 0.0,
+              "min": 0.0,
+              "max": 0.0,
+              "range": 0.0
+            },
+            "hit_inflation_ratio": {
+              "mean": 3.7224642816157263,
+              "std": 0.29317435073935993,
+              "min": 3.389440352054601,
+              "max": 3.941630749396463,
+              "range": 0.552190397341862
+            },
+            "ndcg_inflation_ratio": {
+              "mean": 3.8929149710082984,
+              "std": 0.27016538634968756,
+              "min": 3.5829536810249993,
+              "max": 4.078429777448937,
+              "range": 0.49547609642393775
+            }
+          }
+        },
+        "training": {
+          "train_loss_start_total": {
+            "mean": 9.53416149104384,
+            "std": 0.0,
+            "min": 9.53416149104384,
+            "max": 9.53416149104384,
+            "range": 0.0
+          },
+          "train_loss_end_total": {
+            "mean": 6.910008031736685,
+            "std": 0.044433234927497525,
+            "min": 6.8597102365361895,
+            "max": 6.9439268332474064,
+            "range": 0.08421659671121695
+          }
+        }
+      }
+    }
+  },
+  "reused_e8_baseline": {
+    "source_label": "reused_from_e8",
+    "reused_from_e8": true,
+    "collab_exact_cosine": {
+      "source_label": "reused_from_e8",
+      "per_k": {
+        "5": {
+          "item_hit": 0.154,
+          "item_ndcg": 0.11639807893399734
+        },
+        "10": {
+          "item_hit": 0.198,
+          "item_ndcg": 0.1307315965120332
+        }
+      }
+    },
+    "collab_rkmeans_constrained_k24": {
+      "source_label": "reused_from_e8",
+      "aggregates": {
+        "n_seeds": 3,
+        "diagnostics": {
+          "unique_catalog_sids": {
+            "mean": 1757.6666666666667,
+            "std": 102.40279944090071,
+            "min": 1643.0,
+            "max": 1840.0,
+            "range": 197.0
+          },
+          "pre_suffix_collision_rate": {
+            "mean": 0.5844759653270292,
+            "std": 0.02420869963141861,
+            "min": 0.5650118203309693,
+            "max": 0.6115839243498818,
+            "range": 0.04657210401891254
+          },
+          "max_collision_group_size": {
+            "mean": 45.0,
+            "std": 8.18535277187245,
+            "min": 38.0,
+            "max": 54.0,
+            "range": 16.0
+          },
+          "mean_collision_group_size": {
+            "mean": 2.412200089707167,
+            "std": 0.1442260482128744,
+            "min": 2.2989130434782608,
+            "max": 2.5745587340231286,
+            "range": 0.27564569054486787
+          },
+          "colliding_target_query_rate": {
+            "mean": 0.8246666666666668,
+            "std": 0.021939310229205738,
+            "min": 0.8,
+            "max": 0.842,
+            "range": 0.041999999999999926
+          }
+        },
+        "per_k": {
+          "5": {
+            "sid_hit": {
+              "mean": 0.15866666666666665,
+              "std": 0.005773502691896263,
+              "min": 0.152,
+              "max": 0.162,
+              "range": 0.010000000000000009
+            },
+            "sid_ndcg": {
+              "mean": 0.10944792603096552,
+              "std": 0.002504510740703017,
+              "min": 0.10776307245237242,
+              "max": 0.11232591794187408,
+              "range": 0.004562845489501657
+            },
+            "item_hit": {
+              "mean": 0.07281324289247294,
+              "std": 0.009450376043857657,
+              "min": 0.06605605022996326,
+              "max": 0.0836124098124098,
+              "range": 0.017556359582446543
+            },
+            "item_ndcg": {
+              "mean": 0.04488572492621893,
+              "std": 0.006428780012084077,
+              "min": 0.039393569973559354,
+              "max": 0.051956890601158594,
+              "range": 0.01256332062759924
+            },
+            "invalid_prediction_rate": {
+              "mean": 0.033466666666666665,
+              "std": 0.003843609414773221,
+              "min": 0.03,
+              "max": 0.0376,
+              "range": 0.007600000000000003
+            },
+            "duplicate_prediction_rate": {
+              "mean": 0.0,
+              "std": 0.0,
+              "min": 0.0,
+              "max": 0.0,
+              "range": 0.0
+            },
+            "hit_inflation_ratio": {
+              "mean": 2.2086698551706676,
+              "std": 0.34185187535362516,
+              "min": 1.8179119623632718,
+              "max": 2.4524627106226253,
+              "range": 0.6345507482593535
+            },
+            "ndcg_inflation_ratio": {
+              "mean": 2.4709432744067708,
+              "std": 0.34290420332544025,
+              "min": 2.0835501594900308,
+              "max": 2.7355497997440223,
+              "range": 0.6519996402539916
+            }
+          },
+          "10": {
+            "sid_hit": {
+              "mean": 0.22133333333333335,
+              "std": 0.017473789896108198,
+              "min": 0.202,
+              "max": 0.236,
+              "range": 0.033999999999999975
+            },
+            "sid_ndcg": {
+              "mean": 0.12970511836869647,
+              "std": 0.006085881720575993,
+              "min": 0.12437074015451224,
+              "max": 0.1363341584469722,
+              "range": 0.011963418292459949
+            },
+            "item_hit": {
+              "mean": 0.12333745175205219,
+              "std": 0.016210585986955395,
+              "min": 0.10465337030119637,
+              "max": 0.13366026936026934,
+              "range": 0.02900689905907297
+            },
+            "item_ndcg": {
+              "mean": 0.06112062988300288,
+              "std": 0.008500457216374522,
+              "min": 0.0516756951339114,
+              "max": 0.06815668291113201,
+              "range": 0.01648098777722061
+            },
+            "invalid_prediction_rate": {
+              "mean": 0.023933333333333334,
+              "std": 0.0015011106998930259,
+              "min": 0.0222,
+              "max": 0.0248,
+              "range": 0.002599999999999998
+            },
+            "duplicate_prediction_rate": {
+              "mean": 0.0,
+              "std": 0.0,
+              "min": 0.0,
+              "max": 0.0,
+              "range": 0.0
+            },
+            "hit_inflation_ratio": {
+              "mean": 1.8209243865592446,
+              "std": 0.32507648815939405,
+              "min": 1.5112942759042856,
+              "max": 2.159510002874857,
+              "range": 0.6482157269705713
+            },
+            "ndcg_inflation_ratio": {
+              "mean": 2.15190120341661,
+              "std": 0.33011587423717437,
+              "min": 1.8247768940967461,
+              "max": 2.484929446461137,
+              "range": 0.660152552364391
+            }
+          }
+        }
+      },
+      "per_seed_item_hit_at_10": {
+        "0": 0.13169871559469085,
+        "1": 0.13366026936026934,
+        "2": 0.10465337030119637
+      }
+    }
+  },
+  "hypothesis": {
+    "verdict": "FALSIFIED",
+    "H_trained_rk24": 0.047200714957557066,
+    "H_e8_rk24": 0.12333745175205219,
+    "delta": -0.07613673679449512,
+    "beats_e8_rk24": false
+  },
+  "runtimes_ms": {
+    "parse_and_clean": 91543.03,
+    "collab_vectors": 122.06,
+    "train_pair_construction": 282.52,
+    "tokenize": 47733.64,
+    "train": 70795.27,
+    "decode": 1439.03,
+    "evaluate": 131.23,
+    "total": 213813.56
+  },
+  "bug_fix_log": [],
+  "limitations": [
+    "Linear model, not a seq2seq neural network or transformer: the trained predictor consists of three small teacher-forced linear softmax heads over mean-pooled collaborative context vectors and one-hot prefix tokens, not a nonlinear seq2seq encoder-decoder or transformer generative recommender.",
+    "Single UK wholesale corpus: UCI Online Retail II reflects one UK online wholesale/gift retailer (2009-2011); results do not generalize across domains, catalogs, or interaction regimes.",
+    "Single fixed recipe without tuning: E10 tests one untuned model and optimization recipe (lr=0.5, lambda=1e-4, 300 full-batch GD epochs, <= 8,000 train pairs, zero init, 128-dim E8 collaborative vectors); neither positive nor negative results imply optimality for linear or nonlinear SID models.",
+    "Basket proxy with hashed target & small evaluation scale (500 queries, 3 seeds): holding out one deterministically hashed item from a basket measures within-basket completion rather than chronological next-item prediction, and 500 queries with 3 tokenizer seeds limit statistical precision for small differences.",
+    "CCE uniform-within-collision-group assumption: fractional item credit under CCE assumes the target item is uniformly likely within its unordered effective collision group.",
+    "No novelty & no general downstream claim: CCE is due to Zhang et al. (arXiv:2605.25330v2, CIKM 2026); E10 makes no novelty claim and no general downstream recommendation quality claim."
+  ]
+}
