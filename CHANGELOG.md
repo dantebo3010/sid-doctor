@@ -49,6 +49,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Preregistered Experiment E9 protocol (`experiments/E9_PROTOCOL.md`)**: Preregistered E9 (`PREREGISTERED — NOT RUN`) testing whether an equal-energy `512`-dim hybrid of E7 description embeddings (`384`-dim) and E8 train-only collaborative vectors (`128`-dim) beats the best committed single-signal UCI Online Retail II pipelines on both exact cosine (`item_hit@10 > 0.202`) and RK-Means `K=24, L=3` per-query context-excluded CCE (`item_hit@10 > 0.12333745175205219`).
+
 - **GitHub Pages E8 section and HTML consistency tests (`docs/index.html`, `tests/test_e8.py`)**: Added self-contained Section 13 (`#sec-e8`, renumbering downstream sections 14–15) syncing `docs/index.html` with preregistered experiment E8 (`FALSIFIED`, exact JSON-verified collaborative vs. reused E7 metrics, descriptive-only retention, collision/rank-inversion diagnostics, and prominent limits) and extended `tests/test_e8.py` to pin `docs/index.html` E8 numbers against `experiments/results/e8_online_retail_ii_collab.json`.
 
 - **Preregistered experiment E8 documentation, SVG visual, and consistency tests (`experiments/make_e8_svg.py`, `examples/e8-collab-retail.svg`, `experiments/README.md`, `README.md`, `tests/test_e8.py`)**:
