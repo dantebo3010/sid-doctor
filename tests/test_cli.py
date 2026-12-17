@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import io
 import json
 import struct
@@ -1062,6 +1063,88 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(cb, 1)
             self.assertIn("Invalid or corrupt .npz", errb)
             self.assertNotIn("Traceback", errb)
+
+    def test_gzip_sids_cli_audit_and_all_sid_commands(self) -> None:
+        from sid_doctor.sidfiles import load_sids
+
+        examples_dir = Path(__file__).resolve().parent.parent / "examples"
+        before_raw = (examples_dir / "sids_before.jsonl").read_bytes()
+        after_raw = (examples_dir / "sids_after.jsonl").read_bytes()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_before_gz = Path(tmp) / "sids_before.jsonl.gz"
+            p_after_gz = Path(tmp) / "sids_after.jsonl.gz"
+            p_before_gz.write_bytes(gzip.compress(before_raw))
+            p_after_gz.write_bytes(gzip.compress(after_raw))
+
+            # audit on gzipped example matches uncompressed example metrics exactly
+            c_plain, out_plain, err_plain = _run_cli(
+                ["audit", str(examples_dir / "sids_before.jsonl"), "--codebook-size", "4", "--json"]
+            )
+            c_gz, out_gz, err_gz = _run_cli(
+                ["audit", str(p_before_gz), "--codebook-size", "4", "--json"]
+            )
+            self.assertEqual(c_plain, 0, msg=err_plain)
+            self.assertEqual(c_gz, 0, msg=err_gz)
+            self.assertEqual(err_gz, "")
+            d_plain = json.loads(out_plain)
+            d_gz = json.loads(out_gz)
+            self.assertEqual(d_gz["source"], "jsonl.gz:sids_before.jsonl.gz")
+            d_plain.pop("source")
+            d_gz.pop("source")
+            d_plain.pop("runtime_ms")
+            d_gz.pop("runtime_ms")
+            self.assertEqual(d_gz, d_plain)
+
+            # compare, repair, trie, lookup, evaluate all accept gzipped SID catalogs
+            cm, outm, errm = _run_cli(["compare", str(p_before_gz), str(p_after_gz), "--json"])
+            self.assertEqual(cm, 0, msg=errm)
+            self.assertEqual(json.loads(outm)["common_items"], 11)
+
+            p_rep = Path(tmp) / "repaired.jsonl"
+            cr, outr, errr = _run_cli(["repair", str(p_before_gz), "--out", str(p_rep), "--json"])
+            self.assertEqual(cr, 0, msg=errr)
+            self.assertEqual(json.loads(outr)["post_repair_uniqueness"], 1.0)
+            self.assertEqual(load_sids(p_rep).n_items, 12)
+
+            p_trie = Path(tmp) / "trie.json"
+            ct, outt, errt = _run_cli(["trie", str(p_before_gz), "--out", str(p_trie), "--json"])
+            self.assertEqual(ct, 0, msg=errt)
+            self.assertEqual(json.loads(outt)["n_unique_codes"], 9)
+
+            cl, outl, errl = _run_cli(["lookup", str(p_before_gz), "--prefix", "0,0", "--json"])
+            self.assertEqual(cl, 0, msg=errl)
+            self.assertEqual(json.loads(outl)["total_matches"], 3)
+
+            ce, oute, erre = _run_cli(
+                [
+                    "evaluate",
+                    "--sids",
+                    str(p_before_gz),
+                    "--predictions",
+                    str(examples_dir / "predictions_cce.jsonl"),
+                    "--k",
+                    "5",
+                    "--json",
+                ]
+            )
+            self.assertEqual(ce, 0, msg=erre)
+            self.assertEqual(json.loads(oute)["catalog_source"], "jsonl.gz:sids_before.jsonl.gz")
+
+            # Corrupt .jsonl.gz and unsupported .npy.gz exit 1 cleanly without traceback
+            p_corrupt = Path(tmp) / "corrupt.jsonl.gz"
+            p_corrupt.write_bytes(b"not gzip")
+            cb, _, errb = _run_cli(["audit", str(p_corrupt)])
+            self.assertEqual(cb, 1)
+            self.assertIn("Invalid, corrupt, or truncated gzip", errb)
+            self.assertNotIn("Traceback", errb)
+
+            p_npy_gz = Path(tmp) / "codes.npy.gz"
+            p_npy_gz.write_bytes(gzip.compress(b"dummy"))
+            cu, _, erru = _run_cli(["audit", str(p_npy_gz)])
+            self.assertEqual(cu, 1)
+            self.assertIn(".npy.gz", erru)
+            self.assertNotIn("Traceback", erru)
 
     def test_tokenizer_pq_demo_check_reports_and_export_audit(self) -> None:
         # Default demo is rkmeans and matches explicit --tokenizer rkmeans

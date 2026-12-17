@@ -141,6 +141,7 @@ from .lookup import (
 )
 from .repair import RepairReport, repair_sid_file, repair_sids, validate_repair_output_path
 from .sidfiles import (
+    MAX_GZIP_DECOMPRESSED_BYTES,
     MAX_SID_ITEMS,
     SidCatalog,
     apply_sid_item_ids,
@@ -228,6 +229,7 @@ __all__ = [
     "MAX_DECODE_CODEBOOK_SIZE",
     "MAX_DECODE_LEVELS",
     "MAX_EVAL_QUERIES",
+    "MAX_GZIP_DECOMPRESSED_BYTES",
     "MAX_LOOKUP_LIMIT",
     "MAX_PREDICTIONS_PER_QUERY",
     "MAX_SID_ITEMS",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import struct
 import tempfile
@@ -1017,6 +1018,240 @@ class TestNpzSids(unittest.TestCase):
                 with self.assertRaises(ValueError) as ctx:
                     load_sids(p_five)
                 self.assertIn("MAX_SID_ITEMS=3", str(ctx.exception))
+
+
+class TestGzipSids(unittest.TestCase):
+    def _write_gz(self, path: Path, text: str) -> Path:
+        path.write_bytes(gzip.compress(text.encode("utf-8")))
+        return path
+
+    def test_roundtrip_all_supported_gzip_formats_match_uncompressed(self) -> None:
+        cases = [
+            (
+                "objs.json",
+                "objs.json.gz",
+                json.dumps(
+                    [
+                        {"id": "a", "sid": [0, 1, 2]},
+                        {"item_id": "b", "semantic_id": "0-1-2"},
+                        {"id": "c", "code": "2:3:4"},
+                    ]
+                ),
+                "json.gz:objs.json.gz",
+                True,
+            ),
+            (
+                "map.json",
+                "map.json.gz",
+                json.dumps({"x": [1, 2], "y": "3/4"}),
+                "json.gz:map.json.gz",
+                True,
+            ),
+            (
+                "list.json",
+                "list.json.gz",
+                json.dumps([[0, 1], "2_3", ["4", "5"]]),
+                "json.gz:list.json.gz",
+                False,
+            ),
+            (
+                "items.jsonl",
+                "items.jsonl.gz",
+                '\n{"id": "i1", "sid": [0, 1, 2]}\n   \n{"item_id": "i2", "code": "3 4 5"}\n',
+                "jsonl.gz:items.jsonl.gz",
+                True,
+            ),
+            (
+                "items.ndjson",
+                "items.ndjson.gz",
+                '{"id": "i1", "sid": [0, 1]}\n{"id": "i2", "sid": [2, 3]}\n',
+                "jsonl.gz:items.ndjson.gz",
+                True,
+            ),
+            (
+                "single.csv",
+                "single.csv.gz",
+                "id,sid\nitem-1,1-2-3\nitem-2,4-5-6\n",
+                "csv.gz:single.csv.gz",
+                True,
+            ),
+            (
+                "levels.csv",
+                "levels.csv.gz",
+                "c0,item_id,c1,c2\r\n1,a,2,3\r\n4,b,5,6\r\n",
+                "csv.gz:levels.csv.gz",
+                True,
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for plain_name, gz_name, content, expected_source, expected_explicit in cases:
+                with self.subTest(gz_name=gz_name):
+                    p_plain = Path(tmp) / plain_name
+                    p_plain.write_text(content, encoding="utf-8")
+                    p_gz = self._write_gz(Path(tmp) / gz_name, content)
+
+                    cat_plain = load_sids(p_plain)
+                    cat_gz = load_sids(p_gz)
+
+                    self.assertEqual(cat_gz.item_ids, cat_plain.item_ids)
+                    self.assertEqual(cat_gz.codes, cat_plain.codes)
+                    self.assertEqual(cat_gz.levels, cat_plain.levels)
+                    self.assertEqual(cat_gz.n_items, cat_plain.n_items)
+                    self.assertEqual(cat_gz.has_explicit_ids, expected_explicit)
+                    self.assertEqual(cat_gz.has_explicit_ids, cat_plain.has_explicit_ids)
+                    self.assertEqual(cat_gz.source, expected_source)
+
+            # Case-insensitive extension dispatch
+            p_upper = self._write_gz(
+                Path(tmp) / "UPPER.JSONL.GZ",
+                '{"id": "u1", "sid": [0, 1]}\n',
+            )
+            cat_upper = load_sids(p_upper)
+            self.assertEqual(cat_upper.item_ids, ["u1"])
+            self.assertEqual(cat_upper.source, "jsonl.gz:UPPER.JSONL.GZ")
+
+    def test_gzip_sidecar_and_explicit_id_behavior_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p_ids = Path(tmp) / "ids.txt"
+            p_ids.write_text("sku-a\nsku-b\n", encoding="utf-8")
+
+            # Positional list-of-codes .json.gz accepts ids_path
+            p_list_gz = self._write_gz(
+                Path(tmp) / "list.json.gz",
+                json.dumps([[0, 1], [2, 3]]),
+            )
+            cat = load_sids(p_list_gz, ids_path=p_ids)
+            self.assertTrue(cat.has_explicit_ids)
+            self.assertEqual(cat.item_ids, ["sku-a", "sku-b"])
+            self.assertEqual(cat.source, "json.gz:list.json.gz")
+
+            # Explicit-ID gzipped formats reject ids_path
+            explicit_files = [
+                self._write_gz(
+                    Path(tmp) / "objs.json.gz",
+                    json.dumps([{"id": "a", "sid": [0, 1]}, {"id": "b", "sid": [2, 3]}]),
+                ),
+                self._write_gz(
+                    Path(tmp) / "map.json.gz",
+                    json.dumps({"a": [0, 1], "b": [2, 3]}),
+                ),
+                self._write_gz(
+                    Path(tmp) / "sids.jsonl.gz",
+                    '{"id": "a", "sid": [0, 1]}\n{"id": "b", "sid": [2, 3]}\n',
+                ),
+                self._write_gz(
+                    Path(tmp) / "sids.ndjson.gz",
+                    '{"id": "a", "sid": [0, 1]}\n{"id": "b", "sid": [2, 3]}\n',
+                ),
+                self._write_gz(
+                    Path(tmp) / "sids.csv.gz",
+                    "id,sid\na,0-1\nb,2-3\n",
+                ),
+            ]
+            for p_gz in explicit_files:
+                with self.subTest(file=p_gz.name):
+                    with self.assertRaises(ValueError) as ctx:
+                        load_sids(p_gz, ids_path=p_ids)
+                    self.assertIn("already contains explicit item IDs", str(ctx.exception))
+
+    def test_reject_corrupt_truncated_empty_and_non_utf8_gzip(self) -> None:
+        valid_bytes = gzip.compress(b'{"id": "a", "sid": [0, 1]}\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            # Non-gzip payload
+            p_plain = Path(tmp) / "not_gzip.jsonl.gz"
+            p_plain.write_bytes(b'{"id": "a", "sid": [0, 1]}\n')
+            with self.assertRaises(ValueError) as ctx:
+                load_sids(p_plain)
+            self.assertIn("Invalid, corrupt, or truncated gzip", str(ctx.exception))
+
+            # Truncated gzip (missing trailer and cut mid-header)
+            for name, payload in (
+                ("trunc_trailer.jsonl.gz", valid_bytes[:-6]),
+                ("trunc_header.jsonl.gz", valid_bytes[:8]),
+                ("empty_bytes.jsonl.gz", b""),
+            ):
+                with self.subTest(case=name):
+                    p = Path(tmp) / name
+                    p.write_bytes(payload)
+                    with self.assertRaises(ValueError) as ctx:
+                        load_sids(p)
+                    self.assertIn("Invalid, corrupt, or truncated gzip", str(ctx.exception))
+
+            # Corrupted CRC/body byte
+            corrupted = bytearray(valid_bytes)
+            corrupted[-1] ^= 0xFF
+            p_crc = Path(tmp) / "bad_crc.jsonl.gz"
+            p_crc.write_bytes(bytes(corrupted))
+            with self.assertRaises(ValueError) as ctx:
+                load_sids(p_crc)
+            self.assertIn("Invalid, corrupt, or truncated gzip", str(ctx.exception))
+
+            # Valid gzip containing invalid UTF-8
+            p_utf8 = Path(tmp) / "bad_utf8.jsonl.gz"
+            p_utf8.write_bytes(gzip.compress(b"\xff\xfe\xfd"))
+            with self.assertRaises(ValueError) as ctx:
+                load_sids(p_utf8)
+            self.assertIn("not valid UTF-8", str(ctx.exception))
+
+            # Valid gzip of empty content reuses parser empty-file ValueError
+            p_empty_content = Path(tmp) / "empty.json.gz"
+            p_empty_content.write_bytes(gzip.compress(b""))
+            with self.assertRaises(ValueError) as ctx:
+                load_sids(p_empty_content)
+            self.assertIn("is empty", str(ctx.exception))
+
+    def test_gzip_decompressed_size_cap_and_max_sid_items(self) -> None:
+        import sid_doctor
+
+        self.assertEqual(sidfiles.MAX_GZIP_DECOMPRESSED_BYTES, 256 * 1024 * 1024)
+        self.assertEqual(sid_doctor.MAX_GZIP_DECOMPRESSED_BYTES, 256 * 1024 * 1024)
+
+        payload = (
+            '{"id": "a", "sid": [0, 1]}\n'
+            '{"id": "b", "sid": [0, 2]}\n'
+            '{"id": "c", "sid": [1, 0]}\n'
+        )
+        payload_len = len(payload.encode("utf-8"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_gz = self._write_gz(Path(tmp) / "capped.jsonl.gz", payload)
+
+            # Exact cap passes
+            with mock.patch.object(sidfiles, "MAX_GZIP_DECOMPRESSED_BYTES", payload_len):
+                cat = load_sids(p_gz)
+                self.assertEqual(cat.n_items, 3)
+
+            # Cap - 1 fails with clean named-cap error
+            with mock.patch.object(sidfiles, "MAX_GZIP_DECOMPRESSED_BYTES", payload_len - 1):
+                with self.assertRaises(ValueError) as ctx:
+                    load_sids(p_gz)
+                self.assertIn(f"MAX_GZIP_DECOMPRESSED_BYTES={payload_len - 1}", str(ctx.exception))
+
+            # MAX_SID_ITEMS also enforced on gzipped inputs
+            with mock.patch.object(sidfiles, "MAX_SID_ITEMS", 2):
+                with self.assertRaises(ValueError) as ctx:
+                    load_sids(p_gz)
+                self.assertIn("MAX_SID_ITEMS=2", str(ctx.exception))
+
+    def test_reject_unsupported_double_gz_extensions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, expected_ext in (
+                ("codes.npy.gz", ".npy.gz"),
+                ("sids.txt.gz", ".txt.gz"),
+                ("archive.npz.gz", ".npz.gz"),
+                ("table.tsv.gz", ".tsv.gz"),
+                ("bundle.tar.gz", ".tar.gz"),
+                ("raw.gz", ".gz"),
+            ):
+                with self.subTest(name=name):
+                    p = Path(tmp) / name
+                    p.write_bytes(gzip.compress(b"dummy"))
+                    with self.assertRaises(ValueError) as ctx:
+                        load_sids(p)
+                    msg = str(ctx.exception)
+                    self.assertIn(expected_ext, msg)
+                    self.assertIn("Unsupported gzipped SID file extension", msg)
+                    self.assertIn(".json.gz", msg)
 
 
 if __name__ == "__main__":

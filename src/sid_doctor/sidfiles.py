@@ -13,6 +13,13 @@ Supported formats (dispatched by file extension):
     * Either an id column (`id` or `item_id`) plus a single code column
       (`sid`, `semantic_id`, `code`, or `codes`), or an id column plus one
       integer column per level (any other column names, in file order).
+- .json.gz / .jsonl.gz / .ndjson.gz / .csv.gz:
+    * Gzip-compressed UTF-8 text forms of `.json`, `.jsonl`, `.ndjson`, and
+      `.csv`, decompressed in memory via stdlib `gzip` with bounded chunked
+      reads capped at `MAX_GZIP_DECOMPRESSED_BYTES` (256 MiB) and parsed with
+      the exact same validators, explicit-ID/sidecar rules, and `MAX_SID_ITEMS`
+      cap as their uncompressed counterparts. Other `.gz` double extensions
+      (such as `.npy.gz` or `.txt.gz`) are rejected.
 - .npy:
     * 2-D C-contiguous integer NumPy array of shape `(n_items, levels)`
       (signed/unsigned 8/16/32/64-bit, little- or big-endian), parsed using
@@ -38,12 +45,14 @@ Supported formats (dispatched by file extension):
 from __future__ import annotations
 
 import csv
+import gzip
 import io
 import json
 import struct
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Sequence, TextIO
 
 from .data import (
     _NpyArray2D,
@@ -55,11 +64,25 @@ from .data import (
 )
 
 MAX_SID_ITEMS = 2_000_000
+MAX_GZIP_DECOMPRESSED_BYTES = 256 * 1024 * 1024  # 256 MiB safety cap
+_GZIP_READ_CHUNK_BYTES = 65_536
 
 ID_KEYS = ("id", "item_id")
 CODE_KEYS = ("sid", "semantic_id", "code", "codes")
 JSONL_EXTENSIONS = (".jsonl", ".ndjson")
-SUPPORTED_EXTENSIONS = (".json", ".jsonl", ".ndjson", ".csv", ".npy", ".npz")
+GZIP_TEXT_EXTENSIONS = (".json.gz", ".jsonl.gz", ".ndjson.gz", ".csv.gz")
+SUPPORTED_EXTENSIONS = (
+    ".json",
+    ".jsonl",
+    ".ndjson",
+    ".csv",
+    ".json.gz",
+    ".jsonl.gz",
+    ".ndjson.gz",
+    ".csv.gz",
+    ".npy",
+    ".npz",
+)
 _NON_WS_DELIMITERS = (":", "/", "_")
 
 
@@ -241,15 +264,72 @@ def _validate_catalog(
     )
 
 
-def _load_json(path: Path) -> SidCatalog:
-    raw_text = path.read_text(encoding="utf-8")
+def _read_gzip_bytes_bounded(
+    path: Path,
+    *,
+    max_bytes: int | None = None,
+) -> bytes:
+    """Stream-decompress a gzip file into memory with a strict upper bound on bytes."""
+    cap = MAX_GZIP_DECOMPRESSED_BYTES if max_bytes is None else max_bytes
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
+        raise ValueError(f"max_bytes must be an integer >= 1, got {cap!r}.")
+    if path.is_dir():
+        raise ValueError(f"Gzipped SID path is a directory, not a file: {path}")
+    if path.stat().st_size == 0:
+        raise ValueError(
+            f"Invalid, corrupt, or truncated gzip SID file '{path.name}': file is empty (0 bytes)."
+        )
+
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        with gzip.open(path, "rb") as gz:
+            while True:
+                remaining = cap - total
+                to_read = min(_GZIP_READ_CHUNK_BYTES, remaining + 1)
+                chunk = gz.read(to_read)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > cap:
+                    raise ValueError(
+                        f"Decompressed size of gzipped SID file '{path.name}' "
+                        f"exceeds safety cap MAX_GZIP_DECOMPRESSED_BYTES={cap}."
+                    )
+                chunks.append(chunk)
+    except ValueError:
+        raise
+    except (gzip.BadGzipFile, zlib.error, EOFError, OSError) as exc:
+        raise ValueError(
+            f"Invalid, corrupt, or truncated gzip SID file '{path.name}': {exc}"
+        ) from exc
+
+    return b"".join(chunks)
+
+
+def _read_gzip_text_bounded(
+    path: Path,
+    *,
+    max_bytes: int | None = None,
+) -> str:
+    """Decompress a gzipped UTF-8 text SID file with bounded reads."""
+    raw = _read_gzip_bytes_bounded(path, max_bytes=max_bytes)
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"Gzipped SID file '{path.name}' is not valid UTF-8: {exc}"
+        ) from exc
+
+
+def _parse_json_text(raw_text: str, *, filename: str, source: str) -> SidCatalog:
     if not raw_text.strip():
-        raise ValueError(f"JSON file '{path.name}' is empty.")
+        raise ValueError(f"JSON file '{filename}' is empty.")
     try:
         payload = json.loads(raw_text)
     except json.JSONDecodeError as exc:
         raise ValueError(
-            f"Invalid JSON in '{path.name}' (line {exc.lineno}, col {exc.colno}): {exc.msg}."
+            f"Invalid JSON in '{filename}' (line {exc.lineno}, col {exc.colno}): {exc.msg}."
         ) from exc
 
     item_ids: list[str] = []
@@ -259,7 +339,7 @@ def _load_json(path: Path) -> SidCatalog:
 
     if isinstance(payload, dict):
         if not payload:
-            raise ValueError(f"JSON file '{path.name}' contains an empty object.")
+            raise ValueError(f"JSON file '{filename}' contains an empty object.")
         has_explicit_ids = True
         for idx, (raw_key, raw_code) in enumerate(payload.items()):
             ctx = f"entry {idx}"
@@ -270,7 +350,7 @@ def _load_json(path: Path) -> SidCatalog:
             contexts.append(ctx)
     elif isinstance(payload, list):
         if not payload:
-            raise ValueError(f"JSON file '{path.name}' contains an empty list.")
+            raise ValueError(f"JSON file '{filename}' contains an empty list.")
         first = payload[0]
         if isinstance(first, dict):
             has_explicit_ids = True
@@ -295,67 +375,89 @@ def _load_json(path: Path) -> SidCatalog:
                 contexts.append(ctx)
         else:
             raise ValueError(
-                f"Unsupported JSON list entry type {type(first).__name__} in '{path.name}'."
+                f"Unsupported JSON list entry type {type(first).__name__} in '{filename}'."
             )
     else:
         raise ValueError(
-            f"JSON root in '{path.name}' must be a list or object, got {type(payload).__name__}."
+            f"JSON root in '{filename}' must be a list or object, got {type(payload).__name__}."
         )
 
     return _validate_catalog(
         item_ids,
         codes,
         contexts,
-        source=f"json:{path.name}",
+        source=source,
         has_explicit_ids=has_explicit_ids,
     )
 
 
-def _load_jsonl(path: Path) -> SidCatalog:
+def _load_json(path: Path) -> SidCatalog:
+    raw_text = path.read_text(encoding="utf-8")
+    return _parse_json_text(raw_text, filename=path.name, source=f"json:{path.name}")
+
+
+def _load_json_gz(path: Path) -> SidCatalog:
+    raw_text = _read_gzip_text_bounded(path)
+    return _parse_json_text(raw_text, filename=path.name, source=f"json.gz:{path.name}")
+
+
+def _parse_jsonl_stream(stream: TextIO, *, filename: str, source: str) -> SidCatalog:
     item_ids: list[str] = []
     codes: list[tuple[int, ...]] = []
     contexts: list[str] = []
 
-    with path.open("r", encoding="utf-8") as f:
-        for line_no, raw_line in enumerate(f, start=1):
-            stripped = raw_line.strip()
-            if not stripped:
-                continue
-            ctx = f"line {line_no}"
-            try:
-                obj = json.loads(stripped)
-            except json.JSONDecodeError as exc:
-                raise ValueError(
-                    f"Invalid JSON in '{path.name}' at {ctx}: {exc.msg}."
-                ) from exc
-            item_id, code = _extract_object_record(obj, context=ctx)
-            item_ids.append(item_id)
-            codes.append(code)
-            contexts.append(ctx)
+    for line_no, raw_line in enumerate(stream, start=1):
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        ctx = f"line {line_no}"
+        try:
+            obj = json.loads(stripped)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"Invalid JSON in '{filename}' at {ctx}: {exc.msg}."
+            ) from exc
+        item_id, code = _extract_object_record(obj, context=ctx)
+        item_ids.append(item_id)
+        codes.append(code)
+        contexts.append(ctx)
 
     if not codes:
-        raise ValueError(f"JSONL file '{path.name}' is empty.")
+        raise ValueError(f"JSONL file '{filename}' is empty.")
 
     return _validate_catalog(
         item_ids,
         codes,
         contexts,
-        source=f"jsonl:{path.name}",
+        source=source,
         has_explicit_ids=True,
     )
 
 
-def _load_csv(path: Path) -> SidCatalog:
-    with path.open("r", encoding="utf-8", newline="") as f:
-        reader = csv.reader(f)
-        numbered_rows = [
-            (line_no, row)
-            for line_no, row in enumerate(reader, start=1)
-            if any(cell.strip() for cell in row)
-        ]
+def _load_jsonl(path: Path) -> SidCatalog:
+    with path.open("r", encoding="utf-8") as f:
+        return _parse_jsonl_stream(f, filename=path.name, source=f"jsonl:{path.name}")
+
+
+def _load_jsonl_gz(path: Path) -> SidCatalog:
+    raw_text = _read_gzip_text_bounded(path)
+    return _parse_jsonl_stream(
+        io.StringIO(raw_text),
+        filename=path.name,
+        source=f"jsonl.gz:{path.name}",
+    )
+
+
+def _parse_csv_stream(stream: TextIO, *, filename: str, source: str) -> SidCatalog:
+    reader = csv.reader(stream)
+    numbered_rows = [
+        (line_no, row)
+        for line_no, row in enumerate(reader, start=1)
+        if any(cell.strip() for cell in row)
+    ]
 
     if not numbered_rows:
-        raise ValueError(f"CSV file '{path.name}' is empty.")
+        raise ValueError(f"CSV file '{filename}' is empty.")
 
     header_line, raw_header = numbered_rows[0]
     header = [c.strip() for c in raw_header]
@@ -364,12 +466,12 @@ def _load_csv(path: Path) -> SidCatalog:
     id_col_indices = [idx for idx, name in enumerate(header_lower) if name in ID_KEYS]
     if not id_col_indices:
         raise ValueError(
-            f"CSV file '{path.name}' (line {header_line}) requires a header row with an "
+            f"CSV file '{filename}' (line {header_line}) requires a header row with an "
             f"'id' or 'item_id' column; got columns {header!r}."
         )
     if len(id_col_indices) > 1:
         raise ValueError(
-            f"CSV file '{path.name}' (line {header_line}) has multiple ID columns: "
+            f"CSV file '{filename}' (line {header_line}) has multiple ID columns: "
             f"{[header[i] for i in id_col_indices]!r}."
         )
     id_col = id_col_indices[0]
@@ -377,13 +479,13 @@ def _load_csv(path: Path) -> SidCatalog:
     other_cols = [idx for idx in range(len(header)) if idx != id_col]
     if not other_cols:
         raise ValueError(
-            f"CSV file '{path.name}' (line {header_line}) has an ID column but no semantic ID columns."
+            f"CSV file '{filename}' (line {header_line}) has an ID column but no semantic ID columns."
         )
 
     data_rows = numbered_rows[1:]
     if not data_rows:
         raise ValueError(
-            f"CSV file '{path.name}' contains only a header row and no data rows."
+            f"CSV file '{filename}' contains only a header row and no data rows."
         )
 
     single_code_mode = (
@@ -399,7 +501,7 @@ def _load_csv(path: Path) -> SidCatalog:
         ctx = f"row {line_no}"
         if len(raw_row) != expected_ncols:
             raise ValueError(
-                f"Ragged CSV row in '{path.name}' at {ctx}: "
+                f"Ragged CSV row in '{filename}' at {ctx}: "
                 f"got {len(raw_row)} columns, expected {expected_ncols}."
             )
         cells = [c.strip() for c in raw_row]
@@ -423,8 +525,22 @@ def _load_csv(path: Path) -> SidCatalog:
         item_ids,
         codes,
         contexts,
-        source=f"csv:{path.name}",
+        source=source,
         has_explicit_ids=True,
+    )
+
+
+def _load_csv(path: Path) -> SidCatalog:
+    with path.open("r", encoding="utf-8", newline="") as f:
+        return _parse_csv_stream(f, filename=path.name, source=f"csv:{path.name}")
+
+
+def _load_csv_gz(path: Path) -> SidCatalog:
+    raw_text = _read_gzip_text_bounded(path)
+    return _parse_csv_stream(
+        io.StringIO(raw_text, newline=""),
+        filename=path.name,
+        source=f"csv.gz:{path.name}",
     )
 
 
@@ -575,21 +691,41 @@ def load_sids(
     *,
     ids_path: str | Path | None = None,
 ) -> SidCatalog:
-    """Load and validate pre-computed semantic IDs from .json, .jsonl, .ndjson, .csv, .npy, or .npz.
+    """Load and validate pre-computed semantic IDs.
+
+    Supported formats: ``.json``, ``.jsonl``, ``.ndjson``, ``.csv``, their
+    gzip-compressed text forms (``.json.gz``, ``.jsonl.gz``, ``.ndjson.gz``,
+    ``.csv.gz``, bounded by ``MAX_GZIP_DECOMPRESSED_BYTES``), ``.npy``, and
+    ``.npz``.
 
     When ``ids_path`` is provided, loads an external UTF-8 item-ID sidecar (plain
     text one ID per line, or ``.json`` list of strings, capped at ``MAX_SID_ITEMS``)
     and attaches it to a positional catalog (``.npy``, ``.npz`` without ``ids.npy``,
-    or JSON list of codes) via :func:`apply_sid_item_ids`. Supplying ``ids_path`` for
-    an input that already carries explicit IDs (including ``.npz`` with ``ids.npy``)
-    is rejected with ``ValueError``.
+    or JSON/JSON-gzip list of codes) via :func:`apply_sid_item_ids`. Supplying
+    ``ids_path`` for an input that already carries explicit IDs (including ``.npz``
+    with ``ids.npy``) is rejected with ``ValueError``.
     """
     file_path = Path(path)
     if not file_path.exists():
         raise FileNotFoundError(f"SID file not found: {file_path}")
 
     suffix = file_path.suffix.lower()
-    if suffix == ".json":
+    if suffix == ".gz":
+        suffixes = [s.lower() for s in file_path.suffixes]
+        double_ext = "".join(suffixes[-2:]) if len(suffixes) >= 2 else ".gz"
+        if double_ext == ".json.gz":
+            catalog = _load_json_gz(file_path)
+        elif double_ext in (".jsonl.gz", ".ndjson.gz"):
+            catalog = _load_jsonl_gz(file_path)
+        elif double_ext == ".csv.gz":
+            catalog = _load_csv_gz(file_path)
+        else:
+            raise ValueError(
+                f"Unsupported gzipped SID file extension '{double_ext}' for '{file_path.name}'. "
+                f"Supported gzipped extensions: {', '.join(GZIP_TEXT_EXTENSIONS)} "
+                f"(all supported extensions: {', '.join(SUPPORTED_EXTENSIONS)})."
+            )
+    elif suffix == ".json":
         catalog = _load_json(file_path)
     elif suffix in JSONL_EXTENSIONS:
         catalog = _load_jsonl(file_path)

@@ -1056,12 +1056,12 @@ def build_parser() -> argparse.ArgumentParser:
     # `sid-doctor audit`
     audit = subparsers.add_parser(
         "audit",
-        help="Audit pre-computed semantic IDs (.json, .jsonl/.ndjson, .csv, .npy, .npz) without embeddings.",
+        help="Audit pre-computed semantic IDs (.json, .jsonl/.ndjson, .csv, their .gz text forms, .npy, .npz) without embeddings.",
     )
     audit.add_argument(
         "file",
         type=str,
-        help="Path to semantic ID file (.json, .jsonl, .ndjson, .csv, 2-D integer .npy, or .npz with codes.npy).",
+        help="Path to semantic ID file (.json, .jsonl, .ndjson, .csv, .json.gz, .jsonl.gz, .ndjson.gz, .csv.gz, 2-D integer .npy, or .npz with codes.npy).",
     )
     audit.add_argument(
         "--ids",
@@ -1133,8 +1133,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         help=(
             "Path to baseline ('before') semantic ID file "
-            "(.json, .jsonl, .ndjson, .csv, .npy, or .npz; positional inputs align by row "
-            "order unless --before-ids is set)."
+            "(.json, .jsonl, .ndjson, .csv, .json.gz, .jsonl.gz, .ndjson.gz, .csv.gz, .npy, or .npz; "
+            "positional inputs align by row order unless --before-ids is set)."
         ),
     )
     compare.add_argument(
@@ -1142,8 +1142,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         help=(
             "Path to candidate ('after') semantic ID file "
-            "(.json, .jsonl, .ndjson, .csv, .npy, or .npz; positional inputs align by row "
-            "order unless --after-ids is set)."
+            "(.json, .jsonl, .ndjson, .csv, .json.gz, .jsonl.gz, .ndjson.gz, .csv.gz, .npy, or .npz; "
+            "positional inputs align by row order unless --after-ids is set)."
         ),
     )
     compare.add_argument(
@@ -1200,7 +1200,7 @@ def build_parser() -> argparse.ArgumentParser:
     repair.add_argument(
         "file",
         type=str,
-        help="Path to input semantic ID file (.json, .jsonl, .ndjson, .csv, 2-D integer .npy, or .npz with codes.npy).",
+        help="Path to input semantic ID file (.json, .jsonl, .ndjson, .csv, .json.gz, .jsonl.gz, .ndjson.gz, .csv.gz, 2-D integer .npy, or .npz with codes.npy).",
     )
     repair.add_argument(
         "--ids",
@@ -1291,7 +1291,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         required=True,
         metavar="PATH",
-        help="Path to catalog semantic ID file (.json, .jsonl, .ndjson, .csv, 2-D integer .npy, or .npz with codes.npy).",
+        help="Path to catalog semantic ID file (.json, .jsonl, .ndjson, .csv, .json.gz, .jsonl.gz, .ndjson.gz, .csv.gz, 2-D integer .npy, or .npz with codes.npy).",
     )
     evaluate.add_argument(
         "--ids",
@@ -1353,7 +1353,7 @@ def build_parser() -> argparse.ArgumentParser:
     trie_cmd.add_argument(
         "file",
         type=str,
-        help="Path to input semantic ID file (.json, .jsonl, .ndjson, .csv, 2-D integer .npy, or .npz with codes.npy).",
+        help="Path to input semantic ID file (.json, .jsonl, .ndjson, .csv, .json.gz, .jsonl.gz, .ndjson.gz, .csv.gz, 2-D integer .npy, or .npz with codes.npy).",
     )
     trie_cmd.add_argument(
         "--out",
@@ -1456,7 +1456,7 @@ def build_parser() -> argparse.ArgumentParser:
     lookup_cmd.add_argument(
         "file",
         type=str,
-        help="Path to semantic ID file (.json, .jsonl, .ndjson, .csv, 2-D integer .npy, or .npz with codes.npy).",
+        help="Path to semantic ID file (.json, .jsonl, .ndjson, .csv, .json.gz, .jsonl.gz, .ndjson.gz, .csv.gz, 2-D integer .npy, or .npz with codes.npy).",
     )
     lookup_target = lookup_cmd.add_mutually_exclusive_group(required=True)
     lookup_target.add_argument(
